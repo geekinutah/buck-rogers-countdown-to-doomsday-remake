@@ -1,0 +1,90 @@
+# Bug Triage: Buck Rogers — Countdown to Doomsday Remake
+
+> **Policy (`AGENTS.md` §4):** All entries are strictly mechanical and non-spoiler.
+> **Triage Status:** **APPROVED BY USER** — Fix all Tier 1, Tier 2, and Tier 3 bugs/exploits where no original ECL script depends on the defect.
+> **Dependency Audit Note:** All 4 Tier 1 fixes, 15 Tier 2 fixes, and 23 Tier 3 fixes are verified safe and do not break any ECL progression script. ECL VM quirk Q8 (`SKILL_DAMAGE` with `scope == 0` terminating the current script block) is intentionally preserved because original ECL blocks omit trailing `EXIT` opcodes after it.
+>
+> **Sources audited:**
+> - `TiCoKH` (`reference/ticokh`, commits `3c86e8d` DOS v1.0 → `b10db5b` DOS v1.3, plus inline source annotations)
+> - `abnotus/brctd-port` (`reference/brctd-port`, v0.9.0 C++ port & defect notes `D-0001`..`D-0093`)
+
+---
+
+## Tier 1 — Official SSI v1.0 → v1.3 Patch Fixes (`TiCoKH`)
+
+Exact behavioral diffs between DOS retail v1.0 (`3c86e8d`) and SSI's official v1.3 patch (`b10db5b`):
+
+| ID | Source & Ref | Category | Original v1.0 Behavior | v1.3 / Proposed Fix | Alters Gameplay? | Proposed Default |
+|---|---|---|---|---|---|---|
+| **T1-01** | `TiCoKH` `src/combat.pas:94-99` | Combat / Rules | `CombatDoneCleanup` resets transient stance flags (`StDodging..StUsingJetpack`) but leaves `BLIND`, `HELPLESS`, and `STUNNED` effects active after combat ends. | Explicitly removes `BLIND`, `HELPLESS`, and `STUNNED` from all combatants on combat cleanup. | **Yes** | **Fix (Match v1.3)** *(confirm)* |
+| **T1-02** | `TiCoKH` `src/combatai.pas:269-271` | Crash / Combat AI | AI area-weapon targeting (`SelectAreaTarget`) passes unwrapped `Byte(originX+j)` / `Byte(originY+i)` to line-of-sight without checking `50×25` arena bounds, causing OOB heap reads and off-map blasts. | Clamps candidate blast targets to `x ∈ [0..49]`, `y ∈ [0..24]` before LOS scoring. | **Yes** | **Fix (Match v1.3)** *(confirm)* |
+| **T1-03** | `TiCoKH` `src/combatai.pas:748-752` (`brctd-port` D-0024/D-0025) | Crash / Memory Safety | AI `EquipWeaponAndArmor` writes `READIED` flags through `oldWeapon^` and `bestWeapon^` without nil checks (corrupting low memory when unarmed). Note: v1.3 still omits a nil guard on `bestWeapon^` in the grenade-launcher check at line 752. | Guard both `oldWeapon != null` and `bestWeapon != null`, including the grenade-launcher check (fixes D-0025 too). | No | **Fix** |
+| **T1-04** | `TiCoKH` `src/postcbt.pas:495-507` (`brctd-port` D-0066) | Crash / Balance | Post-space-combat `RepairShip` dereferences `enemyShip^` without a nil check, plundering bogus fuel from low memory (`0000:001E`) and zeroing it when no enemy ship exists. | Guard enemy fuel plunder and zeroing behind `enemyShip != null`. | **Yes** (removes nil-ptr fuel gain) | **Fix (Match v1.3)** *(confirm)* |
+
+---
+
+## Tier 2 — Save Integrity, Crash/Freeze & UI/Audio Fixes (`brctd-port`)
+
+Non-gameplay-altering reliability and quality-of-life fixes from `abnotus/brctd-port`:
+
+| ID | Source & Ref | Category | Original v1.0 Defect | Fixed Behavior | Alters Gameplay? | Proposed Default |
+|---|---|---|---|---|---|---|
+| **T2-01** | `brctd-port` `save.cpp:216-222` (D-0013) | Save Safety | Stashed items (`.HID`) are only loaded if inventory (`.STF`) does not exist; carrying any item silently erases the stash on load. | Load `.HID` stash independently of `.STF` inventory. | No | **Fix** |
+| **T2-02** | `brctd-port` `save.cpp:397-407` (D-0014) | Save Safety / Anti-Dupe | Emptying both inventory and stash fails to delete `.HID`, resurrecting previously removed items on next load. | Delete/clear `.HID` whenever stash is empty. | No | **Fix** |
+| **T2-03** | `brctd-port` `save.cpp:169-187` (D-0015) | Save Safety | Saving/loading silently deletes any roster character sharing the same 8-char filename stem. | Preserve/backup displaced roster characters under `saves/DELETED/` (with collision suffixes). | No | **Fix** |
+| **T2-04** | `brctd-port` `save.cpp:360-366` (D-0081) | Crash / Save | Saving after a party wipe (`GEO = 0`) crashes on load looking for non-existent `GEO #0`. | Detect `GEO #0` on load and reset cleanly to start state. | No | **Fix** |
+| **T2-05** | `brctd-port` `interp.cpp:50-68, 1012-1023` (D-0081) | Crash / Save | Loading a saved game from a script-invoked `TEAM_MENU` resumes executing the old ECL block against the newly loaded state. | Cleanly abort current ECL call stack and restart run loop in the loaded state. | No | **Fix** |
+| **T2-06** | `brctd-port` `save.cpp:30-38, 82-104, 195-263` (D-0016, D-0073, D-0092) | Save Safety | Character names allow filesystem-illegal characters (causing silent save loss); damaged saves cause OOB reads; case-sensitive filesystems split saves. | Sanitize character names, validate loaded records, and match save names case-insensitively. | No | **Fix** |
+| **T2-07** | `brctd-port` `game.cpp:678-756` (D-0070); `TiCoKH` `gametime.pas:31` | Crash / Freeze | Expiring multiple timed effects in one tick can jump back to an already-freed list node, hanging the game indefinitely. | Safe list iteration without revisiting freed effect nodes. | No | **Fix** |
+| **T2-08** | `brctd-port` `combat_attack.cpp:1178-1193` (D-0080) | Crash / Freeze | Projectile `AnimIcon` loop can hang infinitely when recentering near arena bottom/edges. | Bound animation stepping and clamp viewport recentering cleanly. | No | **Fix** |
+| **T2-09** | `brctd-port` `frontend.cpp:320-342`, `adventure.cpp:204-208` (D-0061, D-0077) | Crash / Freeze | Loading a save made from `EXIT` menu (state 0) or mid-combat heap warning (state 5) freezes input or replays the area event. | Restore last valid exploration/travel/base state (`3, 4, 9, 10`). | No | **Fix** |
+| **T2-10** | `brctd-port` `combat_area.cpp:339-349` (D-0072); `TiCoKH` `cbtmap.pas:156,604`, `cbtacts.pas:1234,1579` | Crash / Memory | Area-weapon tile destruction on row `y = 24` writes to `y = 25` (OOB); `downedCreatures[1..8]` lacks bounds checks and checks an uninitialized index. | Bounds-check all `50×25` arena writes and use dynamic/bounded downed-creature tracking. | No | **Fix** |
+| **T2-11** | `brctd-port` `combat_turn.cpp:401-413` (D-0087), `adventure.cpp:108-168` (D-0055), `change.cpp:217-220` (D-0053), `combat_after.cpp:398-404` (D-0033) | Crash / Memory | Nil/dangling pointer dereferences: `Aid` in space combat before ground combat; pressing Up after `REMOVE`/`PURGE`; opening `Order`/`View` on empty party; post-combat medical effect 3 on enemy record. | Null-check all combat/party/icon pointers and reset selection pointers on removal. | No | **Fix** |
+| **T2-12** | `brctd-port` `dax.cpp`, `script.cpp`, `interp.cpp`, `textwin.cpp` (D-0002..D-0007, D-0032, D-0078, D-0079, D-0089, D-0090) | Crash / VM Safety | Unbounded RLE reads, invalid/noop ECL opcodes (`0x3B`/`0x3C`) causing infinite IP loops, runaway script loops, divide-by-zero in ECL/morale/divvy, and word-wrap infinite paging. | Strict bounds checks, opcode validation, div-by-zero guards, and loop watchdogs in DAX/ECL VM. | No | **Fix** |
+| **T2-13** | `brctd-port` `gear.cpp:139-158` (D-0056); `TiCoKH` `chargen.pas:477,729` (D-0021) | Save Safety / UI | Shop `Sell` → `GearTrade` with unset trade partner destroys the traded item; canceling Modify Character truncates `maxHP > 255` to low byte; `AddCharacter` uses uninitialized locals. | Initialize trade partner / roster locals and preserve full 16-bit `maxHP` on cancel. | No | **Fix** |
+| **T2-14** | `brctd-port` `window.cpp`, `frontend.cpp:772-792`, `space_combat.cpp:750`; `TiCoKH` `textrend.pas:176,481`, `cbtacts.pas:735,934,1999`, `sheet.cpp:198,229` | UI / Input | Buffered keys answer prompts during typewriter text; arrow/nav scan codes trigger letter hotkeys (e.g., `Up` overwrites save slot `H`); keypad `5` fails in numeric input; `maxHP >= 256` displays truncated; inverted chaff message & stale grenade/missile launch string; >9-digit credit display drops leading digit. | Drop buffered input during text display, separate extended keys from ASCII hotkeys, fix keypad `5` / formatting / combat strings, and fix `maxHP` display. | No | **Fix** |
+| **T2-15** | `brctd-port` `play.cpp:252-260`, `audio.cpp:49-86` (D-0069, D-0082, D-0093) | Audio | Original DOS forced 1-bit PC speaker SFX whenever AdLib music was enabled. | Support full Tandy/AdLib SFX alongside AdLib OPL2 music + Web Audio 25th-Century Synth Remaster (`F9` real-time toggle per `AGENTS.md` §5). | No | **Fix** |
+
+---
+
+## Tier 3 — Gameplay-Altering Original Bugs & Legacy Exploits (Awaiting User Confirmation)
+
+These bugs exist in DOS v1.0 (and remain unpatched in v1.3; `brctd-port` preserves them for byte-exact DOS fidelity). **Please confirm for each group or individual item: `Fix`, `Keep Original`, or `Make Toggleable (Classic vs. Modern Rules)`.**
+
+### 3A. Ground Combat & Rules Bugs
+
+| ID | Source & Ref | Category | Original v1.0/v1.3 Behavior | Proposed Fix | Gameplay Impact | Decision |
+|---|---|---|---|---|---|---|
+| **T3-01** | `brctd-port` `combat_rules.hpp:133-146` | Combat / Exploit | **Saving throw underflow auto-pass:** Negative penalties pushing `roll + bonus < 0` wrap as an unsigned byte (`128..255`), causing heavily penalized saves to *automatically succeed*. | Clamp signed save total (or compare as signed int) so `< 0` fails normally. | **High** (removes auto-pass exploit/bug on heavy penalties) | **Approved — Fix** |
+| **T3-02** | `TiCoKH` `effhndlr.pas:177`; `brctd-port` `combat_turn.cpp:738-747` | Combat / Rules | **Effect `0x20` (Spit) double damage:** Deals `2d8` via `TakeDamage` and then passes the same hit to `ProcessAttackResult`, applying damage twice while logging it once. | Apply damage only once (matching the displayed damage roll). | **High** (halves bugged 2× enemy special attack damage) | **Approved — Fix** |
+| **T3-03** | `TiCoKH` `gdvars.pas:632-633`; `brctd-port` `combat_turn.cpp:638-644` | Combat / Rules | **`DIZZY` (`0x1D`) movement halving ignored:** `EffDizzy` halves movement, but `RecalcMovement` overwrites movement before applying it, so `DIZZY` only halves attack rate. | Apply `DIZZY` movement halving after base movement recalculation. | **Medium** (`DIZZY` actually slows movement as intended) | **Approved — Fix** |
+| **T3-04** | `brctd-port` `combat_rules.hpp:190-195` | Combat / Rules | **Dying negative-HP reset:** Hitting a character already at `0 HP` recalculates overflow fresh from `0` instead of accumulating onto existing negative HP, so repeated `< 10` dmg hits keep resetting them to "dying" instead of advancing to coma/death. | Accumulate overkill damage onto existing negative HP. | **Medium** (makes finishing off downed units work as designed) | **Approved — Fix** |
+| **T3-05** | `TiCoKH` `cbtacts.pas:146-152` | Combat / Rules | **Asymmetric rear-attack facing wrap:** Facing `7` vs attack dir `0` counts as rear attack, but facing `0` vs attack dir `7` does not (missing `-7` wrap case). | Check modular angular difference `abs(delta) <= 1` mod 8 symmetrically. | **Low–Medium** (consistent flanking/rear-attack bonus) | **Approved — Fix** |
+| **T3-06** | `brctd-port` `combat_rules.hpp:83-91` | Rules / Skill Checks | **Party-wide skill check tier bug:** Compares the *best* party member's margin against the *last* party member's skill total when assigning result tier `0..3`. | Compare best margin against the winning member's own skill total. | **Medium** (party skill checks no longer skewed by last slot's skill) | **Approved — Fix** |
+| **T3-07** | `TiCoKH` `gametime.pas:18,31` | Rules / Timers | **Segment clock ticks effects 10× too fast:** Passing time in segments (unit `0`) forwards raw segment count as *minutes* to `TimedEffects`. | Convert segments properly (10 segments = 1 minute) when ticking effect timers. | **Medium** (buffs/debuffs last their documented duration) | **Approved — Fix** |
+| **T3-08** | `TiCoKH` `cbtacts.pas:126`, `gdvars.pas:900` | Combat / Morale | **Morale HP% 16-bit overflow:** `20 * totalHP` overflows above `3,276` combined enemy HP, triggering false low-HP morale failures. | Use 32-bit integer arithmetic for morale HP percentage. | **Low** (only large high-HP encounters) | **Approved — Fix** |
+| **T3-09** | `brctd-port` `combat_turn.cpp:539-546` | Combat / Rules | **Enemy battle-tactics flag persists across fights:** `CombatDoneCleanup` clears `tacticsSides[0]` (party) but never clears `tacticsSides[1]` (enemy). | Clear both `tacticsSides[0]` and `tacticsSides[1]` at combat end. | **Low–Medium** | **Approved — Fix** |
+| **T3-10** | `brctd-port` `interp.cpp:902-909` | ECL / Rules | **ECL `DAMAGE` off-by-one save type:** When targeting `CurChar` (`a5 & 0x80`), uses save type `(a5 & 7) - 1` instead of `a5 & 7`. | Use `a5 & 7` consistently across all target modes. | **Low–Medium** | **Approved — Fix** |
+| **T3-11** | `TiCoKH` `eclmenu.pas:182`; `brctd-port` `interp.cpp:786-793` | ECL / Rules | **ECL `ROB` cumulative chance decay:** Expensive items permanently lower `chance` for all subsequent items checked in the same character's inventory. | Compute per-item modified theft chance from base `chance` without mutating it. | **Low** | **Approved — Fix** |
+| **T3-12** | `TiCoKH` `view3d.pas:28`; `brctd-port` `screen.cpp:930-989` (D-0071) | Exploration / Combat | **Wilderness diagonal `WallAt` garbage:** On diagonal facings in wilderness maps (`ECL4 #64`, `ECL5 #80`), `WallAt` returns stale stack memory, making encounter start distance random (`0` or `5`). | Return deterministic open-terrain value (`0`) for diagonal facings on wilderness maps. | **Low–Medium** | **Approved — Fix** |
+
+### 3B. Space Combat Bugs
+
+| ID | Source & Ref | Category | Original v1.0/v1.3 Behavior | Proposed Fix | Gameplay Impact | Decision |
+|---|---|---|---|---|---|---|
+| **T3-13** | `brctd-port` `space_combat.cpp:436-441` | Space Combat AI | **Signed firepower overflow:** Enemy AI sign-extends firepower byte (`>= 128` becomes negative), causing heavy enemy warships to prefer ramming over firing. | Treat ship firepower as unsigned (`0..255`). | **Medium–High** (heavy enemy ships fire weapons as intended) | **Approved — Fix** |
+| **T3-14** | `brctd-port` `space_combat.cpp:424-434` (D-0042) | Space Combat / Crash | **Nil pilot dereference:** When no pilot is assigned, `ShootBetterThanRam` reads pilot skill/DEX from `0000:0000` instead of `0`. | Treat unassigned pilot skill/DEX as `0`. | **Low** (also prevents crash) | **Approved — Fix** |
+| **T3-15** | `TiCoKH` `shipcbt.pas:639-648`; `brctd-port` `space_combat.cpp:814-840` (D-0041) | Space Combat AI | **Enemy `JuryRig` uninitialized local:** Tests uninitialized `localLoop <> FUEL` and returns unset boolean when nothing is riggable. | Initialize loop variable and default return to `false`. | **Low** | **Approved — Fix** |
+| **T3-16** | `brctd-port` `space_combat.cpp:705-727` | Space Combat UI | **Reloading already-loaded weapons:** Typing any ship weapon hotkey in Reload selects it even if it doesn't need reload, wasting a turn/ammo. | Restrict reload selection to weapons actually needing reload. | **Low** (prevents accidental wasted turn) | **Approved — Fix** |
+
+### 3C. Legacy Exploits, Economy & Character-Building Bugs
+
+| ID | Source & Ref | Category | Original v1.0/v1.3 Behavior | Proposed Fix | Gameplay Impact | Decision |
+|---|---|---|---|---|---|---|
+| **T3-17** | `brctd-port` `combat_attack.cpp:708-720` | Exploit / Combat | **Jetpack keypad-5 land-anywhere exploit:** Pressing keypad `5` (`0x4C` = `'L'`) while jetpacking lands on *any* tile, ignoring walls, obstacles, or other units (and flying ignores range/LOS). | Validate landing tile occupancy/passability (and keep keypad `5` separate from `'L'`). | **High** (closes classic jetpack clip/telefrag exploit) | **Approved — Fix** |
+| **T3-18** | `brctd-port` `skills.cpp:361-368` | Exploit / Chargen | **Skill subtract slot-counter exploit:** Lowering a Career skill back to base decrements `open_general_`, allowing extra General skill slots beyond rules. | Only decrement `open_general_` when subtracting a General skill. | **Medium** (closes skill-slot exploit) | **Approved — Fix** |
+| **T3-19** | `TiCoKH` `skills.pas:331-351` | Exploit / Skills | **`COMPOSITION` prerequisite mismatch:** Requires `20` in an Art skill to unlock, but lowering the Art skill below `20` doesn't reset `COMPOSITION` until `< 10`. | Reset dependent `COMPOSITION` whenever prerequisite Art skill drops below `20`. | **Low** | **Approved — Fix** |
+| **T3-20** | `brctd-port` `combat_after.cpp:675-688` | Exploit / Loot | **Full-inventory stack-merge duplication:** Picking up a stackable item at 16/16 slots merges into existing partial stacks *before* failing overload, leaving the full item in the loot pool to pick up again. | Check capacity before merging, or subtract merged quantity from the loot pool item. | **Medium** (closes ammo/grenade dupe exploit) | **Approved — Fix** |
+| **T3-21** | `TiCoKH` `money.pas:27`; `brctd-port` `combat_rules.hpp:290-296` | Economy / Rules | **`Divvy` credit share mismatch with NPCs:** Party NPCs (`0xB3`) are counted in the divisor but not paid (their credit share vanishes), while other NPCs (`1..0x7F`) are paid without being counted. | Match divisor criteria to exact set of paid recipients. | **Low–Medium** (prevents lost party credits) | **Approved — Fix** |
+| **T3-22** | `brctd-port` `gear.cpp:261-266` | Economy / UI | **65,535 credit trade truncation:** Trading `> 65,535` credits between party members truncates the amount to `amount mod 65536`. | Use full 32-bit unsigned integer for credit transfers. | **Low–Medium** (prevents lost/short transfers) | **Approved — Fix** |
+| **T3-23** | `brctd-port` `gear.cpp:178-190` (D-0074) | Exploit / Gear | **Cross-character item equip via roster click:** Clicking another party member while in Gear can equip one character's item pointer onto another character. | Refresh gear owner on roster selection or lock roster switching during item action. | **Medium** (prevents cross-equip corruption/exploit) | **Approved — Fix** |

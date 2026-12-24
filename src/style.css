@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+/* Native Modal <dialog> top-layer animations (Modern Web Guidance) */
+dialog.ova-dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: 96vw;
+  max-height: 94vh;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.28s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ova-dialog {
+    transform: scale(0.94);
+  }
+}
+
+dialog.ova-dialog[open] {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(1);
+    @starting-style {
+      transform: scale(0.94);
+    }
+  }
+}
+
+dialog.ova-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ova-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(2 6 23 / 0);
+  backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 0.28s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.ova-dialog[open]::backdrop {
+  background-color: rgb(2 6 23 / 0.82);
+  backdrop-filter: blur(6px);
+  @starting-style {
+    background-color: rgb(2 6 23 / 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* Bottom-docked corridor dialogue: keeps 3D hallway & enemy sprites 100% clear and visible above! */
+dialog.ova-dialog.ova-dialog--bottom {
+  margin: auto auto 14px auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ova-dialog.ova-dialog--bottom {
+    transform: translateY(18px);
+  }
+  dialog.ova-dialog.ova-dialog--bottom[open] {
+    transform: translateY(0);
+    @starting-style {
+      transform: translateY(18px);
+    }
+  }
+}
+
+dialog.ova-dialog.ova-dialog--bottom::backdrop,
+dialog.ova-dialog.ova-dialog--bottom[open]::backdrop {
+  background-color: rgb(2 6 23 / 0);
+  backdrop-filter: none;
+}
+
+/* Electrified 2x3 Victory Portrait Grid Animations */
+@keyframes victoryCardEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes victoryTitlePulse {
+  0%, 100% {
+    text-shadow:
+      0 0 10px rgba(250, 204, 21, 0.9),
+      0 0 24px rgba(56, 189, 248, 0.85),
+      0 0 42px rgba(245, 158, 11, 0.65);
+    filter: brightness(1);
+  }
+  50% {
+    text-shadow:
+      0 0 18px rgba(254, 240, 138, 1),
+      0 0 38px rgba(56, 189, 248, 1),
+      0 0 64px rgba(250, 204, 21, 0.95);
+    filter: brightness(1.18);
+  }
+}
+
+.victory-card {
+  opacity: 0;
+  animation: victoryCardEnter 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--card-delay, 0ms);
+}
+
+.victory-glow-title {
+  animation: victoryTitlePulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.ova-dialog {
+    transition-duration: 0.1s;
+  }
+  .victory-card {
+    animation: none;
+    opacity: 1;
+  }
+  .victory-glow-title {
+    animation: none;
+    text-shadow: 0 0 14px rgba(250, 204, 21, 0.85);
+  }
+}
+
+/* Subtle 1988 Anime OVA film grain overlay */
+.ova-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.025) 0px,
+    rgba(255, 255, 255, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* Smooth scrolling dialogue transcript box */
+@keyframes dialogueLineRise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dialogue-entry-enter {
+  animation: dialogueLineRise 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialogue-entry-enter {
+    animation: none;
+  }
+}
+
+.dialogue-scrollbox {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(251, 191, 36, 0.55) rgba(15, 23, 42, 0.85);
+}
+
+.dialogue-scrollbox::-webkit-scrollbar {
+  width: 8px;
+}
+
+.dialogue-scrollbox::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.85);
+  border-radius: 999px;
+}
+
+.dialogue-scrollbox::-webkit-scrollbar-thumb {
+  background: rgba(251, 191, 36, 0.5);
+  border-radius: 999px;
+  border: 2px solid rgba(15, 23, 42, 0.85);
+}
+
+.dialogue-scrollbox::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 191, 36, 0.8);
+}

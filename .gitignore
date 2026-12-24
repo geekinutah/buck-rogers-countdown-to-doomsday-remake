@@ -1,0 +1,29 @@
+# Secrets & local credentials
+.env
+.env.*
+!.env.example
+*.key
+.vault/
+
+# Build, dependencies & Cloudflare local cache
+node_modules/
+dist/
+.wrangler/
+tmp/
+
+# Unpacked original DOS game data, upstream reference clones & intermediate parses
+game_data/
+reference/
+data/parsed/
+
+# Large generated HD media assets (hosted on Cloudflare R2 / Workers Static Assets, not in Git)
+public/hd_assets/
+cutscenes/review/
+
+# Local agent/tool caches
+.grok/
+
+# OS & Python caches
+.DS_Store
+__pycache__/
+*.pyc

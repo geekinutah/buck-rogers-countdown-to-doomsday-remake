@@ -1,0 +1,4291 @@
+import './style.css';
+import { Application } from 'pixi.js';
+import { loadGameData } from './engine/dataLoader';
+import { hdAssetUrl } from './engine/assetUrl';
+import type {
+  Character,
+  Direction,
+  DungeonEncounterRecord,
+  GameDataBundle,
+  GameplayMode,
+  MonsterRecord,
+} from './engine/types';
+import {
+  createDefaultNeoSquad,
+  divvyCredits,
+  evaluateSkillCheck,
+  getSkillTotal,
+  giveItemSafe,
+} from './engine/rulesEngine';
+import {
+  countStepsAhead,
+  type ExplorationState,
+  getSectorEncounters,
+  getSectorPictureSequences,
+  loadSector,
+  markVisibleExplored,
+  resolveZoneMonsters,
+  SECTOR_LIST,
+  stepParty,
+} from './engine/eclRunner';
+import {
+  advanceCombatTurn,
+  canPerformCombatMedic,
+  canUnitFleeCombat,
+  combatDoneCleanup,
+  type CombatEncounterContext,
+  type CombatState,
+  computeDerivedAC,
+  createCombatEncounter,
+  fleeCombatant,
+  getAdjacentHealTargets,
+  getCombatantAt,
+  getGrenadeInventoryCount,
+  getReachableCells,
+  getReadiedWeapon,
+  getUsableConsumables,
+  getWeaponRange,
+  type GrenadeKind,
+  type GuardReactionResult,
+  isCombatStalemate,
+  isUnitActive,
+  moveCombatant,
+  performAttack,
+  performCombatDelay,
+  performCombatIntimidate,
+  performCombatMedicAction,
+  performCombatSprint,
+  previewAttack,
+  runPostCombatMedicalPhase,
+  runUnitAiTurn,
+  type TargetPreview,
+  throwGrenadeArea,
+  toggleCombatJetpack,
+  tryStepOrBumpAttack,
+  useCombatConsumable,
+} from './engine/combatEngine';
+import {
+  assignSpaceCrewStation,
+  type BoardingDeckProfile,
+  canSafelyDisengageSpaceCombat,
+  computeShipSpeed,
+  createSpaceCombat,
+  crewSpecialAction,
+  fireShipMount,
+  getAvailableStationActions,
+  getBoardingDeckForShip,
+  getRangeBandName,
+  getSpaceCombatXpReward,
+  isPlayerSpaceRoundComplete,
+  maneuverShip,
+  reloadShipWeapons,
+  runEnemySpaceTurn,
+  runPostSpaceShipRepair,
+  type ShipSubsystem,
+  type SpaceCombatState,
+  type SpaceStationRole,
+} from './engine/spaceCombatEngine';
+import {
+  type DoorMutationRecord,
+  type EclDoorEventRule,
+  sealDoorOneWay,
+} from './engine/eclDoorEvents';
+import { BuckRogersAudioEngine } from './audio/synthEngine';
+import { Corridor3DRenderer } from './render/corridor3dRenderer';
+import { renderTacticalMinimap } from './render/minimapRenderer';
+import { IsometricCombatRenderer } from './render/isometricCombatRenderer';
+import { SpaceCombatRenderer } from './render/spaceCombatRenderer';
+import { CutscenePlayer } from './cutscenes/cutscenePlayer';
+import {
+  type ActiveDialogueBeat,
+  buildBeatFromPictureLoad,
+  buildBeatFromPictureSequence,
+  buildEncounterCloseupBeat,
+  DialogueOverlay,
+} from './ui/dialogueOverlay';
+import { PartyCreatorUI } from './ui/partyCreator';
+import { renderCharacterPortraitSvg } from './ui/portraitCanvas';
+import {
+  type CampaignFlags,
+  canCharacterLevelUp,
+  createInitialCampaignFlags,
+  getActiveMissionSummary,
+  type HubLocation,
+  listSaveSlots,
+  loadCampaignSlot,
+  resolveObjectiveMonsters,
+  saveCampaignSlot,
+  SECTOR_OBJECTIVES,
+  type SectorObjective,
+} from './engine/campaignState';
+import {
+  buildZoneChoicePrompt,
+  performSectorSearch,
+  resolveExplorationChoice,
+  SKILL_BYPASS_SECURITY,
+  SKILL_HIDE_IN_SHADOWS,
+  SKILL_JURY_RIG,
+  SKILL_MOVE_SILENTLY,
+  SKILL_OPEN_LOCK,
+  SKILL_PROGRAMMING,
+} from './engine/explorationEvents';
+import {
+  applyShipStateToSpaceCombat,
+  createInitialShipState,
+  type PersistentShipState,
+  rollTransitIntercept,
+  syncShipStateFromSpaceCombat,
+} from './engine/shipSystems';
+import {
+  openPostCombatLootDialog,
+  openSaveLoadDialog,
+  openSquadGearDialog,
+  renderSalvationStationHub,
+  renderSolarSystemHub,
+} from './ui/campaignHubs';
+import { createOverlandTrekState, type OverlandTrekState } from './engine/overlandTrek';
+import { renderOverlandTrekHub } from './ui/overlandTrekView';
+import {
+  AUXILIARY_MISSIONS,
+  type AuxiliaryMissionDef,
+  departSectorCompanions,
+  givePartyKeyItem,
+  isPartyGearConfiscated,
+  partyHasKeyItem,
+  recruitSectorCompanion,
+  resolveSkillDamageHazard,
+  restorePartyGear,
+  stashPartyGear,
+  takePartyKeyItem,
+} from './engine/specialEclSystems';
+import {
+  openCaptureStashDialog,
+  openSoloChampionDialog,
+  openSpaceportDistrictsDialog,
+} from './ui/specialEclModals';
+import {
+  exportSaveSlotToFile,
+  type GameSettings,
+  getCombatStepDelayMs,
+  loadGameSettings,
+  openRosterManagementDialog,
+  openSettingsDialog,
+  promptImportSaveFile,
+  saveGameSettings,
+} from './ui/settingsAndRoster';
+import {
+  advanceGameClock,
+  applyTransitRestHealing,
+  attemptLockedDoorAction,
+  createInitialGameClock,
+  findLockedDoorAhead,
+  formatGameClock,
+  type GameClockState,
+  SECTOR_LOGBOOK_MAP,
+  SECTOR_PASSCODE_TERMINALS,
+  unlockLogbookEntries,
+} from './engine/logbookAndWorld';
+import {
+  openLockedDoorDialog,
+  openLogbookDialog,
+  openPasscodeDialog,
+} from './ui/logbookAndPasscodeModals';
+import { openCampScreenDialog } from './ui/campScreen';
+import { openExplorationChoiceDialog } from './ui/choiceModal';
+import { openShipDrydockDialog, openTransitInterceptDialog } from './ui/shipDockModal';
+
+class BuckRogersRemakeApp {
+  private bundle!: GameDataBundle;
+  private audio = new BuckRogersAudioEngine();
+  private cutscenePlayer = new CutscenePlayer(this.audio);
+  private dialogueOverlay = new DialogueOverlay(this.audio);
+  private mode: GameplayMode = 'title';
+  private party: Character[] = [];
+
+  // PixiJS v8 engine state
+  private pixiApp: Application | null = null;
+  private corridorRenderer: Corridor3DRenderer | null = null;
+  private isoRenderer: IsometricCombatRenderer | null = null;
+  private spaceRenderer: SpaceCombatRenderer | null = null;
+
+  // Gameplay states
+  private exploration!: ExplorationState;
+  private combat: CombatState | null = null;
+  private lastCombatMonsters: MonsterRecord[] = [];
+  private spaceCombat: SpaceCombatState | null = null;
+  private selectedEnemyUid: string | null = null;
+  private hoverIsoCell: { gx: number; gy: number } | null = null;
+  private isoPointerDown = false;
+  private isoDragging = false;
+  private isoDragButton = 0;
+  private isoDownX = 0;
+  private isoDownY = 0;
+  private isoLastX = 0;
+  private isoLastY = 0;
+  private grenadeMode: GrenadeKind | null = null;
+  private autoQuickCombat = false;
+  private combatAiTimer: number | null = null;
+  private fullMapDialog: HTMLDialogElement | null = null;
+  private fullMapCanvas: HTMLCanvasElement | null = null;
+  private encounterTimers: number[] = [];
+  private encounterRevealLocked = false;
+  private ecl1BriefingPlayed = false;
+  private campaignFlags: CampaignFlags = createInitialCampaignFlags();
+  private shipState: PersistentShipState = createInitialShipState();
+  private settings: GameSettings = loadGameSettings();
+  private overlandStates: { mars: OverlandTrekState; venus: OverlandTrekState } = {
+    mars: createOverlandTrekState('mars'),
+    venus: createOverlandTrekState('venus'),
+  };
+  private gameClock: GameClockState = createInitialGameClock();
+  private unlockedLogbookIds: number[] = [1];
+  private solvedPasscodes: string[] = [];
+  private doorMutations: DoorMutationRecord[] = [];
+  private unlockedDoorZones: Set<string> = new Set();
+  private pendingDoorSealAfterCombat: {
+    eclKey: string;
+    x: number;
+    y: number;
+    facing: Direction;
+    logMessage: string;
+  } | null = null;
+  private hubLocation: HubLocation = 'explore_3d';
+  private searchMode = false;
+  private pendingObjectiveAfterCombat: SectorObjective | null = null;
+  private pendingAuxAfterCombat: AuxiliaryMissionDef | null = null;
+  private pendingAuxAfterSpaceCombat: AuxiliaryMissionDef | null = null;
+  private pendingTransitArrive: (() => void) | null = null;
+  private activeBoardingContext: { shipName: string; profile: BoardingDeckProfile } | null = null;
+
+  private root = document.querySelector<HTMLElement>('#app')!;
+
+  public async init(): Promise<void> {
+    // Preload .DAX game data in the background while showing the theatrical cast collage title gate
+    const dataPromise = loadGameData();
+
+    // Stage 0: 1988 Anime OVA Cast Collage Title Page ("Click Anywhere to Start")
+    // Guarantees a trusted user gesture on Safari/Chrome/Firefox to unlock Web Audio cleanly
+    await this.showAttractTitleGate();
+
+    // Stage 1: 1.5s NEO Tactical Dossier Loading Bar
+    const splashStart = performance.now();
+    this.root.innerHTML = `
+      <div id="dossier-splash" class="flex-1 relative min-h-screen bg-slate-950 flex flex-col items-center justify-end overflow-hidden transition-opacity duration-500 opacity-100">
+        <!-- Character Dossier Showcase -->
+        <div class="absolute inset-0 flex items-center justify-center p-4 pb-24">
+          <img
+            src="/ref/art-style-dossier.jpg"
+            alt="NEO Tactical Dossier"
+            class="max-w-full max-h-full object-contain rounded-lg shadow-2xl border border-amber-400/40"
+          />
+        </div>
+        <div class="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-slate-950 via-slate-950/90 to-transparent"></div>
+
+        <!-- Hidden video preloader so CS_INTRO_TITLE begins immediately after splash -->
+        <video src="${hdAssetUrl('/hd_assets/cutscenes/CS_INTRO_TITLE.mp4')}" preload="auto" muted playsinline class="hidden"></video>
+
+        <!-- 1.5s NEO Tactical Loading Bar -->
+        <div class="relative z-10 w-full max-w-xl px-6 pb-8 space-y-2">
+          <div class="flex items-center justify-between text-xs font-mono tracking-widest">
+            <span class="text-amber-300 font-bold uppercase">NEO TACTICAL DOSSIER // LOADING .DAX ARCHIVES</span>
+            <span id="splash-pct" class="text-sky-300 font-bold">0%</span>
+          </div>
+          <div class="h-2.5 w-full rounded-full bg-slate-900 border border-amber-400/50 overflow-hidden p-0.5">
+            <div id="splash-bar" class="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-200 to-sky-400 transition-[width] duration-75" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Animate progress smoothly over 1.5s while awaiting preloaded .DAX data
+    const SPLASH_MS = 1500;
+    const barEl = this.root.querySelector<HTMLElement>('#splash-bar');
+    const pctEl = this.root.querySelector<HTMLElement>('#splash-pct');
+    let rafId = 0;
+    const tickBar = () => {
+      const p = Math.min(1, (performance.now() - splashStart) / SPLASH_MS);
+      const pct = Math.round(p * 100);
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (p < 1) rafId = requestAnimationFrame(tickBar);
+    };
+    rafId = requestAnimationFrame(tickBar);
+
+    const minWaitPromise = new Promise<void>((resolve) => window.setTimeout(resolve, SPLASH_MS));
+    const [bundle] = await Promise.all([dataPromise, minWaitPromise]);
+    cancelAnimationFrame(rafId);
+    if (barEl) barEl.style.width = '100%';
+    if (pctEl) pctEl.textContent = '100%';
+
+    this.bundle = bundle;
+    this.audio.loadMusicData(this.bundle.music);
+    this.audio.setMuted(false);
+    this.audio.setVolume(0.75);
+    this.applyGameSettings(this.settings, false);
+    this.audio.bindAutoplayUnlock();
+    this.dialogueOverlay.setVoiceManifest(this.bundle.voiceManifest);
+    this.party = createDefaultNeoSquad(this.bundle.rules, this.bundle.items);
+    this.exploration = loadSector(this.bundle, 'ECL1_B16');
+
+    this.setupGlobalKeys();
+    this.audio.onModeChange((m) => {
+      this.settings.audioMode = m;
+      saveGameSettings(this.settings);
+      this.updateAudioBadge();
+    });
+
+    // Brief smooth dissolve from dossier splash into intro title video
+    const splashEl = this.root.querySelector<HTMLElement>('#dossier-splash');
+    if (splashEl) {
+      splashEl.classList.remove('opacity-100');
+      splashEl.classList.add('opacity-0');
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+    }
+    this.renderTitleScreen();
+  }
+
+  private showAttractTitleGate(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.root.innerHTML = `
+        <div
+          id="attract-title-gate"
+          role="button"
+          tabindex="0"
+          aria-label="Click anywhere or press any key to start"
+          class="flex-1 relative min-h-screen w-full bg-slate-950 overflow-hidden cursor-pointer select-none flex flex-col justify-between transition-opacity duration-400 opacity-100"
+        >
+          <!-- 1988 Japanese Sci-Fi Anime OVA Cast Collage Poster -->
+          <img
+            src="${hdAssetUrl('/hd_assets/title_cast_collage.jpg')}"
+            alt="Buck Rogers: Countdown to Doomsday 1988 Anime OVA Cast Poster"
+            class="absolute inset-0 w-full h-full object-cover object-center z-0 scale-[1.01]"
+          />
+
+          <!-- Top & Bottom Atmospheric Vignettes so Typography Pops -->
+          <div class="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-slate-950/85 via-slate-950/35 to-transparent z-10"></div>
+          <div class="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-slate-950 via-slate-950/80 to-transparent z-10"></div>
+
+          <!-- Preload Dossier + Intro Video silently in the background -->
+          <img src="/ref/art-style-dossier.jpg" alt="" class="hidden" />
+          <video src="${hdAssetUrl('/hd_assets/cutscenes/CS_INTRO_TITLE.mp4')}" preload="auto" muted playsinline class="hidden"></video>
+
+          <!-- Top Classification Strip -->
+          <header class="relative z-20 flex items-center justify-between px-6 pt-5 font-mono text-[11px] tracking-[0.22em] text-amber-300/90 uppercase">
+            <span class="px-3 py-1 rounded bg-slate-950/75 border border-amber-400/40 backdrop-blur-sm">
+              SSI GOLD BOX // 1990 → 25TH-CENTURY OVA REMASTER
+            </span>
+            <span class="hidden sm:inline px-3 py-1 rounded bg-slate-950/75 border border-sky-400/40 text-sky-300 backdrop-blur-sm">
+              ADLIB OPL2 + SYNTH REMASTER SOUNDTRACK
+            </span>
+          </header>
+
+          <!-- Bottom Title Lockup + Click Anywhere Prompt -->
+          <footer class="relative z-20 flex flex-col items-center text-center px-6 pb-10 gap-3">
+            <div class="text-xs sm:text-sm font-mono tracking-[0.35em] text-sky-300 uppercase drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+              BUCK ROGERS IN THE 25TH CENTURY
+            </div>
+            <h1 class="text-3xl sm:text-5xl md:text-6xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-yellow-200 via-amber-400 to-orange-500 drop-shadow-[0_4px_20px_rgba(0,0,0,0.95)]">
+              COUNTDOWN TO DOOMSDAY
+            </h1>
+            <div class="mt-2 inline-flex items-center gap-3 px-6 py-2.5 rounded-full bg-slate-950/85 border-2 border-amber-400/90 shadow-[0_0_28px_rgba(251,191,36,0.45)] animate-pulse">
+              <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8]"></span>
+              <span class="font-mono text-xs sm:text-sm font-bold tracking-[0.25em] text-amber-200 uppercase">
+                CLICK ANYWHERE TO START
+              </span>
+              <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8]"></span>
+            </div>
+          </footer>
+        </div>
+      `;
+
+      const gate = this.root.querySelector<HTMLElement>('#attract-title-gate');
+      let started = false;
+
+      const proceed = () => {
+        if (started) return;
+        started = true;
+        window.removeEventListener('keydown', onKey);
+        // Unlock Safari / WebKit AudioContext synchronously inside this trusted user gesture!
+        this.audio.setMuted(false);
+        this.audio.setVolume(0.75);
+        this.audio.unlockFromGesture();
+        this.audio.playSfx(10, 0);
+
+        if (gate) {
+          gate.classList.remove('opacity-100');
+          gate.classList.add('opacity-0');
+        }
+        window.setTimeout(() => resolve(), 350);
+      };
+
+      const onKey = (e: KeyboardEvent) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        proceed();
+      };
+
+      gate?.addEventListener('click', proceed);
+      window.addEventListener('keydown', onKey);
+    });
+  }
+
+  private setupGlobalKeys(): void {
+    window.addEventListener('keydown', (e) => {
+      // Real-time F9 hotkey toggle: [1990 Authentic OPL2] <-> [25th-Century Synth Remaster]
+      if (e.key === 'F9') {
+        e.preventDefault();
+        const next = this.audio.toggleMode();
+        this.showToast(
+          next === 'remaster'
+            ? 'AUDIO [F9]: 25th-Century Synth Remaster (Sub-Bass + Chorus + Tape Echo + Space Reverb)'
+            : 'AUDIO [F9]: 1990 Authentic AdLib OPL2 FM'
+        );
+        return;
+      }
+
+      // F10 hotkey toggle: Developer Debug Telemetry overlay (off by default)
+      if (e.key === 'F10') {
+        e.preventDefault();
+        const nextDev = !this.dialogueOverlay.isDevDebug();
+        this.dialogueOverlay.setDevDebug(nextDev);
+        this.updateDevBadge();
+        this.showToast(nextDev ? 'DEV DEBUG [F10]: ON (Showing DAX/OP/ID metadata)' : 'DEV DEBUG [F10]: OFF');
+        return;
+      }
+
+      if (this.mode === 'explore_3d') {
+        const anyModalOpen = Boolean(
+          this.fullMapDialog?.open ||
+            this.dialogueOverlay.isOpen() ||
+            document.querySelector('dialog[open]')
+        );
+        if (anyModalOpen) {
+          if (e.key === 'Tab' && this.fullMapDialog?.open) {
+            e.preventDefault();
+            this.toggleFullscreenMap();
+          }
+          return;
+        }
+        // Global RPG shortcuts available in 3D exploration & hubs
+        if (e.key.toLowerCase() === 'i') {
+          e.preventDefault();
+          this.openGearModal();
+          return;
+        }
+        if (this.hubLocation !== 'explore_3d') return;
+
+        // Tab toggles full-screen 2D tactical map (SPEC.md §2 Mode 2)
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          this.toggleFullscreenMap();
+          return;
+        }
+        if (e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          this.handleCampRest();
+          return;
+        }
+        if (e.key.toLowerCase() === 'x') {
+          e.preventDefault();
+          this.toggleSearchMode();
+          return;
+        }
+        if (e.key === 'Enter') {
+          const obj = this.getNearbySectorObjective();
+          if (obj) {
+            e.preventDefault();
+            this.triggerSectorObjective(obj);
+            return;
+          }
+        }
+        if (e.key === 'ArrowUp' || e.key.toLowerCase() === 'w') {
+          e.preventDefault();
+          this.handleExploreMove(true);
+        } else if (e.key === 'ArrowDown' || e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          this.handleExploreMove(false);
+        } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          this.handleExploreTurn(-1);
+        } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          this.handleExploreTurn(1);
+        }
+      } else if (this.mode === 'combat_iso' && this.combat) {
+        if (this.dialogueOverlay.isOpen()) return;
+        const keyLow = e.key.toLowerCase();
+        if (this.combat.outcome !== 'ongoing') {
+          if (document.querySelector('dialog[open]')) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            this.finishCombatAndReturn();
+          }
+          return;
+        }
+        if (keyLow === 'q') {
+          e.preventDefault();
+          this.toggleQuickAutoCombat();
+          return;
+        }
+        if (keyLow === 'c') {
+          e.preventDefault();
+          this.centerIsoCameraOnActive(true);
+          return;
+        }
+        if (e.key === 'Escape' && this.grenadeMode) {
+          e.preventDefault();
+          this.grenadeMode = null;
+          this.refreshHud();
+          return;
+        }
+        const active = this.combat.combatants[this.combat.turnIndex];
+        if (!active || active.character.side !== 0 || this.autoQuickCombat) return;
+        if (keyLow === 't' || keyLow === 'f') {
+          e.preventDefault();
+          this.fireAtSelectedOrNearestEnemy();
+        } else if (keyLow === 'd') {
+          e.preventDefault();
+          this.performPlayerStance('dodge');
+        } else if (keyLow === 'g') {
+          e.preventDefault();
+          this.performPlayerStance('guard');
+        } else if (keyLow === 'm') {
+          e.preventDefault();
+          this.triggerCombatMedic();
+        } else if (keyLow === 'u') {
+          e.preventDefault();
+          this.triggerCombatConsumable();
+        } else if (keyLow === 'p') {
+          e.preventDefault();
+          this.triggerCombatSprint();
+        } else if (keyLow === 'l') {
+          e.preventDefault();
+          this.triggerCombatDelay();
+        } else if (keyLow === 'j') {
+          e.preventDefault();
+          this.triggerCombatJetpack();
+        } else if (keyLow === 'e' || e.key === ' ') {
+          e.preventDefault();
+          this.endIsoTurn();
+        } else if (e.key === 'ArrowUp' || keyLow === 'w') {
+          e.preventDefault();
+          this.stepActiveCombatant(0, -1);
+        } else if (e.key === 'ArrowDown' || keyLow === 's') {
+          e.preventDefault();
+          this.stepActiveCombatant(0, 1);
+        } else if (e.key === 'ArrowLeft' || keyLow === 'a') {
+          e.preventDefault();
+          this.stepActiveCombatant(-1, 0);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          this.stepActiveCombatant(1, 0);
+        }
+      }
+    });
+  }
+
+  private showToast(msg: string): void {
+    let el = document.querySelector<HTMLElement>('#global-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'global-toast';
+      el.className =
+        'fixed bottom-4 left-1/2 -translate-x-1/2 z-[100] px-4 py-2 rounded-lg bg-slate-900/95 border border-amber-400 text-xs font-mono text-amber-200 shadow-xl transition-opacity pointer-events-none';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.opacity = '1';
+    window.setTimeout(() => {
+      if (el) el.style.opacity = '0';
+    }, 2400);
+  }
+
+  private updateDevBadge(): void {
+    const on = this.dialogueOverlay.isDevDebug();
+    const btn = document.querySelector<HTMLElement>('#btn-dev-debug');
+    if (btn) {
+      btn.textContent = on ? 'DEV: ON [F10]' : 'DEV: OFF';
+      btn.className = on
+        ? 'px-2 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer bg-emerald-500/20 border-emerald-400 text-emerald-200'
+        : 'px-2 py-1 rounded text-[11px] font-mono border cursor-pointer bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500';
+    }
+    this.root.querySelectorAll<HTMLElement>('.dev-only-control').forEach((el) => {
+      el.classList.toggle('hidden', !on);
+    });
+    if (this.mode !== 'title' && this.mode !== 'party_create') {
+      this.refreshHud();
+    }
+  }
+
+  private updateAudioBadge(): void {
+    const badge = document.querySelector<HTMLElement>('#audio-mode-badge');
+    if (!badge) return;
+    const isRemaster = this.audio.getMode() === 'remaster';
+    badge.textContent = isRemaster ? 'F9: 25TH-C REMASTER' : 'F9: 1990 OPL2';
+    badge.className = `px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer transition ${
+      isRemaster
+        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+        : 'bg-amber-500/20 border-amber-400 text-amber-200'
+    }`;
+  }
+
+  private renderTitleScreen(): void {
+    this.mode = 'title';
+    this.destroyPixi();
+    this.root.innerHTML = `
+      <div class="flex-1 relative flex flex-col justify-between min-h-screen overflow-hidden bg-slate-950">
+        <!-- Stage 1: Intro Flyby (plays once, then smoothly crossfades into Stage 2) -->
+        <video
+          id="title-intro-video"
+          src="${hdAssetUrl('/hd_assets/cutscenes/CS_INTRO_TITLE.mp4')}"
+          autoplay
+          muted
+          playsinline
+          class="absolute inset-0 w-full h-full object-cover z-0 transition-opacity duration-1000 ease-in-out opacity-100"
+        ></video>
+        <!-- Stage 2: Seamless Start=End Infinite Docked Orbital Loop -->
+        <video
+          id="title-loop-video"
+          src="${hdAssetUrl('/hd_assets/cutscenes/CS_TITLE_DOCKED_LOOP.mp4')}"
+          loop
+          muted
+          playsinline
+          preload="auto"
+          class="absolute inset-0 w-full h-full object-cover z-0 transition-opacity duration-1000 ease-in-out opacity-0"
+        ></video>
+        <!-- Subtle top & bottom theatrical vignette so the cruiser & station stay vivid in center frame -->
+        <div class="pointer-events-none absolute inset-0 z-10 ova-scanlines" style="background: linear-gradient(180deg, rgba(2,6,23,0.78) 0%, rgba(2,6,23,0.05) 30%, rgba(2,6,23,0.08) 68%, rgba(2,6,23,0.9) 100%);"></div>
+
+        <!-- Top Theatrical Header & Audio Controls -->
+        <header class="relative z-20 flex flex-wrap items-start justify-between gap-4 px-6 pt-5">
+          <div class="space-y-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-950/75 border border-amber-400/60 text-[11px] font-mono tracking-[0.25em] text-amber-300 uppercase backdrop-blur-sm">
+              1988 ANIME OVA REMAKE • PIXIJS V8 • ADLIB OPL2 / REMASTER
+            </div>
+            <h1 class="text-4xl sm:text-6xl font-black italic tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-yellow-100 to-sky-300 drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)]">
+              BUCK ROGERS <span class="text-amber-400">XXV</span>
+            </h1>
+            <div class="text-sm sm:text-lg font-mono font-bold tracking-[0.34em] text-sky-200 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+              COUNTDOWN TO DOOMSDAY
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button id="btn-music-mute" type="button" class="px-3 py-1.5 rounded bg-slate-950/80 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/70 text-xs font-mono font-bold text-amber-200 backdrop-blur-sm transition cursor-pointer">
+              🔊 MUSIC ON
+            </button>
+            <button id="audio-mode-badge" type="button" class="px-2.5 py-1.5 rounded text-xs font-mono font-bold border backdrop-blur-sm cursor-pointer"></button>
+          </div>
+        </header>
+
+        <!-- Clean Bottom Primary Action Dock -->
+        <footer class="relative z-20 px-6 pb-8 pt-8">
+          <div class="flex flex-wrap items-center justify-center gap-4">
+            ${
+              listSaveSlots().some((s) => s.summary !== null)
+                ? `<button id="btn-continue-save" type="button" class="px-7 py-3.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-mono font-black text-sm tracking-wider uppercase shadow-xl shadow-emerald-500/35 transition cursor-pointer">
+                    CONTINUE SAVED GAME
+                  </button>`
+                : ''
+            }
+            <button id="btn-start-party" type="button" class="px-7 py-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-mono font-black text-sm tracking-wider uppercase shadow-xl shadow-amber-500/35 transition cursor-pointer">
+              CREATE 6-PERSON PARTY
+            </button>
+            <button id="btn-quick-deploy" type="button" class="px-7 py-3.5 rounded-lg bg-sky-500/30 hover:bg-sky-400/45 border border-sky-300 text-sky-100 font-mono font-bold text-sm tracking-wider uppercase backdrop-blur-md transition cursor-pointer">
+              QUICK DEPLOY NEO SQUAD
+            </button>
+          </div>
+        </footer>
+      </div>
+    `;
+
+    this.updateAudioBadge();
+    const introVideo = this.root.querySelector<HTMLVideoElement>('#title-intro-video');
+    const loopVideo = this.root.querySelector<HTMLVideoElement>('#title-loop-video');
+    const musicMuteBtn = this.root.querySelector<HTMLButtonElement>('#btn-music-mute');
+
+    // Keep both generated title movies permanently muted; play game's Web Audio soundtrack unmuted
+    if (introVideo) introVideo.muted = true;
+    if (loopVideo) loopVideo.muted = true;
+    this.audio.setCutsceneDucking(false);
+    this.audio.playTrack('MUSIC_02');
+
+    let inDockedLoop = false;
+
+    const transitionToDockedLoop = () => {
+      if (inDockedLoop || !introVideo || !loopVideo) return;
+      inDockedLoop = true;
+      loopVideo.muted = true;
+      loopVideo.currentTime = 0;
+      void loopVideo.play();
+      loopVideo.classList.remove('opacity-0');
+      loopVideo.classList.add('opacity-100');
+      introVideo.classList.remove('opacity-100');
+      introVideo.classList.add('opacity-0');
+      window.setTimeout(() => {
+        if (inDockedLoop) introVideo.pause();
+      }, 1050);
+    };
+
+    // Start 1s crossfade right before the intro flyby ends so there's zero pause or seam
+    introVideo?.addEventListener('timeupdate', () => {
+      if (!inDockedLoop && introVideo.duration && introVideo.currentTime >= introVideo.duration - 0.9) {
+        transitionToDockedLoop();
+      }
+    });
+    introVideo?.addEventListener('ended', transitionToDockedLoop);
+
+    this.root.querySelector('#audio-mode-badge')?.addEventListener('click', () => {
+      this.audio.toggleMode();
+    });
+    this.root.querySelector('#btn-dev-debug')?.addEventListener('click', () => {
+      this.dialogueOverlay.setDevDebug(!this.dialogueOverlay.isDevDebug());
+      this.updateDevBadge();
+    });
+
+    const syncMuteLabel = () => {
+      if (!musicMuteBtn) return;
+      if (this.audio.isMuted()) {
+        musicMuteBtn.textContent = '🔇 MUSIC MUTED';
+      } else if (this.audio.isBlockedByAutoplay()) {
+        musicMuteBtn.textContent = '▶ CLICK FOR MUSIC';
+      } else {
+        musicMuteBtn.textContent = '🔊 MUSIC ON';
+      }
+    };
+    this.audio.onStateChange(syncMuteLabel);
+    syncMuteLabel();
+
+    musicMuteBtn?.addEventListener('click', () => {
+      // If Safari blocked autoplay (or mousedown just unlocked it on this click), start audio instead of muting it
+      if (!this.audio.isMuted() && (this.audio.isBlockedByAutoplay() || this.audio.wasJustUnlocked())) {
+        this.audio.unlockFromGesture();
+        this.audio.playTrack('MUSIC_02');
+        syncMuteLabel();
+        return;
+      }
+      this.audio.setMuted(!this.audio.isMuted());
+      if (!this.audio.isMuted()) {
+        this.audio.unlockFromGesture();
+        this.audio.playTrack('MUSIC_02');
+      }
+      syncMuteLabel();
+    });
+
+    this.root.querySelector('#btn-continue-save')?.addEventListener('click', () => {
+      this.audio.setCutsceneDucking(false);
+      this.openSaveLoadModal();
+    });
+    this.root.querySelector('#btn-start-party')?.addEventListener('click', () => {
+      this.audio.setCutsceneDucking(false);
+      this.audio.playTrack('MUSIC_02');
+      this.openPartyCreator();
+    });
+    this.root.querySelector('#btn-quick-deploy')?.addEventListener('click', () => {
+      this.audio.setCutsceneDucking(false);
+      this.audio.playTrack('MUSIC_02');
+      this.resetCampaignForNewGame(createDefaultNeoSquad(this.bundle.rules, this.bundle.items));
+      this.enterGameWorkspace('explore_3d');
+    });
+  }
+
+  private resetCampaignForNewGame(party: Character[]): void {
+    this.party = party;
+    this.campaignFlags = createInitialCampaignFlags();
+    this.shipState = createInitialShipState();
+    this.overlandStates = {
+      mars: createOverlandTrekState('mars'),
+      venus: createOverlandTrekState('venus'),
+    };
+    this.gameClock = createInitialGameClock();
+    this.unlockedLogbookIds = [1];
+    this.solvedPasscodes = [];
+    this.doorMutations = [];
+    this.unlockedDoorZones = new Set();
+    this.pendingDoorSealAfterCombat = null;
+    this.hubLocation = 'explore_3d';
+    this.searchMode = false;
+    this.pendingObjectiveAfterCombat = null;
+    this.pendingAuxAfterCombat = null;
+    this.pendingAuxAfterSpaceCombat = null;
+    this.pendingTransitArrive = null;
+    this.ecl1BriefingPlayed = false;
+    this.combat = null;
+    this.spaceCombat = null;
+    this.exploration = loadSector(this.bundle, 'ECL1_B16', this.doorMutations);
+  }
+
+  private awardLivingPartyXp(totalXp: number): number {
+    if (totalXp <= 0) return 0;
+    const living = this.party.filter((c) => c.status !== 'Dead');
+    if (living.length === 0) return 0;
+    const share = Math.floor(totalXp / living.length);
+    for (const ch of living) ch.xp += share;
+    return share;
+  }
+
+  private applyPendingDoorSealIfAny(): void {
+    const pending = this.pendingDoorSealAfterCombat;
+    if (!pending) return;
+    this.pendingDoorSealAfterCombat = null;
+    if (this.exploration.sector.eclKey !== pending.eclKey) return;
+    const mut = sealDoorOneWay(
+      this.exploration.geo,
+      pending.eclKey,
+      pending.x,
+      pending.y,
+      pending.facing
+    );
+    if (mut) {
+      this.doorMutations.push(mut);
+      this.audio.playSfx(9, 0);
+      this.appendLog(
+        `ONE-WAY BLAST SEAL: ${pending.logMessage} (Exit doorway sealed behind squad!)`,
+        'hazard'
+      );
+      this.showToast('DOOR SEALED BEHIND YOU (1-WAY BULKHEAD)!');
+      this.refreshHud();
+    }
+  }
+
+  private applyEclDoorRule(
+    rule: EclDoorEventRule,
+    prevX: number,
+    prevY: number,
+    enteredFacing: Direction,
+    eventId: number
+  ): void {
+    const eclKey = this.exploration.sector.eclKey;
+    const zoneKey = `zone:${eclKey}:${eventId}`;
+
+    if (rule.kind === 'step_back_locked') {
+      if (this.unlockedDoorZones.has(zoneKey)) return;
+      const bounceBack = (msg: string) => {
+        this.exploration.x = prevX;
+        this.exploration.y = prevY;
+        markVisibleExplored(this.exploration);
+        this.corridorRenderer?.triggerLerp('backward');
+        this.audio.playSfx(9, 0);
+        this.appendLog(msg, 'hazard');
+        this.showToast(msg);
+        this.refreshHud();
+      };
+      openLockedDoorDialog(
+        this.party,
+        this.bundle.rules,
+        `${this.exploration.sector.label} // LOCKED ACCESS (ZONE ${eventId})`,
+        {
+          onPick: () => {
+            const best = this.party
+              .filter((c) => c.status === 'Okay' && c.hpCurrent > 0)
+              .map((c) => ({
+                c,
+                pct: Math.max(
+                  getSkillTotal(this.bundle.rules, c, SKILL_OPEN_LOCK),
+                  getSkillTotal(this.bundle.rules, c, SKILL_BYPASS_SECURITY)
+                ),
+              }))
+              .sort((a, b) => b.pct - a.pct)[0];
+            const pct = Math.max(25, best?.pct ?? 35);
+            const roll = evaluateSkillCheck(pct, 2);
+            if (roll.success) {
+              this.unlockedDoorZones.add(zoneKey);
+              this.playNarratorCallout('sys_ok_bypass');
+              const msg = `${best?.c.name ?? 'Squad'} bypassed the security lock (Zone ${eventId})!`;
+              this.appendLog(msg, 'victory');
+              this.showToast(msg);
+              this.refreshHud();
+            } else {
+              this.playNarratorCallout('sys_fail_alarm');
+              bounceBack(`${best?.c.name ?? 'Squad'} failed to pick the lock — pushed back outside doorway!`);
+            }
+          },
+          onBash: () => {
+            const best = this.party
+              .filter((c) => c.status === 'Okay' && c.hpCurrent > 0)
+              .sort((a, b) => (b.abilities[0] ?? 10) - (a.abilities[0] ?? 10))[0];
+            const pct = Math.min(90, Math.max(25, (best?.abilities[0] ?? 12) * 4));
+            const roll = evaluateSkillCheck(pct, 2);
+            if (roll.success) {
+              this.unlockedDoorZones.add(zoneKey);
+              this.audio.playSfx(12, 0);
+              const msg = `${best?.name ?? 'Squad'} forced the locked bulkhead open (Zone ${eventId})!`;
+              this.appendLog(msg, 'victory');
+              this.showToast(msg);
+              this.refreshHud();
+            } else {
+              this.playNarratorCallout('sys_fail_alarm');
+              bounceBack(`${best?.name ?? 'Squad'} couldn't force the door — forced back outside!`);
+            }
+          },
+        }
+      );
+      // If the user dismisses/cancels the modal without unlocking, bounce back cleanly!
+      const dlg = document.querySelector<HTMLDialogElement>('#locked-door-dialog');
+      dlg?.addEventListener('close', () => {
+        if (!this.unlockedDoorZones.has(zoneKey) && this.exploration.x !== prevX || this.exploration.y !== prevY) {
+          if (!this.unlockedDoorZones.has(zoneKey)) {
+            bounceBack(rule.logMessage || 'Locked door blocks entry — forced back outside.');
+          }
+        }
+      });
+      return;
+    }
+
+    if (rule.kind === 'step_back_forced') {
+      const tx = rule.targetX !== undefined ? Math.max(0, Math.min(15, rule.targetX)) : prevX;
+      const ty = rule.targetY !== undefined ? Math.max(0, Math.min(15, rule.targetY)) : prevY;
+      this.exploration.x = tx;
+      this.exploration.y = ty;
+      if (rule.targetFacing !== undefined) {
+        this.exploration.facing = rule.targetFacing;
+      }
+      markVisibleExplored(this.exploration);
+      this.corridorRenderer?.triggerLerp('backward');
+      this.audio.playSfx(9, 0);
+      this.appendLog(`FORCED BACK: ${rule.logMessage} -> (${tx}, ${ty})`, 'hazard');
+      this.showToast(rule.logMessage || `Forced back out of doorway to (${tx}, ${ty})!`);
+      this.refreshHud();
+      return;
+    }
+
+    if (rule.kind === 'seal_door_one_way') {
+      const mut = sealDoorOneWay(
+        this.exploration.geo,
+        eclKey,
+        this.exploration.x,
+        this.exploration.y,
+        enteredFacing
+      );
+      if (mut) {
+        this.doorMutations.push(mut);
+        this.audio.playSfx(9, 0);
+        this.appendLog(`ONE-WAY SEAL: ${rule.logMessage}`, 'hazard');
+        this.showToast('DOOR SEALED BEHIND YOU (1-WAY BULKHEAD)!');
+        this.refreshHud();
+      }
+      return;
+    }
+
+    if (rule.kind === 'teleport' && rule.targetX !== undefined && rule.targetY !== undefined) {
+      this.exploration.x = Math.max(0, Math.min(15, rule.targetX));
+      this.exploration.y = Math.max(0, Math.min(15, rule.targetY));
+      if (rule.targetFacing !== undefined) {
+        this.exploration.facing = rule.targetFacing;
+      }
+      markVisibleExplored(this.exploration);
+      this.corridorRenderer?.triggerLerp('forward');
+      this.audio.playSfx(10, 0);
+      this.appendLog(`TRANSIT: ${rule.logMessage} -> (${this.exploration.x}, ${this.exploration.y})`, 'info');
+      this.showToast(`Moved to (${this.exploration.x}, ${this.exploration.y}).`);
+      this.refreshHud();
+    }
+  }
+
+  private applyGameSettings(next: GameSettings, persist = true): void {
+    this.settings = { ...next };
+    if (persist) saveGameSettings(this.settings);
+    this.audio.setMusicVolume(this.settings.musicVolume);
+    this.audio.setVoiceVolume(this.settings.voiceVolume);
+    this.audio.setVoiceMuted(this.settings.voiceVolume <= 0.001);
+    this.audio.setSfxVolume(this.settings.sfxEnabled ? 0.85 : 0);
+    if (this.audio.getMode() !== this.settings.audioMode) {
+      this.audio.setMode(this.settings.audioMode);
+    }
+    this.dialogueOverlay.setDevDebug(this.settings.devDebug);
+    this.dialogueOverlay.setTextSpeed(this.settings.textSpeed);
+    this.updateAudioBadge();
+    this.updateDevBadge();
+  }
+
+  private unlockSectorLogbook(eclKey: string): void {
+    const ids = SECTOR_LOGBOOK_MAP[eclKey];
+    if (!ids || ids.length === 0) return;
+    const added = unlockLogbookEntries(this.unlockedLogbookIds, ids);
+    if (added.length > 0) {
+      this.appendLog(`LOGBOOK UPDATED: Decrypted entry #${added.join(', #')} (${eclKey}).`, 'victory');
+      this.showToast(`NEO Logbook updated (+${added.length} entry)!`);
+    }
+  }
+
+  private openSettingsModal(): void {
+    openSettingsDialog(this.settings, {
+      onApply: (next) => {
+        this.applyGameSettings(next, true);
+        this.showToast(`Settings saved (${next.audioMode.toUpperCase()} • Combat ${next.combatSpeed.toUpperCase()}).`);
+      },
+    });
+  }
+
+  private openRosterModal(): void {
+    openRosterManagementDialog(this.bundle, this.party, {
+      onUpdated: () => {
+        this.refreshHud();
+        if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+      },
+      onLog: (msg, tone) => this.appendLog(msg, tone),
+      onToast: (msg) => this.showToast(msg),
+    });
+  }
+
+  private openSpaceportDistrictsModal(): void {
+    openSpaceportDistrictsDialog(this.bundle, this.party, {
+      onUpdated: () => {
+        this.refreshHud();
+        if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+      },
+      onOpenDrydock: () => this.openDrydockModal(),
+      onLog: (msg, tone) => this.appendLog(msg, tone),
+      onToast: (msg) => this.showToast(msg),
+    });
+  }
+
+  private ensureGearRestoredIfConfiscated(contextLabel: string): void {
+    if (!isPartyGearConfiscated(this.party)) return;
+    const count = restorePartyGear(this.party);
+    if (count > 0) {
+      this.appendLog(`STASH RECOVERY (${contextLabel}): Restored ${count} confiscated items to squad inventory.`, 'victory');
+      this.showToast(`Recovered ${count} confiscated items from security locker!`);
+    }
+  }
+
+  private animateGuardReactions(reactions?: GuardReactionResult[]): void {
+    if (!reactions || reactions.length === 0 || !this.combat) return;
+    for (const r of reactions) {
+      const tgt = this.combat.combatants.find((c) => c.character.uid === r.targetUid);
+      this.audio.playSfx(r.soundCmd, 0);
+      if (tgt) {
+        this.isoRenderer?.triggerWeaponAttack(
+          r.guardUid,
+          r.targetUid,
+          r.guardX,
+          r.guardY,
+          tgt.x,
+          tgt.y,
+          r.attackKind,
+          r.hit,
+          r.damage
+        );
+      }
+    }
+  }
+
+  private openPartyCreator(): void {
+    this.mode = 'party_create';
+    this.destroyPixi();
+    this.root.innerHTML = `<div id="party-creator-mount" class="flex-1"></div>`;
+    const mount = this.root.querySelector<HTMLElement>('#party-creator-mount')!;
+    const creator = new PartyCreatorUI(mount, this.bundle.rules, this.bundle.items, {
+      onBackToTitle: () => {
+        this.renderTitleScreen();
+      },
+      onLaunchCampaign: (p) => {
+        this.resetCampaignForNewGame(p);
+        this.enterGameWorkspace('explore_3d');
+      },
+    });
+    creator.render();
+  }
+
+  private destroyPixi(): void {
+    if (this.pixiApp) {
+      this.pixiApp.destroy(true);
+      this.pixiApp = null;
+    }
+    this.corridorRenderer = null;
+    this.isoRenderer = null;
+    this.spaceRenderer = null;
+  }
+
+  private async enterGameWorkspace(initialMode: 'explore_3d' | 'combat_iso' | 'space_combat'): Promise<void> {
+    this.mode = initialMode;
+    this.destroyPixi();
+
+    const devOn = this.dialogueOverlay.isDevDebug();
+    const devCls = devOn ? '' : 'hidden';
+
+    this.root.innerHTML = `
+      <div class="h-screen max-h-screen flex flex-col overflow-hidden bg-slate-950">
+      <!-- Top NEO Tactical Bar -->
+      <nav class="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-slate-900 border-b border-amber-400/40">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="font-black italic text-amber-300 tracking-wider">BUCK ROGERS XXV</span>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+            <button id="btn-nav-gear" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-200 cursor-pointer">GEAR [I]</button>
+            <button id="btn-nav-camp" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-emerald-400/50 text-emerald-200 cursor-pointer">CAMP [R]</button>
+            <button id="btn-nav-logbook" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-cyan-400/50 text-cyan-200 cursor-pointer">📖 LOGBOOK</button>
+            <button id="btn-nav-saveload" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">SAVE / LOAD</button>
+            <button id="btn-nav-settings" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">⚙ SETTINGS</button>
+            <button data-nav-mode="explore_3d" type="button" class="dev-only-control ${devCls} nav-tab px-2.5 py-1 rounded border cursor-pointer">1: 3D</button>
+            <button data-nav-mode="combat_iso" type="button" class="dev-only-control ${devCls} nav-tab px-2.5 py-1 rounded border cursor-pointer">3: ISO</button>
+            <button data-nav-mode="space_combat" type="button" class="dev-only-control ${devCls} nav-tab px-2.5 py-1 rounded border cursor-pointer">4: SPACE</button>
+            <button id="btn-nav-party" type="button" class="dev-only-control ${devCls} px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">PARTY</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="nav-mission-pill" class="hidden md:inline-block px-2.5 py-1 rounded bg-slate-950/90 border border-sky-500/40 text-[11px] font-mono text-sky-200 max-w-[280px] truncate"></span>
+          <select id="sel-sector" aria-label="Select Sector" class="dev-only-control ${devCls} rounded bg-slate-950 border border-slate-700 px-2 py-1 text-[11px] font-mono text-amber-200">
+            ${SECTOR_LIST.map(
+              (s) => `<option value="${s.eclKey}" ${s.eclKey === this.exploration.sector.eclKey ? 'selected' : ''}>${s.label}</option>`
+            ).join('')}
+          </select>
+          <select id="sel-cutscene" aria-label="Cutscene Theater" class="dev-only-control ${devCls} rounded bg-slate-950 border border-slate-700 px-2 py-1 text-[11px] font-mono text-sky-200 max-w-[190px]">
+            <option value="">CUTSCENE THEATER...</option>
+            ${this.bundle.cutscenes.cutscenes.map((c) => `<option value="${c.id}">${c.id}</option>`).join('')}
+          </select>
+          <button id="audio-mode-badge" type="button" class="px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer"></button>
+          <button id="btn-dev-debug" type="button" title="Toggle Developer Debug Metadata [F10]" class="px-2 py-1 rounded text-[11px] font-mono border cursor-pointer bg-slate-900 border-slate-700 text-slate-400">DEV: OFF</button>
+          <button id="btn-victory-trigger" type="button" class="dev-only-control ${devCls} px-2.5 py-1 rounded bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400 text-[11px] font-mono font-bold text-amber-200 cursor-pointer">VICTORY 2×3</button>
+        </div>
+      </nav>
+
+      <!-- Main Viewport + Tactical Side Panel -->
+      <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
+        <!-- PixiJS v8 Canvas Viewport -->
+        <div class="lg:col-span-8 relative bg-slate-950 min-h-0 flex flex-col overflow-hidden">
+          <div id="pixi-host" class="relative flex-1 min-h-0 overflow-hidden ova-scanlines">
+            <div id="hub-overlay-mount" class="hidden absolute inset-0 z-20"></div>
+          </div>
+          <!-- Mode Action Bar -->
+          <div id="mode-controls" class="shrink-0 bg-slate-900/95 border-t border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"></div>
+        </div>
+
+        <!-- Right HUD: Minimap + Party Roster + Combat/Event Log -->
+        <aside class="lg:col-span-4 bg-slate-900/90 border-l border-slate-800 p-3 flex flex-col gap-2.5 min-h-0 overflow-y-auto">
+          <div class="flex items-start gap-3">
+            <div class="shrink-0">
+              <div class="flex items-center justify-between text-[10px] font-mono text-sky-300 mb-1">
+                <span>2D RADAR</span>
+                <button id="btn-full-map" type="button" class="text-amber-300 hover:underline cursor-pointer">[TAB]</button>
+              </div>
+              <canvas id="hud-minimap" width="144" height="144" class="rounded border border-sky-400/50 bg-slate-950 block"></canvas>
+            </div>
+            <div id="mode-telemetry" class="flex-1 text-xs font-mono space-y-1.5"></div>
+          </div>
+
+          <!-- 6-Person Party Roster Strip -->
+          <div class="space-y-1.5">
+            <div class="text-[11px] font-mono font-bold text-amber-300 uppercase tracking-wider">SQUAD STATUS</div>
+            <div id="hud-party-grid" class="grid grid-cols-2 gap-1.5"></div>
+          </div>
+
+          <!-- Tactical Log -->
+          <div class="flex-1 flex flex-col min-h-[120px]">
+            <div class="text-[11px] font-mono font-bold text-sky-300 uppercase tracking-wider mb-1">TACTICAL LOG</div>
+            <div id="hud-log" class="flex-1 rounded bg-slate-950 border border-slate-800 p-2 font-mono text-[11px] space-y-1 overflow-y-auto"></div>
+          </div>
+        </aside>
+      </div>
+      </div>
+    `;
+
+    // Fullscreen Tab Tactical Map Dialog (Mode 2)
+    if (!this.fullMapDialog) {
+      this.fullMapDialog = document.createElement('dialog');
+      this.fullMapDialog.className = 'ova-dialog';
+      this.fullMapDialog.setAttribute('aria-labelledby', 'full-map-title');
+      this.fullMapDialog.innerHTML = `
+        <div class="bg-slate-950 border-2 border-sky-400/80 rounded-xl p-4 w-[min(92vw,680px)] text-slate-100">
+          <div class="flex items-center justify-between mb-3">
+            <h1 id="full-map-title" class="text-sm font-mono font-bold text-amber-300 uppercase">FULL-SCREEN TACTICAL MAP (MODE 2)</h1>
+            <form method="dialog">
+              <button value="close" autofocus class="px-3 py-1 rounded bg-slate-800 border border-sky-400/50 text-xs font-mono cursor-pointer">CLOSE [TAB / ESC]</button>
+            </form>
+          </div>
+          <canvas id="fullscreen-map-canvas" width="600" height="600" class="w-full h-auto rounded border border-sky-400/40 block"></canvas>
+          <div class="mt-2 flex justify-between text-[11px] font-mono text-slate-400">
+            <span>CYAN = Airlock/Door • GOLD DOT = ECL Event Zone • YELLOW CHEVRON = Squad</span>
+            <span id="full-map-sector"></span>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(this.fullMapDialog);
+      this.fullMapCanvas = this.fullMapDialog.querySelector('#fullscreen-map-canvas');
+    }
+
+    // Initialize PixiJS v8 WebGL/WebGPU Application
+    const host = this.root.querySelector<HTMLElement>('#pixi-host')!;
+    const app = new Application();
+    await app.init({
+      resizeTo: host,
+      backgroundColor: 0x050814,
+      antialias: true,
+    });
+    host.appendChild(app.canvas);
+    this.pixiApp = app;
+
+    this.corridorRenderer = new Corridor3DRenderer(app);
+    this.isoRenderer = new IsometricCombatRenderer(app);
+    this.spaceRenderer = new SpaceCombatRenderer(app);
+
+    app.stage.addChild(this.corridorRenderer.getView());
+    app.stage.addChild(this.isoRenderer.getView());
+    app.stage.addChild(this.spaceRenderer.getView());
+
+    // Pointer interaction for Isometric Combat (click < 6px = tile select/move/attack, drag >= 6px or right/middle drag = pan, wheel = zoom)
+    app.canvas.addEventListener('contextmenu', (ev) => {
+      if (this.mode === 'combat_iso') ev.preventDefault();
+    });
+    app.canvas.addEventListener('pointerdown', (ev) => {
+      if (this.mode !== 'combat_iso' || !this.isoRenderer) return;
+      this.isoPointerDown = true;
+      this.isoDragging = ev.button === 1 || ev.button === 2;
+      this.isoDragButton = ev.button;
+      this.isoDownX = ev.clientX;
+      this.isoDownY = ev.clientY;
+      this.isoLastX = ev.clientX;
+      this.isoLastY = ev.clientY;
+      if (this.isoDragging) ev.preventDefault();
+      try {
+        app.canvas.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
+    });
+    app.canvas.addEventListener('pointermove', (ev) => {
+      if (this.mode !== 'combat_iso' || !this.isoRenderer) return;
+      const r = app.canvas.getBoundingClientRect();
+      if (this.isoPointerDown) {
+        const totalDist = Math.hypot(ev.clientX - this.isoDownX, ev.clientY - this.isoDownY);
+        if (!this.isoDragging && (this.isoDragButton !== 0 || totalDist >= 6)) {
+          this.isoDragging = true;
+        }
+        if (this.isoDragging) {
+          this.isoRenderer.panByScreenDelta(ev.clientX - this.isoLastX, ev.clientY - this.isoLastY);
+        }
+        this.isoLastX = ev.clientX;
+        this.isoLastY = ev.clientY;
+      }
+      this.hoverIsoCell = this.isoRenderer.screenToIso(ev.clientX - r.left, ev.clientY - r.top);
+    });
+    const finishIsoPointer = (ev: PointerEvent, allowClick: boolean) => {
+      if (!this.isoPointerDown) return;
+      const wasDrag = this.isoDragging;
+      const wasLeft = this.isoDragButton === 0;
+      this.isoPointerDown = false;
+      this.isoDragging = false;
+      try {
+        if (app.canvas.hasPointerCapture(ev.pointerId)) {
+          app.canvas.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      if (allowClick && !wasDrag && wasLeft && this.mode === 'combat_iso' && this.isoRenderer) {
+        const r = app.canvas.getBoundingClientRect();
+        const cell = this.isoRenderer.screenToIso(ev.clientX - r.left, ev.clientY - r.top);
+        this.handleIsoClick(cell.gx, cell.gy);
+      }
+    };
+    app.canvas.addEventListener('pointerup', (ev) => finishIsoPointer(ev, true));
+    app.canvas.addEventListener('pointercancel', (ev) => finishIsoPointer(ev, false));
+    app.canvas.addEventListener(
+      'wheel',
+      (ev) => {
+        if (this.mode !== 'combat_iso' || !this.isoRenderer) return;
+        ev.preventDefault();
+        this.isoRenderer.adjustZoom(ev.deltaY < 0 ? 0.1 : -0.1);
+      },
+      { passive: false }
+    );
+
+    app.ticker.add((ticker) => {
+      const dt = ticker.deltaMS;
+      if (this.corridorRenderer) {
+        this.corridorRenderer.getView().visible = this.mode === 'explore_3d';
+        if (this.mode === 'explore_3d') this.corridorRenderer.render(this.exploration, dt);
+      }
+      if (this.isoRenderer) {
+        this.isoRenderer.getView().visible = this.mode === 'combat_iso';
+        if (this.mode === 'combat_iso' && this.combat) {
+          this.isoRenderer.render(this.combat, this.buildCombatRenderContext(), dt);
+        }
+      }
+      if (this.spaceRenderer) {
+        this.spaceRenderer.getView().visible = this.mode === 'space_combat';
+        if (this.mode === 'space_combat' && this.spaceCombat) {
+          this.spaceRenderer.render(this.spaceCombat, dt, this.party);
+        }
+      }
+    });
+
+    this.bindWorkspaceNav();
+    this.updateAudioBadge();
+    this.updateDevBadge();
+    this.switchMode(initialMode);
+
+    // Authentic DOS ECL1_B16 init: play the 5-part opening briefing sequence on first entry!
+    if (
+      initialMode === 'explore_3d' &&
+      this.hubLocation === 'explore_3d' &&
+      this.exploration.sector.eclKey === 'ECL1_B16' &&
+      !this.ecl1BriefingPlayed
+    ) {
+      this.ecl1BriefingPlayed = true;
+      window.setTimeout(() => this.playEcl1OpeningBriefing(), 250);
+    } else if (this.hubLocation !== 'explore_3d') {
+      this.renderActiveHub();
+    }
+  }
+
+  private playEcl1OpeningBriefing(): void {
+    const getLines = (ids: string[]) =>
+      ids
+        .map((id) => this.bundle.dialogueLineById.get(id))
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+
+    const beats: ActiveDialogueBeat[] = [
+      // Part 1/5: PIC9.DAX#62 — Muted looping Buck Rogers video + NARRATOR voiceover (3 lines)
+      {
+        id: 'OPENING_1_BUCK',
+        ecl: 'ECL1_B16',
+        addr: '0x8084',
+        pictureKey: 'PIC9.DAX#62',
+        pictureKind: 'portrait',
+        loopVideoUrl: '/hd_assets/cutscenes/CS_ECL1_B16_BUCK_STILL.mp4',
+        sequenceLabel: 'OPENING BRIEFING • 1/5',
+        titleOverride: 'NEO ACADEMY ORIENTATION // BUCK ROGERS',
+        autoContinue: true,
+        lines: getLines(['ECL1_B16_8084', 'ECL1_B16_8101', 'ECL1_B16_8171']),
+        matchedCutscene: null,
+      },
+      // Part 2/5: PIC8.DAX#72 — Muted looping Earth Hologram video + NARRATOR & HOLOGRAM voiceover (2 lines)
+      {
+        id: 'OPENING_2_EARTH',
+        ecl: 'ECL1_B16',
+        addr: '0x81E4',
+        pictureKey: 'PIC8.DAX#72',
+        pictureKind: 'hologram',
+        loopVideoUrl: '/hd_assets/cutscenes/CS_ECL1_B16_EARTH_LOOP.mp4',
+        sequenceLabel: 'OPENING BRIEFING • 2/5',
+        titleOverride: 'EARTH ORIENTATION HOLOGRAM',
+        autoContinue: true,
+        lines: getLines(['ECL1_B16_81E4', 'ECL1_B16_8278']),
+        matchedCutscene: null,
+      },
+      // Part 3a/5: PIC1.DAX#66 — NARRATOR framing intro line right before Flow's spoken Turabian briefing
+      {
+        id: 'OPENING_3A_TURABIAN_INTRO',
+        ecl: 'ECL1_B16',
+        addr: '0x82FD',
+        pictureKey: 'PIC1.DAX#66',
+        pictureKind: 'portrait',
+        sequenceLabel: 'OPENING BRIEFING • 3/5',
+        titleOverride: 'COMMANDER CARLTON TURABIAN',
+        autoContinue: true,
+        lines: getLines(['ECL1_B16_82FD']).map((l) => ({
+          ...l,
+          // Display only the narrator framing prose on this lead-in before Flow speaks Turabian's lines
+          text: (l.text ?? '').split("'")[0].trim() || l.text,
+          speaker: 'NARRATOR',
+          voice: 'narrator' as const,
+        })),
+        matchedCutscene: null,
+      },
+      // Part 3b/5: Unmuted Flow lip-synced spoken video for Carlton Turabian (NO TTS over it!)
+      {
+        id: 'OPENING_3B_TURABIAN_VIDEO',
+        ecl: 'ECL1_B16',
+        addr: '0x82FD',
+        pictureKey: 'PIC1.DAX#66',
+        pictureKind: 'portrait',
+        spokenVideoUrl: '/hd_assets/cutscenes/CS_ECL1_B16_OFFICER_BRIEFING.mp4',
+        sequenceLabel: 'OPENING BRIEFING • 3/5 (FLOW SPOKEN)',
+        titleOverride: 'COMMANDER CARLTON TURABIAN // BRIEFING',
+        autoContinue: true,
+        lines: [],
+        matchedCutscene: null,
+      },
+      // Part 4/5: 0x8493 — Brief corridor transition beat (NARRATOR)
+      {
+        id: 'OPENING_4_CORRIDOR',
+        ecl: 'ECL1_B16',
+        addr: '0x8493',
+        pictureKey: null,
+        pictureKind: 'none',
+        sequenceLabel: 'OPENING BRIEFING • 4/5',
+        titleOverride: 'CHICAGORG COMPOUND // ALERT',
+        autoContinue: true,
+        lines: getLines(['ECL1_B16_8493']),
+        matchedCutscene: null,
+      },
+      // Part 5/5: BIGPIC1.DAX#120 — Muted looping Compound Strike Flow video + NARRATOR voiceover (2 lines)
+      {
+        id: 'OPENING_5_STRIKE',
+        ecl: 'ECL1_B16',
+        addr: '0x84FD',
+        pictureKey: 'BIGPIC1.DAX#120',
+        pictureKind: 'bigpic',
+        loopVideoUrl: '/hd_assets/cutscenes/CS_ECL1_B16_COMPOUND_STRIKE.mp4',
+        sequenceLabel: 'OPENING BRIEFING • 5/5',
+        titleOverride: 'COMPOUND EXTERIOR // HOSTILE STRIKE',
+        autoContinue: true,
+        lines: getLines(['ECL1_B16_84FD', 'ECL1_B16_8594']),
+        matchedCutscene:
+          this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_ECL1_B16_COMPOUND_STRIKE') ??
+          null,
+      },
+    ];
+
+    const finishBriefing = (skipped: boolean) => {
+      this.exploration.x = 5;
+      this.exploration.y = 5;
+      this.exploration.facing = 0;
+      markVisibleExplored(this.exploration);
+      this.appendLog(
+        skipped
+          ? 'Opening briefing skipped. Squad deployed at Sector 1-16 (5, 5) facing North.'
+          : 'Opening briefing complete! Squad deployed at Sector 1-16 (5, 5) facing North.',
+        'info'
+      );
+      this.refreshHud();
+    };
+
+    const runStep = (idx: number) => {
+      if (idx >= beats.length) {
+        finishBriefing(false);
+        return;
+      }
+      const beat = beats[idx];
+      if (beat.id === 'OPENING_4_CORRIDOR') {
+        this.corridorRenderer?.triggerLerp('turnRight');
+      }
+      this.dialogueOverlay.showBeat(
+        beat,
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        () => runStep(idx + 1),
+        () => finishBriefing(true)
+      );
+    };
+
+    runStep(0);
+  }
+
+  private bindWorkspaceNav(): void {
+    this.root.querySelector('#btn-nav-gear')?.addEventListener('click', () => this.openGearModal());
+    this.root.querySelector('#btn-nav-camp')?.addEventListener('click', () => this.handleCampRest());
+    this.root.querySelector('#btn-nav-logbook')?.addEventListener('click', () => {
+      openLogbookDialog(this.unlockedLogbookIds);
+    });
+    this.root.querySelector('#btn-nav-saveload')?.addEventListener('click', () => this.openSaveLoadModal());
+    this.root.querySelector('#btn-nav-settings')?.addEventListener('click', () => this.openSettingsModal());
+    this.root.querySelectorAll<HTMLButtonElement>('[data-nav-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.navMode as 'explore_3d' | 'combat_iso' | 'space_combat';
+        if (m === 'explore_3d') this.hubLocation = 'explore_3d';
+        this.switchMode(m);
+      });
+    });
+    this.root.querySelector('#btn-nav-party')?.addEventListener('click', () => this.openPartyCreator());
+    this.root.querySelector('#audio-mode-badge')?.addEventListener('click', () => {
+      this.audio.toggleMode();
+    });
+    this.root.querySelector('#btn-dev-debug')?.addEventListener('click', () => {
+      this.dialogueOverlay.setDevDebug(!this.dialogueOverlay.isDevDebug());
+      this.updateDevBadge();
+    });
+    this.root.querySelector('#btn-full-map')?.addEventListener('click', () => this.toggleFullscreenMap());
+    this.root.querySelector('#sel-sector')?.addEventListener('change', (e) => {
+      const key = (e.target as HTMLSelectElement).value;
+      this.enterDungeonSector(key);
+    });
+    this.root.querySelector('#sel-cutscene')?.addEventListener('change', (e) => {
+      const sel = e.target as HTMLSelectElement;
+      const entry = this.bundle.cutscenes.cutscenes.find((c) => c.id === sel.value);
+      if (entry) this.cutscenePlayer.playCutscene(entry, this.party, this.bundle.rules);
+      sel.value = '';
+    });
+    this.root.querySelector('#btn-victory-trigger')?.addEventListener('click', () => {
+      const vEntry = this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_CAMPAIGN_VICTORY_SQUAD');
+      if (vEntry) this.cutscenePlayer.playCutscene(vEntry, this.party, this.bundle.rules);
+    });
+  }
+
+  private getCurrentLocationLabel(): string {
+    if (this.hubLocation === 'salvation_hub') return 'Salvation Station HQ';
+    if (this.hubLocation === 'solar_map') return 'Solar System Helm';
+    if (this.hubLocation === 'mars_overland') return 'Mars Surface Overland';
+    if (this.hubLocation === 'venus_overland') return 'Venus Lowlands Overland';
+    if (
+      this.activeBoardingContext &&
+      this.exploration?.sector?.eclKey === this.activeBoardingContext.profile.eclKey
+    ) {
+      return this.activeBoardingContext.profile.deckTitle;
+    }
+    return this.exploration?.sector?.label ?? 'SECTOR 1-16';
+  }
+
+  private getSectorReturnHub(eclKey: string): Exclude<HubLocation, 'explore_3d'> | null {
+    if (this.activeBoardingContext?.profile.eclKey === eclKey) return 'solar_map';
+    if (eclKey === 'ECL1_B16') return null;
+    if (eclKey === 'ECL2_B32') return 'salvation_hub';
+    if (eclKey === 'ECL4_B65' || eclKey === 'ECL4_B66' || eclKey === 'ECL4_B67') return 'mars_overland';
+    if (eclKey === 'ECL5_B81' || eclKey === 'ECL5_B82') return 'venus_overland';
+    return 'solar_map';
+  }
+
+  private openHub(hub: Exclude<HubLocation, 'explore_3d'>): void {
+    this.cancelEncounterBeat();
+    this.activeBoardingContext = null;
+    this.ensureGearRestoredIfConfiscated(hub);
+    const departed = departSectorCompanions(this.party, hub);
+    for (const name of departed) {
+      this.appendLog(`Allied companion ${name} concluded their escort duty and returned to post.`, 'info');
+    }
+    if (hub === 'mars_overland') {
+      const comp = recruitSectorCompanion(this.bundle, this.party, 'ECL4_B64');
+      if (comp) {
+        this.appendLog(`ADD_NPC: ${comp.name} joined your squad as a Martian overland escort!`, 'victory');
+        this.showToast(`${comp.name} joined your squad for Mars Overland!`);
+      }
+    } else if (hub === 'venus_overland') {
+      const comp = recruitSectorCompanion(this.bundle, this.party, 'ECL5_B80');
+      if (comp) {
+        this.appendLog(`ADD_NPC: ${comp.name} joined your squad as a Venusian lowlands guide!`, 'victory');
+        this.showToast(`${comp.name} joined your squad for Venus Overland!`);
+      }
+    }
+    this.pendingObjectiveAfterCombat = null;
+    this.pendingAuxAfterCombat = null;
+    this.hubLocation = hub;
+    this.mode = 'explore_3d';
+    this.removeCombatOutcomeOverlay();
+    this.audio.setVacuumMode(false);
+    this.audio.playTrack('MUSIC_02');
+    this.renderActiveHub();
+    this.saveToSlot(0, true);
+    this.refreshHud();
+  }
+
+  private renderActiveHub(): void {
+    const mount = this.root.querySelector<HTMLElement>('#hub-overlay-mount');
+    if (!mount) return;
+    if (this.mode !== 'explore_3d' || this.hubLocation === 'explore_3d') {
+      mount.classList.add('hidden');
+      mount.innerHTML = '';
+      return;
+    }
+    mount.classList.remove('hidden');
+    const cb = {
+      onEnterSector: (eclKey: string) => this.enterDungeonSector(eclKey),
+      onOpenHub: (h: Exclude<HubLocation, 'explore_3d'>) => this.openHub(h),
+      onStartSpacePatrol: (enemyShipIndex?: number) => {
+        this.hubLocation = 'explore_3d';
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+        this.pendingTransitArrive = null;
+        const enemies = this.bundle.ships.enemyShips;
+        let chosenIdx: number;
+        if (typeof enemyShipIndex === 'number' && enemyShipIndex >= 0 && enemyShipIndex < enemies.length) {
+          chosenIdx = enemyShipIndex;
+        } else {
+          const intel =
+            (this.campaignFlags.act3AsteroidCleared ? 1 : 0) +
+            (this.campaignFlags.act4MarsCleared ? 1 : 0) +
+            (this.campaignFlags.act5VenusCleared ? 1 : 0);
+          const pool = intel >= 2 ? [0, 1, 2, 3, 4] : intel >= 1 ? [0, 1, 3, 4] : [0, 1, 3];
+          chosenIdx = pool[Math.floor(Math.random() * pool.length)] ?? 0;
+        }
+        const enemy = enemies[chosenIdx] ?? enemies[0];
+        const partyShip = applyShipStateToSpaceCombat(this.shipState, this.bundle.ships.partyShip);
+        this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
+        if (this.spaceCombat.enemyWonInitiative) {
+          const initSfx = runEnemySpaceTurn(this.bundle.rules, this.spaceCombat);
+          if (initSfx) {
+            this.audio.playSfx(initSfx, 0.2);
+            this.spaceRenderer?.triggerLaserFlash(0xf43f5e);
+          }
+        }
+        this.appendLog(
+          `SPACE INTERCEPT: Engaging ${enemy.shipTypeName.toUpperCase()} "${enemy.name}" (Hull ${enemy.systems['Hull']?.max ?? 0})!`,
+          'hazard'
+        );
+        this.switchMode('space_combat');
+      },
+      onOpenDrydock: () => this.openDrydockModal(),
+      onOpenRoster: () => this.openRosterModal(),
+      onOpenSpaceportDistricts: () => this.openSpaceportDistrictsModal(),
+      onStartAuxiliary: (eclKey: string) => this.runAuxiliaryMission(eclKey),
+      onTravelToPlanet: (targetPlanet: string, fuelCost: number, onArrive: () => void) =>
+        this.handlePlanetTransit(targetPlanet, fuelCost, onArrive),
+      onOpenGear: () => this.openGearModal(),
+      onOpenSaveLoad: () => this.openSaveLoadModal(),
+      onRefreshHud: () => this.refreshHud(),
+      onToast: (msg: string) => this.showToast(msg),
+      onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => this.appendLog(msg, tone),
+    };
+
+    if (this.hubLocation === 'salvation_hub') {
+      renderSalvationStationHub(mount, this.bundle, this.party, this.campaignFlags, cb);
+    } else if (this.hubLocation === 'solar_map') {
+      renderSolarSystemHub(mount, this.campaignFlags, this.shipState, cb);
+    } else if (this.hubLocation === 'mars_overland' || this.hubLocation === 'venus_overland') {
+      const planet: 'mars' | 'venus' = this.hubLocation === 'mars_overland' ? 'mars' : 'venus';
+      renderOverlandTrekHub(mount, this.overlandStates[planet], this.campaignFlags, {
+        onEnterSector: (eclKey) => this.enterDungeonSector(eclKey),
+        onEnterAuxiliary: (eclKey) => this.runAuxiliaryMission(eclKey),
+        onWildernessCombat: (p) => {
+          const idPool = p === 'mars' ? [41, 32, 20] : [28, 30, 34];
+          const roster: MonsterRecord[] = [];
+          for (let i = 0; i < 3; i++) {
+            const tmpl = this.bundle.monsters.find((m) => m.id === idPool[i % idPool.length]) ?? this.bundle.monsters[0];
+            if (tmpl) roster.push(tmpl);
+          }
+          this.appendLog(
+            `${p === 'mars' ? 'Martian Canyon' : 'Venusian Lowlands'} wilderness ambush! Deploying to 30×20 surface arena.`,
+            'hazard'
+          );
+          this.startCombatWithMonsters(roster, { isWilderness: true, startDistance: 2 });
+        },
+        onOverlandCache: (p) => {
+          const cr = p === 'mars' ? 180 : 240;
+          divvyCredits(this.party, cr);
+          this.playNarratorCallout('sys_search_cache');
+          this.audio.playSfx(10, 0);
+          const msg = `Overland supply cache recovered on ${p.toUpperCase()} (+${cr} CR divvied across squad)!`;
+          this.appendLog(msg, 'victory');
+          this.showToast(msg);
+          this.refreshHud();
+        },
+        onOverlandHazard: (p) => {
+          const hazard =
+            p === 'mars'
+              ? {
+                  hazardLabel: 'Martian Canyon Rockslide',
+                  skillId: 64,
+                  skillName: 'Acrobatics',
+                  difficulty: 2,
+                  diceCount: 1,
+                  diceSides: 6,
+                  bonus: 1,
+                }
+              : {
+                  hazardLabel: 'Venusian Sulfuric Vent Surge',
+                  skillId: 64,
+                  skillName: 'Acrobatics',
+                  difficulty: 3,
+                  diceCount: 2,
+                  diceSides: 6,
+                  bonus: 0,
+                };
+          const res = resolveSkillDamageHazard(this.bundle.rules, this.party, hazard);
+          this.audio.playSfx(9, 0);
+          this.appendLog(res.log, 'hazard');
+          this.showToast(res.log);
+          this.refreshHud();
+        },
+        onOpenCamp: () => this.handleCampRest(),
+        onLiftOff: () => this.openHub('solar_map'),
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+        onToast: (msg) => this.showToast(msg),
+      });
+    }
+  }
+
+  private enterDungeonSector(eclKey: string, preserveBoarding = false): void {
+    this.cancelEncounterBeat();
+    if (!preserveBoarding) {
+      this.activeBoardingContext = null;
+    }
+    this.ensureGearRestoredIfConfiscated(eclKey);
+    const departed = departSectorCompanions(this.party, eclKey);
+    for (const name of departed) {
+      this.appendLog(`Allied companion ${name} departed upon entering ${eclKey}.`, 'info');
+    }
+    this.pendingObjectiveAfterCombat = null;
+    this.pendingAuxAfterCombat = null;
+    this.hubLocation = 'explore_3d';
+    const mount = this.root.querySelector<HTMLElement>('#hub-overlay-mount');
+    if (mount) {
+      mount.classList.add('hidden');
+      mount.innerHTML = '';
+    }
+    this.exploration = loadSector(this.bundle, eclKey, this.doorMutations);
+    const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
+    if (sel) sel.value = eclKey;
+    this.audio.setVacuumMode(this.exploration.sector.isZeroG);
+    this.appendLog(this.exploration.lastLog, 'info');
+    this.unlockSectorLogbook(eclKey);
+
+    // Sector-linked ADD_NPC companions (ECL3_B50 Buck Rogers, ECL5_B81 Zane)
+    if (eclKey === 'ECL3_B50' || eclKey === 'ECL5_B81') {
+      const comp = recruitSectorCompanion(this.bundle, this.party, eclKey);
+      if (comp) {
+        this.appendLog(`ADD_NPC: ${comp.name} joined the squad in ${eclKey}!`, 'victory');
+        this.showToast(`${comp.name} joined your squad!`);
+      }
+    }
+
+    this.switchMode('explore_3d');
+    this.saveToSlot(0, true);
+  }
+
+  private resolveAuxMonsters(aux: AuxiliaryMissionDef): MonsterRecord[] {
+    const out: MonsterRecord[] = [];
+    for (const g of aux.guardMonsterIds) {
+      const tmpl = this.bundle.monsters.find((m) => m.id === g.id) ?? this.bundle.monsters[0];
+      if (!tmpl) continue;
+      for (let i = 0; i < g.count; i++) out.push(tmpl);
+    }
+    return out;
+  }
+
+  private runAuxiliaryMission(eclKey: string): void {
+    const aux = AUXILIARY_MISSIONS.find((m) => m.eclKey === eclKey);
+    if (!aux) return;
+    this.cancelEncounterBeat();
+    this.appendLog(`Deploying to Auxiliary Sector ${aux.eclKey}: ${aux.title}`, 'info');
+
+    // Companion recruitment (ECL1_B18)
+    if (aux.companionRecruitKey) {
+      const comp = recruitSectorCompanion(this.bundle, this.party, aux.companionRecruitKey);
+      if (comp) {
+        this.appendLog(`ADD_NPC: ${comp.name} linked up with your squad for ${aux.eclKey}!`, 'victory');
+        this.showToast(`${comp.name} joined your squad for ${aux.title}!`);
+        this.refreshHud();
+      }
+    }
+
+    // Skill-Damage Environmental Hazard (ECL2_B33, ECL5_B83)
+    if (aux.hasSkillHazard) {
+      const hRes = resolveSkillDamageHazard(this.bundle.rules, this.party, {
+        hazardLabel:
+          aux.eclKey === 'ECL2_B33'
+            ? 'Zero-G Coolant Vent Discharge'
+            : 'Venusian Trench Footing Collapse',
+        skillId: aux.eclKey === 'ECL2_B33' ? 67 : 64,
+        skillName: aux.eclKey === 'ECL2_B33' ? 'Maneuver in Zero-G' : 'Acrobatics',
+        difficulty: 2,
+        diceCount: 1,
+        diceSides: 6,
+        bonus: 1,
+      });
+      this.appendLog(hRes.log, 'hazard');
+      this.refreshHud();
+    }
+
+    // Space Combat Picket Intercept (ECL6_B95)
+    if (aux.hasSpaceCombat) {
+      this.hubLocation = 'explore_3d';
+      const mount = this.root.querySelector<HTMLElement>('#hub-overlay-mount');
+      if (mount) {
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+      }
+      this.pendingAuxAfterSpaceCombat = aux;
+      const enemies = this.bundle.ships.enemyShips;
+      const enemy = enemies[enemies.length - 1] ?? enemies[0];
+      const partyShip = applyShipStateToSpaceCombat(this.shipState, this.bundle.ships.partyShip);
+      this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
+      this.switchMode('space_combat');
+      return;
+    }
+
+    const launchAuxGroundCombat = (soloChampionUid?: string) => {
+      this.pendingAuxAfterCombat = aux;
+      const roster = this.resolveAuxMonsters(aux);
+      const isZeroG = aux.eclKey === 'ECL2_B33' || aux.eclKey === 'ECL6_B95';
+      const isWild = aux.eclKey === 'ECL5_B83';
+      const duelRoster = soloChampionUid ? roster.slice(0, 1) : roster;
+      this.startCombatWithMonsters(duelRoster, {
+        isWilderness: isWild,
+        startDistance: soloChampionUid ? 1 : 2,
+        soloChampionUid,
+        forceZeroG: isZeroG,
+      });
+    };
+
+    // Gear Confiscation / STASH_ITEMS sequence (ECL2_B33) with authentic INPUT_STRING passcode override option!
+    if (aux.hasCaptureSequence && !isPartyGearConfiscated(this.party)) {
+      const ecl2Term = SECTOR_PASSCODE_TERMINALS['ECL2_B33'];
+      const proceedWithLockdown = () => {
+        const stashed = stashPartyGear(this.party);
+        this.refreshHud();
+        openCaptureStashDialog('confiscate', stashed, `${aux.title} // SECURITY LOCKDOWN`, () => {
+          launchAuxGroundCombat();
+        });
+      };
+      if (aux.eclKey === 'ECL2_B33' && ecl2Term && !this.solvedPasscodes.includes(ecl2Term.id)) {
+        openPasscodeDialog(ecl2Term, {
+          onSuccess: () => {
+            this.solvedPasscodes.push(ecl2Term.id);
+            divvyCredits(this.party, ecl2Term.rewardCredits);
+            if (ecl2Term.unlockLogbookId) {
+              unlockLogbookEntries(this.unlockedLogbookIds, [ecl2Term.unlockLogbookId]);
+            }
+            this.playNarratorCallout('sys_ok_hack');
+            this.appendLog(
+              `PASSCODE OVERRIDE (${ecl2Term.title}): Security lockdown bypassed — squad keeps all gear! (+${ecl2Term.rewardCredits} CR)`,
+              'victory'
+            );
+            this.showToast('Passcode accepted — security lockdown bypassed! Keeping full gear!');
+            launchAuxGroundCombat();
+          },
+          onFail: () => {
+            this.playNarratorCallout('sys_fail_alarm');
+            this.appendLog('Passcode override failed — security lockdown triggered!', 'hazard');
+            proceedWithLockdown();
+          },
+        });
+        return;
+      }
+      proceedWithLockdown();
+      return;
+    }
+
+    // Solo Champion Duel option (ECL5_B83)
+    if (aux.hasSoloDuel) {
+      openSoloChampionDialog(
+        this.party,
+        this.bundle.rules,
+        `${aux.title} // CHAMPION DUEL (COMBAT_SOLO)`,
+        (champ) => {
+          this.appendLog(`COMBAT_SOLO: ${champ.name} steps forward for a 1-on-1 duel!`, 'victory');
+          launchAuxGroundCombat(champ.uid);
+        },
+        () => {
+          this.appendLog('Declined 1-on-1 duel — full squad engaging hostile patrol!', 'hazard');
+          launchAuxGroundCombat();
+        }
+      );
+      return;
+    }
+
+    launchAuxGroundCombat();
+  }
+
+  private completeAuxiliaryMission(aux: AuxiliaryMissionDef): void {
+    const finishReward = () => {
+      const firstTime = !this.campaignFlags.clearedObjectives.includes(aux.eclKey);
+      if (firstTime) {
+        this.campaignFlags.clearedObjectives.push(aux.eclKey);
+        divvyCredits(this.party, aux.rewardCredits);
+        this.awardLivingPartyXp(aux.rewardXp);
+        if (aux.keyItemReward) {
+          givePartyKeyItem(this.party, aux.keyItemReward);
+          this.appendLog(`KEY ITEM ACQUIRED: ${aux.keyItemReward.name}`, 'victory');
+        }
+        this.appendLog(
+          `Auxiliary Sector ${aux.eclKey} cleared! (+${aux.rewardXp} XP, +${aux.rewardCredits} CR)`,
+          'victory'
+        );
+        this.showToast(`CLEARED ${aux.title}! +${aux.rewardXp} XP, +${aux.rewardCredits} CR`);
+      } else {
+        this.appendLog(`Re-cleared Auxiliary Sector ${aux.eclKey}.`, 'info');
+      }
+      this.openHub(aux.hubParent);
+    };
+
+    if (isPartyGearConfiscated(this.party)) {
+      const restored = restorePartyGear(this.party);
+      this.refreshHud();
+      openCaptureStashDialog('recover', restored, `${aux.title} // SECURITY LOCKER OPENED`, finishReward);
+      return;
+    }
+
+    finishReward();
+  }
+
+  private getNearbySectorObjective(): SectorObjective | null {
+    if (this.mode !== 'explore_3d' || this.hubLocation !== 'explore_3d') return null;
+    const obj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
+    if (!obj) return null;
+    const dist = Math.abs(this.exploration.x - obj.x) + Math.abs(this.exploration.y - obj.y);
+    if (dist > 1) return null;
+    if (this.activeBoardingContext && this.activeBoardingContext.profile.eclKey === obj.eclKey) {
+      const { shipName, profile } = this.activeBoardingContext;
+      return {
+        ...obj,
+        label: profile.bridgeObjectiveLabel,
+        actionButtonLabel: `CAPTURE "${shipName.toUpperCase()}" BRIDGE (+${profile.prizeCredits} CR)`,
+        completionLog: `${profile.shipClassLabel} "${shipName}" captured! Prize salvage secured and returned to Solar System helm.`,
+        guardMonsterIds: profile.garrisonRoster,
+        nextDestination: { kind: 'hub', hub: 'solar_map' },
+        rewardXp: profile.prizeXp,
+        rewardCredits: profile.prizeCredits,
+      };
+    }
+    return obj;
+  }
+
+  private triggerSectorObjective(obj: SectorObjective): void {
+    this.cancelEncounterBeat();
+    const isBoardingCapture = this.activeBoardingContext?.profile.eclKey === obj.eclKey;
+    const alreadyCleared = !isBoardingCapture && this.campaignFlags.clearedObjectives.includes(obj.eclKey);
+
+    const afterNpcIntro = () => {
+      if (!alreadyCleared && obj.guardMonsterIds && obj.guardMonsterIds.length > 0) {
+        this.pendingObjectiveAfterCombat = obj;
+        this.appendLog(`Objective guard force detected at ${obj.label}!`, 'hazard');
+        this.startCombatWithMonsters(resolveObjectiveMonsters(this.bundle, obj));
+        return;
+      }
+      this.completeSectorObjective(obj);
+    };
+
+    if (obj.npcVideoUrl) {
+      const beat: ActiveDialogueBeat = {
+        id: `OBJ_NPC_${obj.eclKey}`,
+        ecl: obj.eclKey,
+        addr: '0x0000',
+        pictureKey: obj.npcStillKey ?? null,
+        pictureKind: 'portrait',
+        spokenVideoUrl: obj.npcVideoUrl,
+        titleOverride: obj.npcVideoTitle ?? obj.label,
+        autoContinue: true,
+        lines: [],
+        matchedCutscene: null,
+      };
+      this.dialogueOverlay.showBeat(
+        beat,
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        afterNpcIntro,
+        afterNpcIntro
+      );
+      return;
+    }
+
+    afterNpcIntro();
+  }
+
+  private completeSectorObjective(obj: SectorObjective): void {
+    this.ensureGearRestoredIfConfiscated(obj.eclKey);
+    const departed = departSectorCompanions(this.party, obj.eclKey);
+    for (const name of departed) {
+      this.appendLog(`Allied companion ${name} concluded duty in ${obj.eclKey}.`, 'info');
+    }
+
+    // PARTY_HAS_ITEM / TAKE_ITEM bonus check for key items acquired in auxiliary ops
+    if (obj.eclKey === 'ECL6_B98' && partyHasKeyItem(this.party, 'Perimeter Clearance Cipher')) {
+      takePartyKeyItem(this.party, 'Perimeter Clearance Cipher');
+      divvyCredits(this.party, 500);
+      this.appendLog('KEY ITEM USED: Perimeter Clearance Cipher bypassed reactor fail-safes (+500 CR bonus)!', 'victory');
+    } else if (obj.eclKey === 'ECL5_B82' && partyHasKeyItem(this.party, 'Trench Override Key')) {
+      takePartyKeyItem(this.party, 'Trench Override Key');
+      divvyCredits(this.party, 350);
+      this.appendLog('KEY ITEM USED: Trench Override Key unlocked secondary manufacturing vaults (+350 CR)!', 'victory');
+    }
+
+    const isBoardingCapture = this.activeBoardingContext?.profile.eclKey === obj.eclKey;
+    const firstTime = isBoardingCapture || !this.campaignFlags.clearedObjectives.includes(obj.eclKey);
+    if (firstTime) {
+      if (!this.campaignFlags.clearedObjectives.includes(obj.eclKey)) {
+        this.campaignFlags.clearedObjectives.push(obj.eclKey);
+      }
+      if (obj.setsFlag) {
+        this.campaignFlags[obj.setsFlag] = true;
+      }
+      if (obj.rewardCredits) {
+        divvyCredits(this.party, obj.rewardCredits);
+      }
+      if (obj.rewardXp) {
+        this.awardLivingPartyXp(obj.rewardXp);
+      }
+      this.appendLog(
+        `${obj.completionLog} (+${obj.rewardXp ?? 0} XP, +${obj.rewardCredits ?? 0} CR)`,
+        'victory'
+      );
+      if (isBoardingCapture) {
+        this.showToast(`PRIZE CAPTURED! +${obj.rewardXp ?? 0} XP, +${obj.rewardCredits ?? 0} CR!`);
+      }
+    } else {
+      this.appendLog(obj.completionLog, 'info');
+    }
+    if (isBoardingCapture) {
+      this.activeBoardingContext = null;
+    }
+
+    this.saveToSlot(0, true);
+
+    const proceedToDestination = () => {
+      const dest = obj.nextDestination;
+      if (dest.kind === 'sector') {
+        this.enterDungeonSector(dest.eclKey);
+      } else if (dest.kind === 'hub') {
+        this.openHub(dest.hub);
+      } else if (dest.kind === 'campaign_victory') {
+        const vEntry = this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_CAMPAIGN_VICTORY_SQUAD');
+        if (vEntry) {
+          this.cutscenePlayer.playCutscene(vEntry, this.party, this.bundle.rules, () => {
+            this.openHub('salvation_hub');
+          });
+        } else {
+          this.openHub('salvation_hub');
+        }
+      }
+    };
+
+    const runPostCutsceneOrProceed = () => {
+      if (obj.postCutsceneId) {
+        const csEntry = this.bundle.cutscenes.cutscenes.find((c) => c.id === obj.postCutsceneId);
+        if (csEntry) {
+          const mp4Url = hdAssetUrl(csEntry.output_file);
+          fetch(mp4Url, { method: 'HEAD' })
+            .then((res) => {
+              const ct = res.headers.get('content-type') || '';
+              if (res.ok && (ct.includes('video') || ct.includes('octet-stream'))) {
+                this.cutscenePlayer.playCutscene(csEntry, this.party, this.bundle.rules, proceedToDestination);
+              } else if (obj.npcStillKey) {
+                const stillBeat: ActiveDialogueBeat = {
+                  id: `OBJ_FINALE_${obj.eclKey}`,
+                  ecl: obj.eclKey,
+                  addr: '0x0000',
+                  pictureKey: obj.npcStillKey,
+                  pictureKind: obj.npcStillKey.startsWith('BIGPIC') ? 'bigpic' : 'scene_still',
+                  titleOverride: obj.label,
+                  lines: [
+                    {
+                      id: `SYN_${obj.eclKey}`,
+                      ecl: obj.eclKey,
+                      addr: '0x0000',
+                      op: 'PRINT_CLEAR',
+                      text_kind: 'literal',
+                      text: obj.completionLog,
+                      picture: null,
+                      picture_keys: obj.npcStillKey ? [obj.npcStillKey] : [],
+                      picture_load_id: null,
+                      picture_load_ids: [],
+                      entry_vectors: [],
+                      sprite_id: null,
+                      word_count: obj.completionLog.split(/\s+/).length,
+                      speaker: 'NARRATOR',
+                      voice: 'narrator',
+                      confidence: 'high',
+                      evidence: 'campaign_objective',
+                    },
+                  ],
+                  matchedCutscene: null,
+                };
+                this.dialogueOverlay.showBeat(stillBeat, undefined, proceedToDestination, proceedToDestination);
+              } else {
+                proceedToDestination();
+              }
+            })
+            .catch(() => proceedToDestination());
+          return;
+        }
+      }
+      proceedToDestination();
+    };
+
+    const completionLines = (obj.completionLineIds ?? [])
+      .map((id) => this.bundle.dialogueLineById.get(id))
+      .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+
+    if (completionLines.length > 0) {
+      const beat: ActiveDialogueBeat = {
+        id: `OBJ_DONE_${obj.eclKey}`,
+        ecl: obj.eclKey,
+        addr: '0x0000',
+        pictureKey: obj.npcStillKey ?? null,
+        pictureKind: obj.npcStillKey?.startsWith('BIGPIC') ? 'bigpic' : 'scene_still',
+        titleOverride: obj.label,
+        lines: completionLines,
+        matchedCutscene: null,
+      };
+      this.dialogueOverlay.showBeat(
+        beat,
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        runPostCutsceneOrProceed,
+        runPostCutsceneOrProceed
+      );
+      return;
+    }
+
+    runPostCutsceneOrProceed();
+  }
+
+  private playNarratorCallout(sysKey: string): void {
+    if (this.audio.isVoiceMuted()) return;
+    void this.audio.playVoiceClips([
+      {
+        seg_index: 0,
+        speaker: 'NARRATOR',
+        role: 'narrator',
+        url: `/hd_assets/voice/${sysKey}.mp3`,
+        engine_filter: null,
+      },
+    ]);
+  }
+
+  private openDrydockModal(): void {
+    openShipDrydockDialog(this.shipState, this.party, {
+      onUpdated: () => {
+        this.refreshHud();
+        if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+      },
+      onLog: (msg, tone) => this.appendLog(msg, tone),
+      onToast: (msg) => this.showToast(msg),
+    });
+  }
+
+  private handlePlanetTransit(targetPlanet: string, fuelCost: number, onArrive: () => void): void {
+    if (fuelCost > 0 && this.shipState.fuel < fuelCost) {
+      if (targetPlanet === 'earth') {
+        this.shipState.fuel = 0;
+        this.appendLog('Emergency reserve thrusters brought the ship back to Salvation Station.', 'hazard');
+        this.showToast('Low fuel — docked on emergency reserves. Refuel at Ship Drydock!');
+        onArrive();
+        return;
+      }
+      this.audio.playSfx(9, 0);
+      this.showToast(`Need ${fuelCost} fuel (have ${this.shipState.fuel}) — open Ship Drydock to refuel!`);
+      return;
+    }
+
+    const fromPlanet = this.campaignFlags.currentShipPlanet;
+    this.shipState.fuel = Math.max(0, this.shipState.fuel - fuelCost);
+    if (fuelCost > 0) {
+      advanceGameClock(this.gameClock, 3 * 24 * 60);
+      const transitHeal = applyTransitRestHealing(this.party, 3);
+      this.appendLog(
+        `Orbital transit ${fromPlanet.toUpperCase()} → ${targetPlanet.toUpperCase()} (-${fuelCost} fuel • +3 days${transitHeal.healedTotal > 0 ? ` • +${transitHeal.healedTotal} HP transit rest` : ''}).`,
+        'info'
+      );
+    }
+
+    const intercept = rollTransitIntercept(fromPlanet, targetPlanet);
+    if (!intercept.intercepted) {
+      onArrive();
+      return;
+    }
+
+    // Best pilot (skill 51 Pilot Rocket or Rocket Jock career)
+    const activeCrew = this.party.filter((c) => c.status === 'Okay' && c.hpCurrent > 0);
+    let bestPilot = activeCrew[0] ?? this.party[0];
+    let bestPilotSkill = 35;
+    for (const c of activeCrew) {
+      const s = getSkillTotal(this.bundle.rules, c, 51) + (c.careerId === 1 ? 15 : 0);
+      if (s > bestPilotSkill) {
+        bestPilotSkill = s;
+        bestPilot = c;
+      }
+    }
+    const evadePct = Math.min(95, Math.max(20, bestPilotSkill));
+
+    const startInterceptCombat = () => {
+      this.hubLocation = 'explore_3d';
+      const mount = this.root.querySelector<HTMLElement>('#hub-overlay-mount');
+      if (mount) {
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+      }
+      this.pendingTransitArrive = onArrive;
+      const enemies = this.bundle.ships.enemyShips;
+      const enemy = enemies[intercept.enemyShipIndex % Math.max(1, enemies.length)] ?? enemies[0];
+      const partyShip = applyShipStateToSpaceCombat(this.shipState, this.bundle.ships.partyShip);
+      this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
+      this.switchMode('space_combat');
+    };
+
+    openTransitInterceptDialog(intercept.warningTitle, bestPilot.name, evadePct, {
+      onEngage: startInterceptCombat,
+      onAttemptEvade: () => {
+        const roll = evaluateSkillCheck(evadePct, 2);
+        if (roll.success) {
+          this.playNarratorCallout('sys_ok_evade');
+          this.appendLog(`${bestPilot.name} evaded the hostile patrol cleanly!`, 'victory');
+          this.showToast(`EVADED! ${bestPilot.name} shook off the intercept!`);
+          onArrive();
+        } else {
+          this.playNarratorCallout('sys_fail_alarm');
+          this.appendLog(`${bestPilot.name}'s evasive burn failed — weapons hot!`, 'hazard');
+          startInterceptCombat();
+        }
+      },
+    });
+  }
+
+  private toggleSearchMode(): void {
+    this.searchMode = !this.searchMode;
+    this.audio.playSfx(10, 0);
+    this.showToast(
+      this.searchMode
+        ? 'SEARCH MODE [X]: ON (Scanning corridors for hidden caches & panels)'
+        : 'SEARCH MODE [X]: OFF'
+    );
+    if (this.searchMode) {
+      this.runSearchCheck(true);
+    }
+    this.refreshHud();
+  }
+
+  private runSearchCheck(manualTrigger = false): void {
+    if (this.mode !== 'explore_3d' || this.hubLocation !== 'explore_3d') return;
+    advanceGameClock(this.gameClock, 10);
+    const res = performSectorSearch(this.bundle, this.exploration, this.party);
+    if (res.found) {
+      if (res.credits) divvyCredits(this.party, res.credits);
+      if (res.xp) {
+        this.awardLivingPartyXp(res.xp);
+      }
+      if (res.item) {
+        const receiver = this.party.find((c) => c.status !== 'Dead' && c.inventory.length < 16);
+        if (receiver) giveItemSafe(receiver, res.item);
+      }
+      this.audio.playSfx(10, 0);
+      this.playNarratorCallout(res.kind === 'cache' ? 'sys_search_cache' : 'sys_search_door');
+      this.appendLog(res.log, 'victory');
+      this.showToast(res.log);
+      this.refreshHud();
+    } else if (manualTrigger) {
+      this.appendLog(res.log, 'info');
+    }
+  }
+
+  private handleCampRest(): void {
+    if (this.mode !== 'explore_3d') {
+      this.showToast('Cannot open Camp during active tactical or space combat!');
+      return;
+    }
+    const isSafeZone =
+      this.hubLocation !== 'explore_3d' ||
+      this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
+    openCampScreenDialog(
+      this.bundle,
+      this.party,
+      {
+        locationLabel: this.getCurrentLocationLabel(),
+        isSafeZone,
+        isZeroG: this.hubLocation === 'explore_3d' && this.exploration.sector.isZeroG,
+      },
+      {
+        onUpdated: () => {
+          advanceGameClock(this.gameClock, 60);
+          this.refreshHud();
+          if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+        },
+        onOpenSaveLoad: () => this.openSaveLoadModal(),
+        onTriggerAmbush: () => {
+          this.playNarratorCallout('sys_camp_ambush');
+          this.appendLog('CAMP AMBUSH! A hostile patrol discovered your camp!', 'hazard');
+          // Multi-direction ambush flanking (approachMask bits N+S or E+W)
+          this.startCombatWithMonsters(undefined, { approachMask: 0b0101, startDistance: 1 });
+        },
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+        onToast: (msg) => this.showToast(msg),
+      }
+    );
+  }
+
+  private openGearModal(): void {
+    if (this.party.length === 0) return;
+    openSquadGearDialog(this.bundle, this.party, () => {
+      this.refreshHud();
+      if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+    });
+  }
+
+  private openSaveLoadModal(): void {
+    openSaveLoadDialog(
+      (slot) => this.saveToSlot(slot, false),
+      (slot) => this.loadFromSlot(slot),
+      {
+        onExport: (slot) => {
+          const ok = exportSaveSlotToFile(slot);
+          this.showToast(ok ? `Exported Slot ${slot} to buck-rogers-slot-${slot}.json!` : `Slot ${slot} is empty.`);
+        },
+        onImport: (slot, onDone) => {
+          promptImportSaveFile(
+            slot,
+            (payload) => {
+              this.showToast(`Imported save into Slot ${slot}: ${payload.locationLabel}`);
+              this.appendLog(`Imported campaign save JSON into Slot ${slot}.`, 'victory');
+              onDone();
+            },
+            (err) => {
+              this.showToast(`Import failed: ${err}`);
+            }
+          );
+        },
+      }
+    );
+  }
+
+  private saveToSlot(slot: number, silent = false): void {
+    if (!this.exploration || this.party.length === 0) return;
+    saveCampaignSlot(slot, {
+      version: 1,
+      savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      locationLabel: this.getCurrentLocationLabel(),
+      hubLocation: this.hubLocation,
+      sectorEclKey: this.exploration.sector.eclKey,
+      x: this.exploration.x,
+      y: this.exploration.y,
+      facing: this.exploration.facing,
+      stepCount: this.exploration.stepCount,
+      explored: Array.from(this.exploration.explored),
+      triggeredEvents: Array.from(this.exploration.triggeredEvents),
+      party: structuredClone(this.party),
+      flags: structuredClone(this.campaignFlags),
+      shipState: structuredClone(this.shipState),
+      overlandStates: structuredClone(this.overlandStates),
+      gameClock: structuredClone(this.gameClock),
+      unlockedLogbookIds: [...this.unlockedLogbookIds],
+      solvedPasscodes: [...this.solvedPasscodes],
+      doorMutations: structuredClone(this.doorMutations),
+      unlockedDoorZones: Array.from(this.unlockedDoorZones),
+    });
+    if (!silent) {
+      this.showToast(`Campaign saved to Slot ${slot}!`);
+      this.appendLog(`Saved campaign progress to Slot ${slot} (${this.getCurrentLocationLabel()}).`, 'info');
+    }
+  }
+
+  private async loadFromSlot(slot: number): Promise<void> {
+    const saved = loadCampaignSlot(slot);
+    if (!saved) {
+      this.showToast(`Slot ${slot} is empty.`);
+      return;
+    }
+    this.party = saved.party;
+    this.campaignFlags = saved.flags;
+    this.shipState = saved.shipState ?? createInitialShipState();
+    this.overlandStates = saved.overlandStates ?? {
+      mars: createOverlandTrekState('mars'),
+      venus: createOverlandTrekState('venus'),
+    };
+    this.gameClock = saved.gameClock ?? createInitialGameClock();
+    this.unlockedLogbookIds = Array.isArray(saved.unlockedLogbookIds) ? [...saved.unlockedLogbookIds] : [1];
+    this.solvedPasscodes = Array.isArray(saved.solvedPasscodes) ? [...saved.solvedPasscodes] : [];
+    this.doorMutations = Array.isArray(saved.doorMutations) ? structuredClone(saved.doorMutations) : [];
+    this.unlockedDoorZones = new Set(Array.isArray(saved.unlockedDoorZones) ? saved.unlockedDoorZones : []);
+    this.pendingDoorSealAfterCombat = null;
+    this.hubLocation = saved.hubLocation;
+    this.ecl1BriefingPlayed = true;
+    this.pendingObjectiveAfterCombat = null;
+    this.pendingAuxAfterCombat = null;
+    this.pendingAuxAfterSpaceCombat = null;
+    this.combat = null;
+    this.spaceCombat = null;
+
+    this.exploration = loadSector(this.bundle, saved.sectorEclKey, this.doorMutations);
+    this.exploration.x = saved.x;
+    this.exploration.y = saved.y;
+    this.exploration.facing = saved.facing;
+    this.exploration.stepCount = saved.stepCount;
+    this.exploration.explored = new Set(saved.explored);
+    this.exploration.triggeredEvents = new Set(saved.triggeredEvents);
+    markVisibleExplored(this.exploration);
+
+    if (this.mode === 'title' || this.mode === 'party_create' || !this.pixiApp) {
+      await this.enterGameWorkspace('explore_3d');
+    } else {
+      const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
+      if (sel) sel.value = saved.sectorEclKey;
+      this.switchMode('explore_3d');
+      this.renderActiveHub();
+    }
+    this.showToast(`Loaded ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}: ${saved.locationLabel}`);
+    this.appendLog(`Loaded campaign from ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}.`, 'victory');
+  }
+
+  private getSectorDefaultMonsters(): MonsterRecord[] {
+    const secData = this.bundle.sectorEvents?.sectors?.[this.exploration.sector.eclKey];
+    if (secData) {
+      const firstCombatZone = Object.values(secData.events).find(
+        (ev) => ev.hasCombat && ev.monsters.length > 0
+      );
+      if (firstCombatZone) {
+        return resolveZoneMonsters(this.bundle, firstCombatZone);
+      }
+    }
+    // Fallback to authentic Level 1 Terrine Troopers (#41) rather than mid-game Venus/Mars monsters
+    const terrine = this.bundle.monsters.find((m) => m.id === 41);
+    if (terrine) return [terrine, terrine, terrine];
+    return this.bundle.monsters.slice(0, 3);
+  }
+
+  private buildCombatContext(opts?: {
+    approachMask?: number;
+    startDistance?: number;
+    isWilderness?: boolean;
+    soloChampionUid?: string;
+  }): CombatEncounterContext {
+    if (this.hubLocation === 'mars_overland' || this.hubLocation === 'venus_overland' || opts?.isWilderness) {
+      return {
+        partyFacing: this.exploration?.facing ?? 0,
+        skyTheme: this.hubLocation === 'mars_overland' ? 'mars_canyon' : 'venus_jungle',
+        isWilderness: true,
+        approachMask: opts?.approachMask,
+        startDistance: opts?.startDistance,
+        soloChampionUid: opts?.soloChampionUid,
+        difficulty: this.settings.difficulty,
+      };
+    }
+    return {
+      geo: this.exploration.geo,
+      partyX: this.exploration.x,
+      partyY: this.exploration.y,
+      partyFacing: this.exploration.facing,
+      skyTheme: this.exploration.sector.skyTheme,
+      approachMask: opts?.approachMask,
+      startDistance: opts?.startDistance,
+      isWilderness: opts?.isWilderness,
+      soloChampionUid: opts?.soloChampionUid,
+      difficulty: this.settings.difficulty,
+    };
+  }
+
+  private centerIsoCameraOnActive(snap = true): void {
+    if (!this.combat || !this.isoRenderer) return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (active) {
+      this.isoRenderer.centerOnUnit(active.x, active.y, snap);
+    }
+  }
+
+  private startCombatWithMonsters(
+    monsters?: MonsterRecord[],
+    contextOpts?: {
+      approachMask?: number;
+      startDistance?: number;
+      isWilderness?: boolean;
+      soloChampionUid?: string;
+      forceZeroG?: boolean;
+    }
+  ): void {
+    this.clearCombatAiTimer();
+    this.autoQuickCombat = false;
+    this.grenadeMode = null;
+    this.selectedEnemyUid = null;
+    const roster = monsters && monsters.length > 0 ? monsters : this.getSectorDefaultMonsters();
+    this.lastCombatMonsters = roster;
+    const isZeroG = contextOpts?.forceZeroG ?? this.exploration.sector.isZeroG;
+    this.combat = createCombatEncounter(
+      this.bundle.rules,
+      this.bundle.items,
+      this.party,
+      roster,
+      isZeroG,
+      this.buildCombatContext(contextOpts)
+    );
+    this.isoRenderer?.resetCameraForEncounter(this.combat);
+    this.switchMode('combat_iso');
+  }
+
+  private clearCombatAiTimer(): void {
+    if (this.combatAiTimer !== null) {
+      window.clearTimeout(this.combatAiTimer);
+      this.combatAiTimer = null;
+    }
+  }
+
+  private switchMode(next: 'explore_3d' | 'combat_iso' | 'space_combat'): void {
+    this.clearCombatAiTimer();
+    this.mode = next;
+    const mount = this.root.querySelector<HTMLElement>('#hub-overlay-mount');
+    if (next === 'explore_3d') {
+      this.removeCombatOutcomeOverlay();
+      this.audio.setVacuumMode(this.hubLocation === 'explore_3d' && this.exploration.sector.isZeroG);
+      this.audio.playTrack('MUSIC_02');
+      if (this.hubLocation !== 'explore_3d') {
+        this.renderActiveHub();
+      } else if (mount) {
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+      }
+    } else if (next === 'combat_iso') {
+      if (mount) {
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+      }
+      if (!this.combat || this.combat.outcome !== 'ongoing') {
+        const sectorEnemies = this.getSectorDefaultMonsters();
+        this.lastCombatMonsters = sectorEnemies;
+        this.combat = createCombatEncounter(
+          this.bundle.rules,
+          this.bundle.items,
+          this.party,
+          sectorEnemies,
+          this.exploration.sector.isZeroG,
+          this.buildCombatContext()
+        );
+        this.isoRenderer?.resetCameraForEncounter(this.combat);
+      }
+      this.audio.setVacuumMode(this.combat.isZeroG);
+      this.audio.playTrack('MUSIC_04');
+    } else if (next === 'space_combat') {
+      if (mount) {
+        mount.classList.add('hidden');
+        mount.innerHTML = '';
+      }
+      this.removeCombatOutcomeOverlay();
+      if (!this.spaceCombat || this.spaceCombat.outcome !== 'ongoing') {
+        const enemy = this.bundle.ships.enemyShips[0];
+        const partyShip = applyShipStateToSpaceCombat(this.shipState, this.bundle.ships.partyShip);
+        this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
+        if (this.spaceCombat.enemyWonInitiative) {
+          const initSfx = runEnemySpaceTurn(this.bundle.rules, this.spaceCombat);
+          if (initSfx) {
+            this.audio.playSfx(initSfx, 0.2);
+            this.spaceRenderer?.triggerLaserFlash(0xf43f5e);
+          }
+        }
+      }
+      this.audio.setVacuumMode(false);
+      this.audio.playTrack('MUSIC_06');
+    }
+
+    // Highlight active nav tab (preserving dev-only-control visibility!)
+    const devCls = this.dialogueOverlay.isDevDebug() ? '' : 'hidden';
+    this.root.querySelectorAll<HTMLButtonElement>('[data-nav-mode]').forEach((btn) => {
+      const active = btn.dataset.navMode === next;
+      btn.className = active
+        ? `dev-only-control ${devCls} nav-tab px-2.5 py-1 rounded border bg-amber-400 text-slate-950 border-amber-300 font-bold cursor-pointer`
+        : `dev-only-control ${devCls} nav-tab px-2.5 py-1 rounded border bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200 cursor-pointer`;
+    });
+
+    this.refreshHud();
+
+    // CRITICAL FIX: If an enemy won Round 1 initiative (or Quick Auto is active), start AI turn immediately!
+    if (next === 'combat_iso' && this.combat && this.combat.outcome === 'ongoing') {
+      this.driveAiTurnsIfNeeded();
+    }
+  }
+
+  private toggleFullscreenMap(): void {
+    if (!this.fullMapDialog || !this.fullMapCanvas) return;
+    if (this.fullMapDialog.open) {
+      this.fullMapDialog.close();
+      return;
+    }
+    renderTacticalMinimap(this.fullMapCanvas, this.exploration, true);
+    const lbl = this.fullMapDialog.querySelector('#full-map-sector');
+    if (lbl) lbl.textContent = this.exploration.sector.label;
+    this.fullMapDialog.showModal();
+  }
+
+  private cancelEncounterBeat(): void {
+    for (const id of this.encounterTimers) window.clearTimeout(id);
+    this.encounterTimers = [];
+    this.encounterRevealLocked = false;
+    this.corridorRenderer?.clearCorridorSprite();
+  }
+
+  private playDungeonEncounterBeat(
+    enc: DungeonEncounterRecord,
+    startDistance: number,
+    advanceSteps: number,
+    autoEnterCombat = false
+  ): void {
+    this.cancelEncounterBeat();
+    if (!enc.canonical_sprite || !enc.sprite_key) return;
+
+    const initialDist = Math.max(0, Math.min(2, startDistance));
+    const stepsToAdvance = Math.min(initialDist, Math.max(0, advanceSteps));
+    const isApproaching = stepsToAdvance > 0;
+    const SPRITE_REVEAL_HOLD_MS = 950;
+
+    this.corridorRenderer?.setCorridorSprite(
+      enc.canonical_sprite,
+      enc.sprite_key,
+      initialDist,
+      isApproaching
+    );
+    this.audio.playSfx(isApproaching ? 12 : 10, 0);
+
+    const showCloseupOrFinish = (finalDist: number) => {
+      this.encounterRevealLocked = false;
+      if (finalDist === 0 && enc.closeup_pic_key) {
+        const beat = buildEncounterCloseupBeat(
+          this.bundle,
+          enc.ecl,
+          enc.addr,
+          enc.sprite_key!,
+          enc.closeup_pic_key
+        );
+        this.dialogueOverlay.showBeat(
+          beat,
+          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+          () => {
+            this.cancelEncounterBeat();
+            if (autoEnterCombat) this.switchMode('combat_iso');
+          }
+        );
+      } else if (finalDist === 0 && autoEnterCombat) {
+        const t = window.setTimeout(() => {
+          this.cancelEncounterBeat();
+          this.switchMode('combat_iso');
+        }, 650);
+        this.encounterTimers.push(t);
+      }
+    };
+
+    if (!isApproaching) {
+      // OG rule: approach is NOT default; hold clearly in the 3D corridor so the player sees the art first
+      if (initialDist === 0 && (enc.closeup_pic_key || autoEnterCombat)) {
+        this.encounterRevealLocked = true;
+        const t = window.setTimeout(() => showCloseupOrFinish(0), SPRITE_REVEAL_HOLD_MS);
+        this.encounterTimers.push(t);
+      }
+      return;
+    }
+
+    // Script-driven SPRITE_ADVANCE steps with DELAY intervals (2 -> 1 -> 0)
+    this.encounterRevealLocked = true;
+    const stepDelayMs = 620;
+    for (let s = 1; s <= stepsToAdvance; s++) {
+      const nextDist = Math.max(0, initialDist - s);
+      const t = window.setTimeout(() => {
+        this.corridorRenderer?.setCorridorSprite(
+          enc.canonical_sprite!,
+          enc.sprite_key!,
+          nextDist,
+          nextDist > 0
+        );
+        this.audio.playSfx(10, 0);
+        this.appendLog(`SPRITE_ADVANCE: ${enc.sprite_key} closes to distance ${nextDist}.`, 'hazard');
+        if (s === stepsToAdvance) {
+          const tEnd = window.setTimeout(() => showCloseupOrFinish(nextDist), SPRITE_REVEAL_HOLD_MS);
+          this.encounterTimers.push(tEnd);
+        }
+      }, s * stepDelayMs);
+      this.encounterTimers.push(t);
+    }
+  }
+
+  private handleExploreMove(forward: boolean): void {
+    if (this.encounterRevealLocked) return;
+    this.cancelEncounterBeat();
+    const res = stepParty(this.bundle, this.exploration, forward, this.unlockedDoorZones);
+    if (!res.moved) {
+      this.corridorRenderer?.triggerLerp('bump');
+      this.audio.playSfx(9, 0);
+      this.appendLog(res.message, 'miss');
+      if (res.blockedDoorStatus === 'sealed_door') {
+        this.showToast('BLAST-SEALED ONE-WAY DOOR — cannot re-enter from this side!');
+        return;
+      }
+      if (forward) {
+        const locked = findLockedDoorAhead(
+          this.exploration.geo,
+          this.exploration.x,
+          this.exploration.y,
+          this.exploration.facing
+        );
+        if (locked && locked.barrierCode === 2) {
+          const eclKey = this.exploration.sector.eclKey;
+          const recordUnlock = () => {
+            this.doorMutations.push({
+              eclKey,
+              x: locked.x,
+              y: locked.y,
+              dir: locked.dir,
+              barrier: 1,
+              bothSides: true,
+            });
+          };
+          openLockedDoorDialog(
+            this.party,
+            this.bundle.rules,
+            `${this.exploration.sector.label} // LOCKED BULKHEAD`,
+            {
+              onPick: () => {
+                const outcome = attemptLockedDoorAction(
+                  this.bundle.rules,
+                  this.party,
+                  this.exploration.geo,
+                  this.exploration.x,
+                  this.exploration.y,
+                  this.exploration.facing,
+                  'pick'
+                );
+                this.appendLog(outcome.log, outcome.success ? 'victory' : 'hazard');
+                this.showToast(outcome.log);
+                if (outcome.success) {
+                  recordUnlock();
+                  this.playNarratorCallout('sys_ok_bypass');
+                } else if (outcome.alarmTriggered) {
+                  this.playNarratorCallout('sys_fail_alarm');
+                }
+                this.refreshHud();
+              },
+              onBash: () => {
+                const outcome = attemptLockedDoorAction(
+                  this.bundle.rules,
+                  this.party,
+                  this.exploration.geo,
+                  this.exploration.x,
+                  this.exploration.y,
+                  this.exploration.facing,
+                  'bash'
+                );
+                this.appendLog(outcome.log, outcome.success ? 'victory' : 'hazard');
+                this.showToast(outcome.log);
+                if (outcome.success) {
+                  recordUnlock();
+                } else if (outcome.alarmTriggered) {
+                  this.playNarratorCallout('sys_fail_alarm');
+                }
+                this.refreshHud();
+              },
+            }
+          );
+        }
+      }
+      return;
+    }
+    advanceGameClock(this.gameClock, 1);
+    this.corridorRenderer?.triggerLerp(forward ? 'forward' : 'backward');
+    this.audio.playSfx(10, forward ? -0.15 : 0.15);
+    this.appendLog(res.message, res.triggeredZoneEvent?.record.hasCombat ? 'hazard' : 'info');
+
+    const prevX = res.prevX ?? this.exploration.x;
+    const prevY = res.prevY ?? this.exploration.y;
+    const enteredFacing = res.enteredFacing ?? this.exploration.facing;
+    const doorRule = res.doorRule ?? null;
+
+    // Prioritize the sector's primary objective beacon if the squad just stepped onto it
+    const sectorObj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
+    if (sectorObj && this.exploration.x === sectorObj.x && this.exploration.y === sectorObj.y) {
+      this.refreshHud();
+      this.triggerSectorObjective(sectorObj);
+      return;
+    }
+
+    if (res.triggeredZoneEvent) {
+      const z = res.triggeredZoneEvent;
+      const lines = z.record.lineIds
+        .map((id) => this.bundle.dialogueLineById.get(id))
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+
+      const executeDefaultZoneOutcome = () => {
+        this.cancelEncounterBeat();
+        if (z.record.hasTreasure) {
+          divvyCredits(this.party, 250);
+          this.appendLog(`Salvaged 250 credits from Zone ${z.eventId}!`, 'victory');
+        }
+        if (doorRule && doorRule.kind !== 'seal_door_one_way') {
+          this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, z.eventId);
+          if (!z.record.hasCombat) return;
+        }
+        if (z.record.hasCombat) {
+          if (doorRule && doorRule.kind === 'seal_door_one_way') {
+            this.pendingDoorSealAfterCombat = {
+              eclKey: this.exploration.sector.eclKey,
+              x: this.exploration.x,
+              y: this.exploration.y,
+              facing: enteredFacing,
+              logMessage: doorRule.logMessage,
+            };
+          }
+          const dist = z.spriteEncounter ? Math.max(1, Math.min(2, z.spriteEncounter.startDistance || 1)) : 1;
+          this.startCombatWithMonsters(z.monsters, { startDistance: dist });
+        } else if (doorRule && doorRule.kind === 'seal_door_one_way') {
+          this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, z.eventId);
+        } else if (z.record.eclTransition !== null) {
+          const targetKey = `ECL${this.exploration.sector.dataSet}_B${z.record.eclTransition}`;
+          const nextSec = SECTOR_LIST.find((s) => s.eclKey === targetKey);
+          if (nextSec) {
+            this.exploration = loadSector(this.bundle, nextSec.eclKey, this.doorMutations);
+            const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
+            if (sel) sel.value = nextSec.eclKey;
+            this.audio.setVacuumMode(this.exploration.sector.isZeroG);
+            this.appendLog(`Transitioned to ${nextSec.label}.`, 'victory');
+            this.refreshHud();
+          }
+        }
+      };
+
+      const afterZoneNarrative = () => {
+        const choicePrompt = buildZoneChoicePrompt(
+          this.bundle,
+          this.exploration,
+          this.party,
+          z.eventId,
+          z.record
+        );
+        if (!choicePrompt) {
+          executeDefaultZoneOutcome();
+          return;
+        }
+        // Speak matching Narrator skill-opportunity callout while keeping corridor sprite visible!
+        const skillOpt = choicePrompt.options.find((o) => o.skillId !== undefined);
+        if (skillOpt?.skillId === SKILL_BYPASS_SECURITY || skillOpt?.skillId === SKILL_OPEN_LOCK) {
+          this.playNarratorCallout('sys_opp_bypass');
+        } else if (skillOpt?.skillId === SKILL_JURY_RIG) {
+          this.playNarratorCallout('sys_opp_juryrig');
+        } else if (skillOpt?.skillId === SKILL_PROGRAMMING) {
+          this.playNarratorCallout('sys_opp_hack');
+        } else if (skillOpt?.skillId === SKILL_MOVE_SILENTLY || skillOpt?.skillId === SKILL_HIDE_IN_SHADOWS) {
+          this.playNarratorCallout('sys_opp_stealth');
+        } else if (skillOpt) {
+          this.playNarratorCallout('sys_opp_parley');
+        }
+
+        openExplorationChoiceDialog(choicePrompt, (chosen) => {
+          const resolved = resolveExplorationChoice(
+            this.bundle,
+            this.exploration,
+            this.party,
+            chosen,
+            z.record
+          );
+          this.appendLog(resolved.log, resolved.tone);
+          this.showToast(resolved.log);
+
+          if (resolved.bonusCredits) {
+            divvyCredits(this.party, resolved.bonusCredits);
+          }
+          if (resolved.bonusXp) {
+            this.awardLivingPartyXp(resolved.bonusXp);
+          }
+          if (resolved.bonusItem) {
+            const receiver = this.party.find((c) => c.status !== 'Dead' && c.inventory.length < 16);
+            if (receiver) giveItemSafe(receiver, resolved.bonusItem);
+          }
+
+          if (resolved.outcome === 'combat') {
+            if (chosen.skillId !== undefined) this.playNarratorCallout('sys_fail_alarm');
+            this.cancelEncounterBeat();
+            if (doorRule && doorRule.kind === 'seal_door_one_way') {
+              this.pendingDoorSealAfterCombat = {
+                eclKey: this.exploration.sector.eclKey,
+                x: this.exploration.x,
+                y: this.exploration.y,
+                facing: enteredFacing,
+                logMessage: doorRule.logMessage,
+              };
+            }
+            const dist = z.spriteEncounter ? Math.max(1, Math.min(2, z.spriteEncounter.startDistance || 1)) : 1;
+            this.startCombatWithMonsters(z.monsters, { startDistance: dist });
+          } else if (resolved.outcome === 'avoided_combat') {
+            this.playNarratorCallout('sys_ok_evade');
+            this.cancelEncounterBeat();
+            if (doorRule && doorRule.kind !== 'seal_door_one_way') {
+              this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, z.eventId);
+            }
+            this.refreshHud();
+          } else if (resolved.outcome === 'reward') {
+            this.playNarratorCallout(
+              chosen.skillId === SKILL_PROGRAMMING ? 'sys_ok_hack' : 'sys_ok_bypass'
+            );
+            this.cancelEncounterBeat();
+            this.refreshHud();
+          } else {
+            this.cancelEncounterBeat();
+            if (doorRule) {
+              this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, z.eventId);
+            }
+            this.refreshHud();
+          }
+        });
+      };
+
+      const showZoneLinesOrFinish = () => {
+        this.encounterRevealLocked = false;
+        if (lines.length > 0 || z.record.pictureKey) {
+          const picKind = z.record.pictureKey
+            ? z.record.pictureKey.startsWith('BIGPIC')
+              ? 'bigpic'
+              : 'scene_still'
+            : 'none';
+          const beat: ActiveDialogueBeat = {
+            id: `ZONE_${this.exploration.sector.eclKey}_${z.eventId}`,
+            ecl: this.exploration.sector.eclKey,
+            addr: z.record.handlerAddr,
+            pictureKey: z.record.pictureKey,
+            pictureKind: picKind,
+            dockBottom: !z.record.pictureKey,
+            titleOverride: z.record.hasCombat
+              ? `${this.exploration.sector.label} // HOSTILE CONTACT`
+              : this.exploration.sector.label,
+            lines,
+            matchedCutscene: null,
+          };
+          this.dialogueOverlay.showBeat(
+            beat,
+            (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+            afterZoneNarrative
+          );
+        } else {
+          afterZoneNarrative();
+        }
+      };
+
+      if (z.spriteEncounter) {
+        // Show authentic corridor sprite at distance -> advance -> hold ~950ms so player appreciates the OVA art
+        // (locking movement during reveal so rapid stepping cannot cancel it) -> open bottom-docked dialogue!
+        const enc = z.spriteEncounter.record;
+        const initDist = Math.max(0, Math.min(2, z.spriteEncounter.startDistance));
+        const steps = Math.min(initDist, Math.max(0, z.spriteEncounter.advanceSteps));
+        const SPRITE_REVEAL_HOLD_MS = 950;
+        this.encounterRevealLocked = true;
+        this.corridorRenderer?.setCorridorSprite(enc.canonical_sprite!, enc.sprite_key!, initDist, steps > 0);
+        this.audio.playSfx(steps > 0 ? 12 : 10, 0);
+        if (steps > 0) {
+          for (let s = 1; s <= steps; s++) {
+            const nextDist = Math.max(0, initDist - s);
+            const t = window.setTimeout(() => {
+              this.corridorRenderer?.setCorridorSprite(enc.canonical_sprite!, enc.sprite_key!, nextDist, nextDist > 0);
+              this.audio.playSfx(10, 0);
+              if (s === steps) {
+                const tEnd = window.setTimeout(showZoneLinesOrFinish, SPRITE_REVEAL_HOLD_MS);
+                this.encounterTimers.push(tEnd);
+              }
+            }, s * 560);
+            this.encounterTimers.push(t);
+          }
+        } else {
+          const tEnd = window.setTimeout(showZoneLinesOrFinish, SPRITE_REVEAL_HOLD_MS);
+          this.encounterTimers.push(tEnd);
+        }
+      } else {
+        showZoneLinesOrFinish();
+      }
+    } else if (doorRule) {
+      this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, res.eventId);
+    } else if (res.triggeredEncounter) {
+      this.playDungeonEncounterBeat(
+        res.triggeredEncounter.record,
+        res.triggeredEncounter.startDistance,
+        res.triggeredEncounter.advanceSteps,
+        false
+      );
+    } else if (res.triggeredPictureLoad) {
+      const beat = buildBeatFromPictureLoad(this.bundle, res.triggeredPictureLoad.id);
+      if (beat) {
+        this.dialogueOverlay.showBeat(beat, (cs) => {
+          this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules);
+        });
+      }
+    } else if (res.triggeredCutscene) {
+      this.cutscenePlayer.playCutscene(res.triggeredCutscene, this.party, this.bundle.rules);
+    } else if (res.triggerEncounter) {
+      this.startCombatWithMonsters();
+      return;
+    } else if (this.searchMode) {
+      this.runSearchCheck(false);
+    }
+    this.refreshHud();
+  }
+
+  private handleExploreTurn(delta: -1 | 1): void {
+    if (this.encounterRevealLocked) return;
+    this.cancelEncounterBeat();
+    this.exploration.facing = ((this.exploration.facing + delta + 4) % 4) as Direction;
+    markVisibleExplored(this.exploration);
+    this.corridorRenderer?.triggerLerp(delta < 0 ? 'turnLeft' : 'turnRight');
+    this.audio.playSfx(10, delta * 0.45);
+    this.refreshHud();
+  }
+
+  private buildCombatRenderContext() {
+    const empty = {
+      selectedTargetUid: this.selectedEnemyUid,
+      hoverCell: this.hoverIsoCell,
+      reachableCells: new Set<string>(),
+      targetPreviews: new Map<string, TargetPreview>(),
+      grenadeMode: this.grenadeMode,
+      weaponLabel: 'UNARMED',
+      weaponRange: 1,
+      isAutoQuick: this.autoQuickCombat,
+    };
+    if (!this.combat) return empty;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0 || this.combat.outcome !== 'ongoing') {
+      return empty;
+    }
+    const wpn = getReadiedWeapon(active.character, this.bundle.items);
+    const wr = getWeaponRange(active.character, this.bundle.items);
+    const reachableCells = getReachableCells(this.combat, active);
+    const targetPreviews = new Map<string, TargetPreview>();
+    for (const c of this.combat.combatants) {
+      if (c.character.side === 1 && isUnitActive(c.character)) {
+        targetPreviews.set(
+          c.character.uid,
+          previewAttack(this.bundle.rules, this.bundle.items, this.combat, active, c)
+        );
+      }
+    }
+    return {
+      selectedTargetUid: this.selectedEnemyUid,
+      hoverCell: this.hoverIsoCell,
+      reachableCells,
+      targetPreviews,
+      grenadeMode: this.grenadeMode,
+      weaponLabel: (wpn?.name ?? 'UNARMED').toUpperCase(),
+      weaponRange: wr,
+      isAutoQuick: this.autoQuickCombat,
+    };
+  }
+
+  private stepActiveCombatant(dx: number, dy: number): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    const oldX = active.x;
+    const oldY = active.y;
+    const res = tryStepOrBumpAttack(this.bundle.rules, this.bundle.items, this.combat, active, dx, dy);
+    if (res.action === 'attack' && res.attackResult && res.targetUid) {
+      this.selectedEnemyUid = res.targetUid;
+      const tx = res.targetX ?? active.x + dx;
+      const ty = res.targetY ?? active.y + dy;
+      this.audio.playSfx(res.attackResult.soundCmd, 0);
+      this.isoRenderer?.triggerWeaponAttack(
+        active.character.uid,
+        res.targetUid,
+        active.x,
+        active.y,
+        tx,
+        ty,
+        res.attackResult.attackKind,
+        res.attackResult.hit,
+        res.attackResult.damage
+      );
+      this.afterCombatPlayerAction();
+      return;
+    }
+    if (res.action === 'move') {
+      this.isoRenderer?.triggerWalkHop(active.character.uid, oldX, oldY, active.x, active.y);
+      this.audio.playSfx(10, 0);
+      this.animateGuardReactions(res.guardReactions);
+      if (this.combat.outcome !== 'ongoing') {
+        this.afterCombatPlayerAction();
+        return;
+      }
+      this.refreshHud();
+    } else {
+      this.audio.playSfx(9, 0);
+    }
+  }
+
+  private fireAtSelectedOrNearestEnemy(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    if (active.attacksRemaining <= 0) {
+      this.showToast(`${active.character.name} has no attacks left this turn — press [E] to End Turn.`);
+      return;
+    }
+
+    const livingEnemies = this.combat.combatants.filter(
+      (c) => c.character.side === 1 && isUnitActive(c.character)
+    );
+    if (livingEnemies.length === 0) return;
+
+    // Prefer selected target if valid & attackable, else nearest attackable enemy
+    const combat = this.combat;
+    let target = livingEnemies.find((e) => e.character.uid === this.selectedEnemyUid) ?? null;
+    if (
+      !target ||
+      !previewAttack(this.bundle.rules, this.bundle.items, combat, active, target).canAttack
+    ) {
+      const inRange = livingEnemies
+        .filter((e) => previewAttack(this.bundle.rules, this.bundle.items, combat, active, e).canAttack)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - active.x, a.y - active.y) - Math.hypot(b.x - active.x, b.y - active.y)
+        );
+      target = inRange[0] ?? null;
+    }
+
+    if (!target) {
+      const wr = getWeaponRange(active.character, this.bundle.items);
+      this.audio.playSfx(9, 0);
+      this.showToast(`No hostile within weapon range (${wr}) — click a green tile to move closer or switch weapons!`);
+      return;
+    }
+
+    this.selectedEnemyUid = target.character.uid;
+    const res = performAttack(this.bundle.rules, this.bundle.items, this.combat, active, target);
+    this.audio.playSfx(res.soundCmd, (target.x - active.x) / 16);
+    this.isoRenderer?.triggerWeaponAttack(
+      active.character.uid,
+      target.character.uid,
+      active.x,
+      active.y,
+      target.x,
+      target.y,
+      res.attackKind,
+      res.hit,
+      res.damage
+    );
+    this.afterCombatPlayerAction();
+  }
+
+  private performPlayerStance(stance: 'dodge' | 'guard'): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    if (stance === 'dodge') {
+      active.character.status = 'Dodging';
+      this.combat.log.push({ text: `${active.character.name} takes evasive DODGE stance (+AC).`, tone: 'info' });
+    } else {
+      active.isGuarding = true;
+      this.combat.log.push({ text: `${active.character.name} enters GUARD stance (watches for enemy movement).`, tone: 'info' });
+    }
+    this.audio.playSfx(10, 0);
+    this.endIsoTurn();
+  }
+
+  private triggerCombatMedic(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    if (!canPerformCombatMedic(this.bundle.rules, active)) {
+      this.showToast(`${active.character.name} has no Medic / First Aid action ready.`);
+      return;
+    }
+    const targets = getAdjacentHealTargets(this.combat, active);
+    if (targets.length === 0) {
+      this.showToast('Move adjacent to an injured or Dying squadmate to administer medical aid!');
+      return;
+    }
+    const res = performCombatMedicAction(this.bundle.rules, this.combat, active, targets[0]);
+    this.audio.playSfx(res.soundCmd, 0);
+    this.showToast(res.log);
+    this.afterCombatPlayerAction();
+  }
+
+  private triggerCombatConsumable(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    const items = getUsableConsumables(this.bundle.items, active.character);
+    if (items.length === 0) {
+      this.showToast(`${active.character.name} has no Med-Kits, Antidotes, or Stimpacks.`);
+      return;
+    }
+    const adjTargets = getAdjacentHealTargets(this.combat, active);
+    const preferredTarget = adjTargets.find((t) => t.character.status !== 'Okay') ?? adjTargets[0] ?? active;
+    const res = useCombatConsumable(this.combat, active, items[0].invIndex, preferredTarget);
+    this.audio.playSfx(res.soundCmd, 0);
+    this.showToast(res.log);
+    this.afterCombatPlayerAction();
+  }
+
+  private triggerCombatSprint(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    if (active.attacksRemaining <= 0) {
+      this.showToast('Sprint requires an available action.');
+      return;
+    }
+    const res = performCombatSprint(this.bundle.rules, this.combat, active);
+    this.audio.playSfx(10, 0);
+    this.showToast(res.log);
+    this.refreshHud();
+  }
+
+  private triggerCombatDelay(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    const res = performCombatDelay(this.combat, active);
+    this.audio.playSfx(10, 0);
+    this.showToast(res.log);
+    if (res.delayed) {
+      this.endIsoTurn();
+    } else {
+      this.refreshHud();
+    }
+  }
+
+  private triggerCombatJetpack(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+    const res = toggleCombatJetpack(this.bundle.rules, this.combat, active, this.bundle.items);
+    this.audio.playSfx(10, 0);
+    this.showToast(res.log);
+    this.refreshHud();
+  }
+
+  private toggleQuickAutoCombat(): void {
+    this.autoQuickCombat = !this.autoQuickCombat;
+    this.showToast(
+      this.autoQuickCombat
+        ? 'QUICK AUTO-COMBAT: ON (Press [Q] to resume manual control)'
+        : 'QUICK AUTO-COMBAT: OFF (Manual tactical control)'
+    );
+    this.refreshHud();
+    if (this.autoQuickCombat) {
+      this.driveAiTurnsIfNeeded();
+    }
+  }
+
+  private handleIsoClick(gx: number, gy: number): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    if (this.autoQuickCombat) {
+      this.showToast('Quick Auto-Combat is active — click [QUICK] or press [Q] for manual control.');
+      return;
+    }
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0) return;
+
+    if (this.grenadeMode) {
+      const kind = this.grenadeMode;
+      const sfx = throwGrenadeArea(this.combat, active, gx, gy, kind, this.bundle.items);
+      this.audio.playSfx(sfx, 0);
+      const tintMap: Record<GrenadeKind, number> = {
+        frag: 0xfacc15,
+        chaff: 0x38bdf8,
+        mist: 0x94a3b8,
+        stun: 0xc084fc,
+        gas: 0x22c55e,
+        dazzle: 0xfef08a,
+      };
+      this.isoRenderer?.spawnBeam(
+        active.x,
+        active.y,
+        gx,
+        gy,
+        tintMap[kind] ?? 0xfacc15,
+        kind === 'frag' ? 'grenade' : kind
+      );
+      this.grenadeMode = null;
+      this.afterCombatPlayerAction();
+      return;
+    }
+
+    const clickedUnit = getCombatantAt(this.combat, gx, gy);
+    if (clickedUnit && clickedUnit.character.side === 1) {
+      this.selectedEnemyUid = clickedUnit.character.uid;
+      const preview = previewAttack(this.bundle.rules, this.bundle.items, this.combat, active, clickedUnit);
+      if (!preview.canAttack) {
+        this.audio.playSfx(9, 0);
+        if (preview.reason === 'out_of_range') {
+          this.showToast(
+            `Out of range (${preview.distance} > ${preview.weaponRange}) — click a green tile to move closer or switch weapons!`
+          );
+        } else if (preview.reason === 'los_blocked') {
+          this.showToast('Line of sight blocked — reposition to an open lane!');
+        } else if (preview.reason === 'no_ammo') {
+          this.showToast('Weapon out of ammo! Switch to a loaded/melee weapon or restock at Camp/Armory.');
+        } else {
+          this.showToast('No attacks remaining this turn — press [E] to End Turn.');
+        }
+        this.refreshHud();
+        return;
+      }
+
+      const res = performAttack(this.bundle.rules, this.bundle.items, this.combat, active, clickedUnit);
+      this.audio.playSfx(res.soundCmd, (clickedUnit.x - active.x) / 16);
+      this.isoRenderer?.triggerWeaponAttack(
+        active.character.uid,
+        clickedUnit.character.uid,
+        active.x,
+        active.y,
+        clickedUnit.x,
+        clickedUnit.y,
+        res.attackKind,
+        res.hit,
+        res.damage
+      );
+      this.afterCombatPlayerAction();
+      return;
+    }
+
+    const oldX = active.x;
+    const oldY = active.y;
+    if (moveCombatant(this.combat, active, gx, gy, this.bundle.rules, this.bundle.items)) {
+      this.isoRenderer?.triggerWalkHop(active.character.uid, oldX, oldY, active.x, active.y);
+      this.audio.playSfx(10, 0);
+      this.animateGuardReactions(this.combat.lastGuardReactions);
+      if (this.combat.outcome !== 'ongoing') {
+        this.afterCombatPlayerAction();
+        return;
+      }
+      this.refreshHud();
+    } else if (gx >= 0 && gx < this.combat.width && gy >= 0 && gy < this.combat.height) {
+      this.audio.playSfx(9, 0);
+      this.showToast(`Cannot move to (${gx}, ${gy}) — click any highlighted green tile.`);
+    }
+  }
+
+  private removeCombatOutcomeOverlay(): void {
+    document.querySelector('#combat-outcome-overlay')?.remove();
+  }
+
+  private showCombatOutcomeOverlay(): void {
+    if (!this.combat || this.combat.outcome === 'ongoing') return;
+    this.removeCombatOutcomeOverlay();
+
+    // Classic Gold Box post-combat sequence on VICTORY:
+    // 1) Animated 2x3 Electrified Party Portrait Victory Screen (+XP & booty summary)
+    // 2) Authentic Booty / Loot Screen (Take / Equip / Divvy / Pool salvaged enemy gear & credits)
+    if (this.combat.outcome === 'victory') {
+      const wonCombat = this.combat;
+      this.clearCombatAiTimer();
+      this.autoQuickCombat = false;
+      combatDoneCleanup(wonCombat, this.party);
+      this.campaignFlags.totalCombatsWon += 1;
+
+      // Authentic 1990 Post-Combat Medical Phase (First Aid / Treat Wounds / Cure Poison)
+      const medicalReport = runPostCombatMedicalPhase(this.bundle.rules, this.party);
+      for (const m of medicalReport.entries) {
+        this.appendLog(
+          `MEDIC: ${m.medicName} treated ${m.patientName} (${m.skillName}${m.hpHealed > 0 ? ` +${m.hpHealed} HP` : ''}${m.revived ? ', STABILIZED' : ''}).`,
+          'victory'
+        );
+      }
+
+      const livingCount = Math.max(1, this.party.filter((c) => c.status !== 'Dead').length);
+      const xpTotal = wonCombat.xpEarned;
+      const xpEach = Math.floor(xpTotal / livingCount);
+      for (const ch of this.party) {
+        if (ch.status !== 'Dead') ch.xp += xpEach;
+      }
+
+      const lootCredits = wonCombat.creditsEarned;
+      const lootItems = [...wonCombat.lootItems];
+      const completedObj = this.pendingObjectiveAfterCombat;
+      const completedAux = this.pendingAuxAfterCombat;
+      this.pendingObjectiveAfterCombat = null;
+      this.pendingAuxAfterCombat = null;
+      this.combat = null;
+      this.refreshHud();
+
+      const finishAfterBooty = () => {
+        if (completedAux) {
+          this.pendingDoorSealAfterCombat = null;
+          this.completeAuxiliaryMission(completedAux);
+          return;
+        }
+        this.switchMode('explore_3d');
+        this.applyPendingDoorSealIfAny();
+        if (completedObj) {
+          this.completeSectorObjective(completedObj);
+        } else {
+          this.saveToSlot(0, true);
+        }
+      };
+
+      this.cutscenePlayer.playCombatVictory(
+        this.party,
+        this.bundle.rules,
+        {
+          xpTotal,
+          xpEach,
+          credits: lootCredits,
+          itemCount: lootItems.length,
+          medicalReport,
+          headerTag: `${this.exploration.sector.label} // ENCOUNTER CLEARED`,
+        },
+        () => {
+          if (lootCredits > 0 || lootItems.length > 0) {
+            openPostCombatLootDialog(this.bundle, this.party, lootCredits, lootItems, {
+              onUpdated: () => this.refreshHud(),
+              onDone: finishAfterBooty,
+            });
+          } else {
+            finishAfterBooty();
+          }
+        }
+      );
+      return;
+    }
+
+    const host = this.root.querySelector<HTMLElement>('#pixi-host');
+    if (!host) return;
+    const box = document.createElement('div');
+    box.id = 'combat-outcome-overlay';
+    box.className =
+      'absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4';
+    box.innerHTML = `
+      <div class="max-w-md w-full rounded-xl bg-slate-900/95 border-2 border-rose-500 shadow-rose-500/30 shadow-2xl p-6 text-center space-y-4 font-mono">
+        <div class="text-xs tracking-[0.25em] text-rose-300 uppercase">TACTICAL DEFEAT</div>
+        <h2 class="text-2xl font-black text-rose-400">SQUAD INCAPACITATED</h2>
+        <div class="text-xs text-slate-200 space-y-1">
+          <div>Your team was overwhelmed in tactical combat.</div>
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button id="btn-cbt-retry" type="button" class="px-4 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs uppercase cursor-pointer">RETRY ENCOUNTER</button>
+          <button id="btn-cbt-retreat" type="button" class="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs uppercase cursor-pointer">RECOVER &amp; RETURN</button>
+        </div>
+      </div>
+    `;
+    host.appendChild(box);
+    box.querySelector('#btn-cbt-retry')?.addEventListener('click', () => {
+      for (const ch of this.party) {
+        ch.hpCurrent = ch.hpMax;
+        ch.negativeHp = 0;
+        ch.status = 'Okay';
+      }
+      this.removeCombatOutcomeOverlay();
+      this.startCombatWithMonsters(this.lastCombatMonsters);
+    });
+    box.querySelector('#btn-cbt-retreat')?.addEventListener('click', () => {
+      for (const ch of this.party) {
+        ch.hpCurrent = ch.hpMax;
+        ch.negativeHp = 0;
+        ch.status = 'Okay';
+      }
+      this.finishCombatAndReturn();
+    });
+  }
+
+  private finishCombatAndReturn(): void {
+    this.clearCombatAiTimer();
+    this.autoQuickCombat = false;
+    this.removeCombatOutcomeOverlay();
+    let won = false;
+    if (this.combat) {
+      combatDoneCleanup(this.combat, this.party);
+      if (this.combat.outcome === 'victory') {
+        won = true;
+        this.campaignFlags.totalCombatsWon += 1;
+        divvyCredits(this.party, this.combat.creditsEarned);
+        const xpShare = Math.floor(this.combat.xpEarned / Math.max(1, this.party.length));
+        for (const ch of this.party) {
+          if (ch.status !== 'Dead') ch.xp += xpShare;
+        }
+      }
+    }
+    const completedObj = won ? this.pendingObjectiveAfterCombat : null;
+    const completedAux = won ? this.pendingAuxAfterCombat : null;
+    const abandonedAux = !won ? this.pendingAuxAfterCombat : null;
+    this.pendingObjectiveAfterCombat = null;
+    this.pendingAuxAfterCombat = null;
+    this.combat = null;
+    if (!won) {
+      this.ensureGearRestoredIfConfiscated('retreat');
+    }
+    if (completedAux) {
+      this.completeAuxiliaryMission(completedAux);
+      return;
+    }
+    if (abandonedAux) {
+      this.openHub(abandonedAux.hubParent);
+      return;
+    }
+    this.switchMode('explore_3d');
+    if (won) {
+      this.applyPendingDoorSealIfAny();
+    } else {
+      this.pendingDoorSealAfterCombat = null;
+    }
+    if (completedObj) {
+      this.completeSectorObjective(completedObj);
+    }
+  }
+
+  private afterCombatPlayerAction(): void {
+    if (!this.combat) return;
+    if (this.combat.outcome !== 'ongoing') {
+      this.clearCombatAiTimer();
+      this.autoQuickCombat = false;
+      this.refreshHud();
+      window.setTimeout(() => this.showCombatOutcomeOverlay(), 520);
+      return;
+    }
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (active && active.attacksRemaining <= 0) {
+      this.endIsoTurn();
+    } else {
+      this.refreshHud();
+    }
+  }
+
+  private driveAiTurnsIfNeeded(): void {
+    this.clearCombatAiTimer();
+    if (!this.combat || this.combat.outcome !== 'ongoing' || this.mode !== 'combat_iso') return;
+    const current = this.combat.combatants[this.combat.turnIndex];
+    if (!current) return;
+    const isAutoCompanion = Boolean(
+      current.character.side === 0 &&
+        current.character.isCompanion &&
+        !this.combat.companionsPlayerControlled
+    );
+    const isAiControlled = current.character.side === 1 || this.autoQuickCombat || isAutoCompanion;
+    if (!isAiControlled) return;
+
+    this.combatAiTimer = window.setTimeout(() => {
+      this.combatAiTimer = null;
+      if (!this.combat || this.combat.outcome !== 'ongoing' || this.mode !== 'combat_iso') return;
+      const actor = this.combat.combatants[this.combat.turnIndex];
+      if (!actor) return;
+      const ai = runUnitAiTurn(this.bundle.rules, this.bundle.items, this.combat, actor);
+      if (ai.movedFrom && ai.movedTo) {
+        this.isoRenderer?.triggerWalkHop(
+          actor.character.uid,
+          ai.movedFrom.x,
+          ai.movedFrom.y,
+          ai.movedTo.x,
+          ai.movedTo.y
+        );
+      }
+      this.animateGuardReactions(ai.guardReactions);
+      if (
+        ai.soundCmd &&
+        ai.targetUid &&
+        ai.attackKind !== undefined &&
+        ai.targetX !== undefined &&
+        ai.targetY !== undefined
+      ) {
+        this.audio.playSfx(ai.soundCmd, actor.character.side === 1 ? 0.25 : -0.25);
+        this.isoRenderer?.triggerWeaponAttack(
+          actor.character.uid,
+          ai.targetUid,
+          actor.x,
+          actor.y,
+          ai.targetX,
+          ai.targetY,
+          ai.attackKind,
+          Boolean(ai.hit),
+          ai.damage ?? 0
+        );
+      } else if (ai.soundCmd) {
+        this.audio.playSfx(ai.soundCmd, 0.2);
+      }
+
+      if (this.combat.outcome !== 'ongoing') {
+        this.autoQuickCombat = false;
+        this.refreshHud();
+        window.setTimeout(() => this.showCombatOutcomeOverlay(), 520);
+        return;
+      }
+      // Allow multi-ROF units to take their remaining shots cleanly in Quick Auto-Combat
+      if (actor.attacksRemaining > 0 && ai.targetUid) {
+        this.refreshHud();
+        this.driveAiTurnsIfNeeded();
+        return;
+      }
+      this.endIsoTurn();
+    }, getCombatStepDelayMs(this.settings.combatSpeed, this.autoQuickCombat));
+  }
+
+  private endIsoTurn(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    this.grenadeMode = null;
+    advanceCombatTurn(this.bundle.rules, this.bundle.items, this.combat);
+    this.refreshHud();
+    this.driveAiTurnsIfNeeded();
+  }
+
+  private appendLog(text: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory'): void {
+    const logEl = this.root.querySelector('#hud-log');
+    if (!logEl) return;
+    const color =
+      tone === 'hit'
+        ? 'text-emerald-300'
+        : tone === 'hazard'
+        ? 'text-rose-300'
+        : tone === 'victory'
+        ? 'text-amber-300 font-bold'
+        : tone === 'miss'
+        ? 'text-slate-400'
+        : 'text-sky-200';
+    const row = document.createElement('div');
+    row.className = color;
+    row.textContent = `> ${text}`;
+    logEl.prepend(row);
+  }
+
+  private refreshHud(): void {
+    const devOn = this.dialogueOverlay.isDevDebug();
+    const mission = getActiveMissionSummary(this.campaignFlags);
+    const pill = this.root.querySelector<HTMLElement>('#nav-mission-pill');
+    if (pill) {
+      pill.textContent = `${mission.actLabel}: ${mission.title}`;
+      pill.title = mission.guidance;
+    }
+
+    // 1. Update 2D Minimap
+    const mini = this.root.querySelector<HTMLCanvasElement>('#hud-minimap');
+    if (mini) renderTacticalMinimap(mini, this.exploration, false);
+
+    // 2. Update Party Grid (supports 6 player operatives + up to 2 ADD_NPC companions)
+    const pGrid = this.root.querySelector('#hud-party-grid');
+    if (pGrid) {
+      pGrid.innerHTML = this.party
+        .map((ch) => {
+          const isTurn =
+            this.mode === 'combat_iso' &&
+            this.combat?.combatants[this.combat.turnIndex]?.character.uid === ch.uid;
+          const isStashed = Array.isArray(ch.stash) && ch.stash.length > 0;
+          const canLevel = !ch.isCompanion && canCharacterLevelUp(ch, this.bundle.rules);
+          const acVal = 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, ch, false);
+          return `
+            <div class="flex items-center gap-2 rounded bg-slate-950/90 border ${
+              isTurn
+                ? 'border-sky-400 ring-1 ring-sky-400'
+                : canLevel
+                ? 'border-fuchsia-400 ring-1 ring-fuchsia-400/60'
+                : ch.isCompanion
+                ? 'border-cyan-500/60'
+                : 'border-slate-800'
+            } p-1.5">
+              <div class="w-9 h-9 rounded overflow-hidden shrink-0 border ${
+                canLevel ? 'border-fuchsia-400' : 'border-amber-400/40'
+              }">
+                ${renderCharacterPortraitSvg(ch)}
+              </div>
+              <div class="min-w-0 flex-1 text-[10px] font-mono">
+                <div class="flex items-center gap-1">
+                  <span class="font-bold ${canLevel ? 'text-fuchsia-300' : 'text-amber-200'} truncate">${ch.name}</span>
+                  ${canLevel ? '<span class="px-1 rounded bg-fuchsia-500/25 text-fuchsia-200 text-[8px] font-bold shrink-0">LVL</span>' : ''}
+                  ${ch.isCompanion ? '<span class="px-1 rounded bg-cyan-500/20 text-cyan-300 text-[8px] font-bold shrink-0">ALLY</span>' : ''}
+                  ${isStashed ? '<span class="px-1 rounded bg-rose-500/25 text-rose-300 text-[8px] font-bold shrink-0">LOCKED</span>' : ''}
+                </div>
+                <div class="flex items-center justify-between text-emerald-400">
+                  <span>HP ${ch.hpCurrent}/${ch.hpMax}</span>
+                  <span class="text-sky-300">AC ${acVal}</span>
+                </div>
+                <div class="text-slate-400">${ch.status}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // 3. Mode-specific Controls & Telemetry
+    const controls = this.root.querySelector('#mode-controls');
+    const telem = this.root.querySelector('#mode-telemetry');
+    if (!controls || !telem) return;
+
+    if (this.mode === 'explore_3d' && this.hubLocation !== 'explore_3d') {
+      telem.innerHTML = `
+        <div class="text-amber-300 font-bold uppercase">${this.getCurrentLocationLabel()}</div>
+        <div class="text-sky-300 text-[11px]">${mission.actLabel}</div>
+        <div class="text-emerald-300 text-[11px]">${mission.title}</div>
+        <div class="text-slate-400 text-[10px]">Combats Won: ${this.campaignFlags.totalCombatsWon} • Intel: ${mission.intelCount}/3</div>
+      `;
+      controls.innerHTML = `
+        <div class="text-slate-300 text-[11px] truncate">${mission.guidance}</div>
+      `;
+    } else if (this.mode === 'explore_3d') {
+      const dirs = ['NORTH', 'EAST', 'SOUTH', 'WEST'];
+      const sectorSeqs = getSectorPictureSequences(this.bundle, this.exploration.sector.eclKey);
+      const sectorEncs = getSectorEncounters(this.bundle, this.exploration.sector.eclKey);
+      const sectorObj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
+      const nearbyObj = this.getNearbySectorObjective();
+      const returnHub = this.getSectorReturnHub(this.exploration.sector.eclKey);
+      const objDist = sectorObj
+        ? Math.abs(this.exploration.x - sectorObj.x) + Math.abs(this.exploration.y - sectorObj.y)
+        : null;
+      const sectorPasscode = SECTOR_PASSCODE_TERMINALS[this.exploration.sector.eclKey];
+      const hasUnsolvedPasscode = Boolean(
+        sectorPasscode && !this.solvedPasscodes.includes(sectorPasscode.id)
+      );
+      telem.innerHTML = `
+        <div class="text-amber-300 font-bold">${this.exploration.sector.label}</div>
+        <div class="text-slate-300">Coords: (${this.exploration.x}, ${this.exploration.y}) • ${dirs[this.exploration.facing]} • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
+        <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
+        ${
+          sectorObj
+            ? `<div class="text-emerald-300 text-[11px] font-bold">◆ OBJ (${sectorObj.x},${sectorObj.y}) • ${objDist} tiles</div>
+               <div class="text-slate-300 text-[10px] truncate">${sectorObj.label}</div>`
+            : `<div class="text-slate-400 text-[10px]">Explored: ${this.exploration.explored.size}/256</div>`
+        }
+      `;
+      controls.innerHTML = `
+        <div class="flex items-center gap-1.5">
+          <button id="ctl-tl" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">↺ [A]</button>
+          <button id="ctl-fwd" type="button" class="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-slate-950 font-bold cursor-pointer">↑ STEP [W]</button>
+          <button id="ctl-bk" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">↓ [S]</button>
+          <button id="ctl-tr" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">↻ [D]</button>
+          <button id="ctl-search" type="button" class="px-2.5 py-1.5 rounded border cursor-pointer ${
+            this.searchMode
+              ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-bold'
+              : 'bg-slate-800 hover:bg-slate-700 border-emerald-500/50 text-emerald-200'
+          }">${this.searchMode ? '🔍 SEARCH: ON [X]' : '🔍 SEARCH [X]'}</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          ${
+            nearbyObj
+              ? `<button id="ctl-trigger-obj" type="button" class="px-3.5 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black tracking-wide shadow-lg shadow-emerald-500/30 animate-pulse cursor-pointer">★ ${nearbyObj.actionButtonLabel} [ENTER]</button>`
+              : ''
+          }
+          ${
+            returnHub
+              ? `<button id="ctl-return-hub" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">↑ RETURN TO ${returnHub === 'salvation_hub' ? 'SALVATION' : returnHub === 'mars_overland' ? 'MARS MAP' : returnHub === 'venus_overland' ? 'VENUS MAP' : 'ORBIT'}</button>`
+              : ''
+          }
+          ${
+            hasUnsolvedPasscode && sectorPasscode
+              ? `<button id="ctl-passcode" type="button" class="px-2.5 py-1.5 rounded bg-cyan-500/25 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">⌨ PASSCODE TERMINAL</button>`
+              : ''
+          }
+          ${
+            this.exploration.sector.eclKey === 'ECL6_B99'
+              ? `<button id="ctl-spaceport-mall" type="button" class="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">🏬 SPACEPORT DISTRICTS</button>`
+              : ''
+          }
+          ${
+            this.exploration.sector.eclKey === 'ECL2_B32' ||
+            this.exploration.sector.eclKey === 'ECL3_B50' ||
+            this.exploration.sector.eclKey === 'ECL4_B66'
+              ? `<button id="ctl-solo-duel" type="button" class="px-2.5 py-1.5 rounded bg-rose-900/80 hover:bg-rose-800 border border-rose-400/70 text-rose-100 font-bold cursor-pointer">⚔ SOLO DUEL</button>`
+              : ''
+          }
+          ${
+            isPartyGearConfiscated(this.party)
+              ? `<button id="ctl-recover-stash" type="button" class="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer">🔓 RECOVER STASH</button>`
+              : ''
+          }
+          ${
+            this.exploration.sector.eclKey === 'ECL1_B16'
+              ? `<button id="ctl-replay-briefing" type="button" class="px-2.5 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/70 text-amber-200 font-bold cursor-pointer">▶ BRIEFING</button>`
+              : ''
+          }
+          ${
+            devOn && sectorEncs.length > 0
+              ? `<select id="ctl-enc-sel" aria-label="Corridor Sprite Encounters" class="rounded bg-slate-950 border border-rose-400/60 px-2 py-1.5 text-rose-200 max-w-[200px]">
+                  <option value="">SPRIT ENCOUNTERS (${sectorEncs.length})...</option>
+                  ${sectorEncs
+                    .map((enc) => {
+                      const mode =
+                        enc.advance_steps > 0
+                          ? `ADV×${enc.advance_steps}`
+                          : enc.max_dist === 0
+                          ? 'CLOSE'
+                          : `HOLD D${enc.max_dist ?? 0}`;
+                      const picTag = enc.closeup_pic_key ? `→${enc.closeup_pic_key.split('#')[1]}` : '';
+                      return `<option value="${enc.id}">${enc.sprite_key} [${mode}${picTag}]</option>`;
+                    })
+                    .join('')}
+                </select>`
+              : ''
+          }
+          ${
+            devOn && sectorSeqs.length > 0
+              ? `<select id="ctl-beat-sel" aria-label="Sector Dialogue Beats" class="rounded bg-slate-950 border border-amber-400/60 px-2 py-1.5 text-amber-200 max-w-[200px]">
+                  <option value="">SECTOR BEATS (${sectorSeqs.length})...</option>
+                  ${sectorSeqs
+                    .map(
+                      (s) =>
+                        `<option value="${s.id}">${s.picture_key} [${s.picture_kind.toUpperCase()} • ${s.line_count}L]</option>`
+                    )
+                    .join('')}
+                </select>`
+              : ''
+          }
+          ${
+            devOn
+              ? `<button id="ctl-ambush" type="button" class="px-3 py-1.5 rounded bg-rose-900/80 hover:bg-rose-800 border border-rose-500/60 text-rose-100 cursor-pointer">ENGAGE ISO COMBAT</button>
+                 <button id="ctl-space" type="button" class="px-3 py-1.5 rounded bg-indigo-900/80 hover:bg-indigo-800 border border-sky-400/60 text-sky-100 cursor-pointer">LAUNCH TO ORBIT</button>`
+              : ''
+          }
+        </div>
+      `;
+      controls.querySelector('#ctl-tl')?.addEventListener('click', () => this.handleExploreTurn(-1));
+      controls.querySelector('#ctl-tr')?.addEventListener('click', () => this.handleExploreTurn(1));
+      controls.querySelector('#ctl-fwd')?.addEventListener('click', () => this.handleExploreMove(true));
+      controls.querySelector('#ctl-bk')?.addEventListener('click', () => this.handleExploreMove(false));
+      controls.querySelector('#ctl-search')?.addEventListener('click', () => this.toggleSearchMode());
+      controls.querySelector('#ctl-trigger-obj')?.addEventListener('click', () => {
+        if (nearbyObj) this.triggerSectorObjective(nearbyObj);
+      });
+      controls.querySelector('#ctl-return-hub')?.addEventListener('click', () => {
+        if (returnHub) this.openHub(returnHub);
+      });
+      controls.querySelector('#ctl-enc-sel')?.addEventListener('change', (e) => {
+        const sel = e.target as HTMLSelectElement;
+        const enc = sectorEncs.find((item) => item.id === sel.value);
+        sel.value = '';
+        if (enc) {
+          const stepsAhead = countStepsAhead(
+            this.exploration.geo,
+            this.exploration.x,
+            this.exploration.y,
+            this.exploration.facing
+          );
+          const desiredDist =
+            enc.advance_steps > 0
+              ? Math.max(1, Math.min(2, enc.max_dist ?? 2))
+              : Math.min(2, Math.min(enc.max_dist ?? 0, Math.max(stepsAhead, enc.max_dist ?? 0)));
+          this.appendLog(
+            `SPRITE_START ${enc.id}: ${enc.sprite_key} (dist=${desiredDist}, adv=${enc.advance_steps}, pic=${enc.closeup_pic_key ?? '255'})`,
+            'hazard'
+          );
+          this.playDungeonEncounterBeat(enc, desiredDist, enc.advance_steps, false);
+        }
+      });
+      controls.querySelector('#ctl-beat-sel')?.addEventListener('change', (e) => {
+        const sel = e.target as HTMLSelectElement;
+        const beat = buildBeatFromPictureSequence(this.bundle, sel.value);
+        sel.value = '';
+        if (beat) {
+          this.dialogueOverlay.showBeat(beat, (cs) => {
+            this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules);
+          });
+        }
+      });
+      controls.querySelector('#ctl-replay-briefing')?.addEventListener('click', () => {
+        this.playEcl1OpeningBriefing();
+      });
+      controls.querySelector('#ctl-passcode')?.addEventListener('click', () => {
+        if (!sectorPasscode) return;
+        openPasscodeDialog(sectorPasscode, {
+          onSuccess: () => {
+            if (!this.solvedPasscodes.includes(sectorPasscode.id)) {
+              this.solvedPasscodes.push(sectorPasscode.id);
+              divvyCredits(this.party, sectorPasscode.rewardCredits);
+              const xpShare = Math.floor(sectorPasscode.rewardXp / Math.max(1, this.party.length));
+              for (const ch of this.party) if (ch.status !== 'Dead') ch.xp += xpShare;
+              if (sectorPasscode.unlockLogbookId) {
+                unlockLogbookEntries(this.unlockedLogbookIds, [sectorPasscode.unlockLogbookId]);
+              }
+              this.playNarratorCallout('sys_ok_hack');
+              this.appendLog(
+                `PASSCODE ACCEPTED (${sectorPasscode.title}): +${sectorPasscode.rewardXp} XP, +${sectorPasscode.rewardCredits} CR!`,
+                'victory'
+              );
+              this.showToast(`Passcode accepted! +${sectorPasscode.rewardXp} XP, +${sectorPasscode.rewardCredits} CR`);
+              this.refreshHud();
+            }
+          },
+          onFail: () => {
+            this.playNarratorCallout('sys_fail_alarm');
+            this.appendLog(`PASSCODE REJECTED at ${sectorPasscode.title} — security alert logged!`, 'hazard');
+            this.showToast('Passcode rejected — check hint or try again!');
+          },
+        });
+      });
+      controls.querySelector('#ctl-spaceport-mall')?.addEventListener('click', () => {
+        this.openSpaceportDistrictsModal();
+      });
+      controls.querySelector('#ctl-solo-duel')?.addEventListener('click', () => {
+        const duelOpponent = this.getSectorDefaultMonsters().slice(0, 1);
+        openSoloChampionDialog(
+          this.party,
+          this.bundle.rules,
+          `${this.exploration.sector.label} // 1-ON-1 CHAMPION DUEL`,
+          (champ) => {
+            this.appendLog(`COMBAT_SOLO: ${champ.name} enters the 1-on-1 duel arena!`, 'victory');
+            this.startCombatWithMonsters(duelOpponent, { soloChampionUid: champ.uid, startDistance: 1 });
+          }
+        );
+      });
+      controls.querySelector('#ctl-recover-stash')?.addEventListener('click', () => {
+        const restored = restorePartyGear(this.party);
+        this.refreshHud();
+        openCaptureStashDialog('recover', restored, `${this.exploration.sector.label} // GEAR LOCKER`, () => {
+          this.appendLog(`Recovered ${restored} confiscated items from security locker!`, 'victory');
+          this.refreshHud();
+        });
+      });
+      controls.querySelector('#ctl-ambush')?.addEventListener('click', () => this.switchMode('combat_iso'));
+      controls.querySelector('#ctl-space')?.addEventListener('click', () => this.switchMode('space_combat'));
+    } else if (this.mode === 'combat_iso' && this.combat) {
+      const act = this.combat.combatants[this.combat.turnIndex];
+      const isPlayerTurn = Boolean(act && act.character.side === 0 && this.combat.outcome === 'ongoing');
+      const actWeapons = act
+        ? act.character.inventory.filter((it) => this.bundle.items.itemTypes[it.itemType]?.slot === 0)
+        : [];
+      const readiedWpn = actWeapons.find((w) => w.readied) ?? actWeapons[0] ?? null;
+      const wpnRange = act ? getWeaponRange(act.character, this.bundle.items) : 1;
+      const livingEnemies = this.combat.combatants.filter(
+        (c) => c.character.side === 1 && isUnitActive(c.character)
+      ).length;
+      const inspectedEnemy =
+        this.combat.combatants.find((c) => c.character.uid === this.selectedEnemyUid && c.character.side === 1) ??
+        this.combat.combatants.find((c) => c.character.side === 1 && isUnitActive(c.character)) ??
+        null;
+      const enemyAc = inspectedEnemy
+        ? 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, inspectedEnemy.character, false)
+        : null;
+      telem.innerHTML = `
+        <div class="text-emerald-300 font-bold">MODE 3: TACTICAL COMBAT R${this.combat.round}</div>
+        <div class="text-amber-200 font-bold">Turn: ${act?.character.name ?? '-'} ${act?.character.side === 1 ? '<span class="text-rose-400">(HOSTILE)</span>' : '<span class="text-sky-300">(SQUAD)</span>'}</div>
+        <div class="text-slate-300">Wpn: <span class="text-sky-300">${readiedWpn?.name ?? 'Unarmed'}</span> (RNG ${wpnRange}${readiedWpn?.ammoClip ? `, ${readiedWpn.quantity} rds` : ''})</div>
+        <div class="text-slate-300">MP: ${act?.mpRemaining ?? 0} • ROF: ${act?.attacksRemaining ?? 0} • Hostiles: <span class="text-rose-300">${livingEnemies}</span></div>
+        ${
+          inspectedEnemy
+            ? `<div class="text-[10px] text-rose-300/95 truncate">TGT: ${inspectedEnemy.character.name} • HP ${inspectedEnemy.character.hpCurrent}/${inspectedEnemy.character.hpMax} • AC ${enemyAc} • ${inspectedEnemy.character.status}</div>`
+            : `<div class="text-[10px] text-emerald-300/90">Green = Move • Red = Fire • Drag Pan • Wheel Zoom • [C] Center</div>`
+        }
+      `;
+      const canMedicNow = Boolean(
+        act && isPlayerTurn && canPerformCombatMedic(this.bundle.rules, act) && getAdjacentHealTargets(this.combat, act).length > 0
+      );
+      const consumables = act && isPlayerTurn ? getUsableConsumables(this.bundle.items, act.character) : [];
+      const firstConsumable = consumables[0] ?? null;
+      const isJetpackOn = Boolean(act && act.character.status === 'UsingJetpack');
+      const hasJetpackGear = Boolean(
+        act &&
+          act.character.inventory.some(
+            (it) => it.itemType === 30 || it.name.toLowerCase().includes('jetpack')
+          )
+      );
+      const adjIntimidateTarget =
+        act && isPlayerTurn
+          ? this.combat.combatants.find(
+              (c) =>
+                c.character.side === 1 &&
+                isUnitActive(c.character) &&
+                Math.max(Math.abs(c.x - act.x), Math.abs(c.y - act.y)) <= 2
+            ) ?? null
+          : null;
+      const gCounts: Record<GrenadeKind, number> = {
+        frag: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'frag') : 0,
+        chaff: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'chaff') : 0,
+        mist: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'mist') : 0,
+        gas: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'gas') : 0,
+        dazzle: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'dazzle') : 0,
+        stun: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'stun') : 0,
+      };
+      controls.innerHTML = `
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="cbt-fire" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold cursor-pointer">🎯 FIRE [T]</button>
+          ${
+            actWeapons.length > 0 && isPlayerTurn
+              ? `<select id="cbt-wpn-sel" aria-label="Ready Weapon" class="rounded bg-slate-950 border border-sky-400/60 px-2 py-1 text-sky-200">
+                  ${actWeapons
+                    .map((w, wi) => {
+                      const r = this.bundle.items.itemTypes[w.itemType]?.range || 1;
+                      const ammoLbl = w.ammoClip ? ` • ${w.quantity}r` : '';
+                      return `<option value="${wi}" ${w === readiedWpn ? 'selected' : ''}>${w.name} (R${r}${ammoLbl})</option>`;
+                    })
+                    .join('')}
+                </select>`
+              : ''
+          }
+          <button id="cbt-medic" type="button" ${!canMedicNow || this.autoQuickCombat ? 'disabled' : ''} class="px-2.5 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${canMedicNow ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-bold' : 'bg-slate-800 border-cyan-500/40 text-cyan-200'}">✚ MEDIC [M]</button>
+          <button id="cbt-use" type="button" ${!firstConsumable || !isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 cursor-pointer">💊 ${firstConsumable ? `${firstConsumable.item.name.split(' ')[0].toUpperCase()} (${firstConsumable.item.quantity}) [U]` : 'USE [U]'}</button>
+          <button id="cbt-intimidate" type="button" ${!adjIntimidateTarget || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-rose-400/50 text-rose-200 cursor-pointer">💢 INTIM</button>
+          <button id="cbt-sprint" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-slate-200 cursor-pointer">SPRINT [P]</button>
+          <button id="cbt-delay" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-slate-200 cursor-pointer">DELAY [L]</button>
+          ${
+            this.combat.isZeroG || hasJetpackGear
+              ? `<button id="cbt-jetpack" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${isJetpackOn ? 'bg-sky-400 text-slate-950 border-sky-300 font-bold' : 'bg-slate-800 border-sky-400/50 text-sky-200'}">🚀 JET [J]</button>`
+              : ''
+          }
+          <button id="cbt-dodge" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-sky-400/50 text-sky-200 cursor-pointer">DODGE [D]</button>
+          <button id="cbt-guard" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-amber-400/50 text-amber-200 cursor-pointer">GUARD [G]</button>
+          <button id="cbt-frag" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.frag <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'frag' ? 'bg-amber-400 text-slate-950 font-bold' : 'bg-slate-800 border-amber-400/50 text-amber-200'}">FRAG (${gCounts.frag})</button>
+          <button id="cbt-chaff" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.chaff <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'chaff' ? 'bg-amber-400 text-slate-950 font-bold' : 'bg-slate-800 border-sky-400/50 text-sky-200'}">CHAFF (${gCounts.chaff})</button>
+          <button id="cbt-mist" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.mist <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'mist' ? 'bg-amber-400 text-slate-950 font-bold' : 'bg-slate-800 border-sky-400/50 text-sky-200'}">MIST (${gCounts.mist})</button>
+          <button id="cbt-gas" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.gas <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'gas' ? 'bg-emerald-400 text-slate-950 font-bold' : 'bg-slate-800 border-emerald-400/50 text-emerald-200'}">GAS (${gCounts.gas})</button>
+          <button id="cbt-dazzle" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.dazzle <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'dazzle' ? 'bg-yellow-300 text-slate-950 font-bold' : 'bg-slate-800 border-yellow-400/50 text-yellow-200'}">DAZZLE (${gCounts.dazzle})</button>
+          <button id="cbt-stun" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.stun <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'stun' ? 'bg-purple-400 text-slate-950 font-bold' : 'bg-slate-800 border-purple-400/50 text-purple-200'}">STUN (${gCounts.stun})</button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button id="cbt-center" type="button" title="Center Camera on Active Operative [C]" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">⌖ CENTER [C]</button>
+          <button id="cbt-quick" type="button" class="px-3 py-1.5 rounded border font-bold cursor-pointer ${this.autoQuickCombat ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-slate-800 hover:bg-slate-700 border-sky-400/60 text-sky-200'}">${this.autoQuickCombat ? '⏸ STOP QUICK [Q]' : '⚡ QUICK [Q]'}</button>
+          <button id="cbt-end" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold cursor-pointer">END [E]</button>
+          <button id="cbt-flee" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">FLEE</button>
+        </div>
+      `;
+      controls.querySelector('#cbt-fire')?.addEventListener('click', () => this.fireAtSelectedOrNearestEnemy());
+      controls.querySelector('#cbt-medic')?.addEventListener('click', () => this.triggerCombatMedic());
+      controls.querySelector('#cbt-use')?.addEventListener('click', () => this.triggerCombatConsumable());
+      controls.querySelector('#cbt-intimidate')?.addEventListener('click', () => {
+        if (!this.combat || !act || !adjIntimidateTarget) return;
+        const res = performCombatIntimidate(this.bundle.rules, this.combat, act, adjIntimidateTarget);
+        this.audio.playSfx(res.success ? 12 : 9, 0);
+        this.showToast(res.log);
+        this.afterCombatPlayerAction();
+      });
+      controls.querySelector('#cbt-sprint')?.addEventListener('click', () => this.triggerCombatSprint());
+      controls.querySelector('#cbt-delay')?.addEventListener('click', () => this.triggerCombatDelay());
+      controls.querySelector('#cbt-jetpack')?.addEventListener('click', () => this.triggerCombatJetpack());
+      controls.querySelector('#cbt-wpn-sel')?.addEventListener('change', (e) => {
+        if (!act) return;
+        const chosenIdx = Number((e.target as HTMLSelectElement).value);
+        actWeapons.forEach((w, idx) => {
+          w.readied = idx === chosenIdx;
+        });
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-dodge')?.addEventListener('click', () => this.performPlayerStance('dodge'));
+      controls.querySelector('#cbt-guard')?.addEventListener('click', () => this.performPlayerStance('guard'));
+      controls.querySelector('#cbt-frag')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'frag' ? null : 'frag';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-chaff')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'chaff' ? null : 'chaff';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-mist')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'mist' ? null : 'mist';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-gas')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'gas' ? null : 'gas';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-dazzle')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'dazzle' ? null : 'dazzle';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-stun')?.addEventListener('click', () => {
+        this.grenadeMode = this.grenadeMode === 'stun' ? null : 'stun';
+        this.refreshHud();
+      });
+      controls.querySelector('#cbt-center')?.addEventListener('click', () => this.centerIsoCameraOnActive(true));
+      controls.querySelector('#cbt-quick')?.addEventListener('click', () => this.toggleQuickAutoCombat());
+      controls.querySelector('#cbt-end')?.addEventListener('click', () => this.endIsoTurn());
+      controls.querySelector('#cbt-flee')?.addEventListener('click', () => {
+        if (this.combat && act && isPlayerTurn && canUnitFleeCombat(this.combat, act) && !isCombatStalemate(this.combat)) {
+          if (fleeCombatant(this.combat, act)) {
+            this.showToast(`${act.character.name} disengaged at the map edge!`);
+            this.afterCombatPlayerAction();
+            return;
+          }
+        }
+        this.finishCombatAndReturn();
+      });
+
+      // Mirror latest combat log into HUD log
+      const logEl = this.root.querySelector('#hud-log');
+      if (logEl) {
+        logEl.innerHTML = [...this.combat.log]
+          .reverse()
+          .slice(0, 20)
+          .map((e) => {
+            const c = e.tone === 'hit' ? 'text-emerald-300' : e.tone === 'hazard' ? 'text-rose-300' : e.tone === 'victory' ? 'text-amber-300 font-bold' : 'text-sky-200';
+            return `<div class="${c}">> ${e.text}</div>`;
+          })
+          .join('');
+      }
+    } else if (this.mode === 'space_combat' && this.spaceCombat) {
+      const sc = this.spaceCombat;
+      const mySpd = computeShipSpeed(sc.partyShip, sc.partyBoosts);
+      const sysBars = Object.entries(sc.partyShip.systems)
+        .map(([k, v]) => `<div>${k.slice(0, 4).toUpperCase()}: <span class="text-amber-200">${v.current}/${v.max}</span></div>`)
+        .join('');
+      const availRoles = getAvailableStationActions(sc, this.party);
+      const availLabel =
+        availRoles.length > 0
+          ? availRoles.map((r) => r.slice(0, 4).toUpperCase()).join(', ')
+          : 'ALL ACTED';
+      telem.innerHTML = `
+        <div class="text-sky-300 font-bold">MODE 4: SPACE R${sc.round}${sc.sensorsBlinded ? ' <span class="text-rose-400">[SENSORS BLIND]</span>' : ''}</div>
+        <div class="text-amber-300">${getRangeBandName(sc.range)} • SPD ${mySpd}</div>
+        <div class="text-[10px] text-emerald-300">CREW READY: ${availLabel}</div>
+        <div class="grid grid-cols-2 gap-x-2 text-[10px] text-slate-300">${sysBars}</div>
+      `;
+      const subs: ShipSubsystem[] = ['Hull', 'Control', 'Engines', 'Fuel', 'Sensors', 'Life Support', 'Weapons'];
+      const crewRoles: Array<{ role: SpaceStationRole; label: string }> = [
+        { role: 'helm', label: 'HELM' },
+        { role: 'gunner', label: 'GUN' },
+        { role: 'sensors', label: 'SENS' },
+        { role: 'engineering', label: 'ENG' },
+      ];
+      const activeCrew = this.party.filter((c) => c.status !== 'Dead');
+      const canDisengage = canSafelyDisengageSpaceCombat(sc);
+      controls.innerHTML = `
+        <div class="flex flex-wrap items-center gap-1.5 w-full">
+          <select id="sc-target" aria-label="Target Subsystem" class="rounded bg-slate-950 border border-amber-400/60 px-2 py-1 text-amber-200">
+            ${subs.map((s) => `<option value="${s}" ${s === sc.targetSubsystem ? 'selected' : ''}>TARGET: ${s.toUpperCase()}</option>`).join('')}
+          </select>
+          <button id="sc-fire-p" type="button" class="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer">FIRE PILOT</button>
+          <button id="sc-fire-c" type="button" class="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer">FIRE CREW</button>
+          <button id="sc-close" type="button" class="px-2 py-1.5 rounded bg-slate-800 border border-sky-400/50 cursor-pointer">CLOSE</button>
+          <button id="sc-with" type="button" class="px-2 py-1.5 rounded bg-slate-800 border border-slate-600 cursor-pointer">WITHDRAW</button>
+          <button id="sc-board" type="button" class="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold cursor-pointer">BOARD</button>
+          <button id="sc-ram" type="button" class="px-2 py-1.5 rounded bg-rose-900/80 hover:bg-rose-800 border border-rose-500/70 text-rose-100 font-bold cursor-pointer">RAM</button>
+          <button id="sc-boost" type="button" class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/60 text-amber-200 cursor-pointer">BOOST</button>
+          <button id="sc-scan" type="button" ${sc.sensorsBlinded ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 disabled:opacity-40 border border-cyan-400/60 text-cyan-200 cursor-pointer">SCAN${sc.sensorLockBonus > 0 ? ` (+${sc.sensorLockBonus})` : ''}</button>
+          <button id="sc-rig" type="button" class="px-2 py-1.5 rounded bg-slate-800 border border-emerald-400/50 text-emerald-200 cursor-pointer">JURY-RIG</button>
+          <button id="sc-aid" type="button" class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-cyan-400/50 text-cyan-200 cursor-pointer">✚ AID</button>
+          <button id="sc-reload" type="button" class="px-2 py-1.5 rounded bg-slate-800 border border-slate-600 cursor-pointer">RELOAD</button>
+          <button id="sc-end-round" type="button" class="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer">END ROUND</button>
+          <button id="sc-return-solar" type="button" title="${canDisengage ? 'Safe disengage range reached' : 'Emergency disengage back to Solar Helm (persists damage & ammo)'}" class="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-sky-400/60 text-sky-200 cursor-pointer">${canDisengage ? 'DISENGAGE' : 'RETURN TO HELM'}</button>
+          <div class="flex flex-wrap items-center gap-1 ml-auto text-[10px]">
+            ${crewRoles
+              .map(
+                ({ role, label }) => `
+              <label class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 border ${
+                availRoles.includes(role) ? 'border-emerald-500/60' : 'border-slate-700 opacity-65'
+              } text-sky-300">
+                <span>${label}</span>
+                <select data-sc-station="${role}" class="bg-slate-900 text-amber-200 rounded px-1 py-0.5 border border-slate-700">
+                  ${activeCrew
+                    .map(
+                      (ch) =>
+                        `<option value="${ch.uid}" ${sc.crewStations[role] === ch.uid ? 'selected' : ''}>${ch.name}</option>`
+                    )
+                    .join('')}
+                </select>
+              </label>`
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+
+      const applyPostSpaceRepairs = () => {
+        if (!this.spaceCombat) return;
+        const repairs = runPostSpaceShipRepair(this.bundle.rules, this.party, this.spaceCombat.partyShip);
+        if (repairs.length > 0) {
+          const summary = repairs
+            .map((r) => `${r.engineerName} +${r.pointsRepaired} ${r.subsystem}`)
+            .join(' • ');
+          this.appendLog(`POST-COMBAT SHIP REPAIR: ${summary}`, 'victory');
+          this.showToast(`Post-combat ship repair: ${repairs.length} subsystem(s) patched!`);
+        }
+        syncShipStateFromSpaceCombat(this.shipState, this.spaceCombat.partyShip);
+      };
+
+      const finishSpaceTurn = (forceEnemyTurn = false) => {
+        if (!this.spaceCombat) return;
+        if (
+          this.spaceCombat.outcome === 'ongoing' &&
+          (forceEnemyTurn || isPlayerSpaceRoundComplete(this.spaceCombat, this.party))
+        ) {
+          const esfx = runEnemySpaceTurn(this.bundle.rules, this.spaceCombat);
+          if (esfx) {
+            this.audio.playSfx(esfx, 0.2);
+            this.spaceRenderer?.triggerLaserFlash(0xf43f5e);
+          }
+        }
+        if (this.spaceCombat.outcome === 'boarded') {
+          const boardedShip = this.spaceCombat.enemyShip;
+          const boardingProfile = getBoardingDeckForShip(boardedShip);
+          applyPostSpaceRepairs();
+          this.spaceCombat = null;
+          this.pendingTransitArrive = null;
+          const aux = this.pendingAuxAfterSpaceCombat;
+          this.pendingAuxAfterSpaceCombat = null;
+          const boardCs = this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_SPACE_BOARDING_POD');
+          const afterBoardCs = () => {
+            if (aux) {
+              this.pendingAuxAfterCombat = aux;
+              this.startCombatWithMonsters(this.resolveAuxMonsters(aux), { forceZeroG: true });
+            } else {
+              this.activeBoardingContext = {
+                shipName: boardedShip?.name ?? 'Hostile Warship',
+                profile: boardingProfile,
+              };
+              this.enterDungeonSector(boardingProfile.eclKey, true);
+              this.appendLog(
+                `BOARDED ${boardingProfile.deckTitle} (${boardingProfile.eclKey}) — Fight to the bridge to claim +${boardingProfile.prizeCredits} CR prize!`,
+                'victory'
+              );
+              this.showToast(`BOARDED ${boardingProfile.shipClassLabel} "${boardedShip?.name ?? 'WARSHIP'}" (${boardingProfile.eclKey})!`);
+            }
+          };
+          if (boardCs) {
+            this.cutscenePlayer.playCutscene(boardCs, this.party, this.bundle.rules, afterBoardCs);
+          } else {
+            afterBoardCs();
+          }
+          return;
+        } else if (this.spaceCombat.outcome === 'victory') {
+          applyPostSpaceRepairs();
+          const shipXp = getSpaceCombatXpReward(this.bundle.rules, this.spaceCombat);
+          const shipCr = Math.max(300, Math.round(shipXp * 0.75));
+          divvyCredits(this.party, shipCr);
+          this.awardLivingPartyXp(shipXp);
+          this.campaignFlags.totalCombatsWon += 1;
+          this.showToast(`HOSTILE VESSEL NEUTRALIZED! +${shipXp} XP, +${shipCr} CR salvaged!`);
+          this.appendLog(`Space Patrol Victory! Salvaged ${shipCr} CR and ${shipXp} XP.`, 'victory');
+          this.spaceCombat = null;
+          const aux = this.pendingAuxAfterSpaceCombat;
+          this.pendingAuxAfterSpaceCombat = null;
+          if (aux) {
+            this.completeAuxiliaryMission(aux);
+            return;
+          }
+          const arrive = this.pendingTransitArrive;
+          this.pendingTransitArrive = null;
+          if (arrive) arrive();
+          else this.openHub('solar_map');
+          return;
+        } else if (this.spaceCombat.outcome === 'escaped' || this.spaceCombat.outcome === 'defeat') {
+          applyPostSpaceRepairs();
+          this.showToast(
+            this.spaceCombat.outcome === 'escaped'
+              ? 'Disengaged from hostile patrol — resuming course.'
+              : 'Ship damaged — emergency jump back to Solar System helm!'
+          );
+          const escaped = this.spaceCombat.outcome === 'escaped';
+          this.spaceCombat = null;
+          this.pendingAuxAfterSpaceCombat = null;
+          const arrive = escaped ? this.pendingTransitArrive : null;
+          this.pendingTransitArrive = null;
+          if (arrive) arrive();
+          else this.openHub('solar_map');
+          return;
+        }
+        this.refreshHud();
+      };
+
+      controls.querySelector('#sc-target')?.addEventListener('change', (e) => {
+        sc.targetSubsystem = (e.target as HTMLSelectElement).value as ShipSubsystem;
+      });
+      controls.querySelectorAll<HTMLSelectElement>('[data-sc-station]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const role = sel.dataset.scStation as SpaceStationRole;
+          assignSpaceCrewStation(sc, role, sel.value);
+          this.refreshHud();
+        });
+      });
+      controls.querySelector('#sc-scan')?.addEventListener('click', () => {
+        crewSpecialAction(this.bundle.rules, sc, this.party, 'scan');
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-ram')?.addEventListener('click', () => {
+        this.audio.playSfx(maneuverShip(sc, 'ram', this.party, this.bundle.rules), 0);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-boost')?.addEventListener('click', () => {
+        crewSpecialAction(this.bundle.rules, sc, this.party, 'boost');
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-aid')?.addEventListener('click', () => {
+        crewSpecialAction(this.bundle.rules, sc, this.party, 'aid');
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-fire-p')?.addEventListener('click', () => {
+        const res = fireShipMount(this.bundle.rules, sc, this.party, 'pilot');
+        if (res.soundCmd) this.audio.playSfx(res.soundCmd, -0.2);
+        if (res.fired) this.spaceRenderer?.triggerLaserFlash(0x38bdf8);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-fire-c')?.addEventListener('click', () => {
+        const res = fireShipMount(this.bundle.rules, sc, this.party, 'crew');
+        if (res.soundCmd) this.audio.playSfx(res.soundCmd, 0.2);
+        if (res.fired) this.spaceRenderer?.triggerLaserFlash(0xfacc15);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-close')?.addEventListener('click', () => {
+        this.audio.playSfx(maneuverShip(sc, 'close'), 0);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-with')?.addEventListener('click', () => {
+        this.audio.playSfx(maneuverShip(sc, 'withdraw'), 0);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-board')?.addEventListener('click', () => {
+        this.audio.playSfx(maneuverShip(sc, 'board'), 0);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-rig')?.addEventListener('click', () => {
+        crewSpecialAction(this.bundle.rules, sc, this.party, 'jury_rig');
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-reload')?.addEventListener('click', () => {
+        reloadShipWeapons(this.bundle.rules, sc);
+        finishSpaceTurn();
+      });
+      controls.querySelector('#sc-end-round')?.addEventListener('click', () => {
+        finishSpaceTurn(true);
+      });
+      controls.querySelector('#sc-return-solar')?.addEventListener('click', () => {
+        applyPostSpaceRepairs();
+        this.spaceCombat = null;
+        this.pendingAuxAfterSpaceCombat = null;
+        this.openHub('solar_map');
+      });
+
+      const logEl = this.root.querySelector('#hud-log');
+      if (logEl) {
+        logEl.innerHTML = [...sc.log]
+          .reverse()
+          .slice(0, 20)
+          .map((e) => {
+            const c = e.tone === 'hit' ? 'text-emerald-300' : e.tone === 'hazard' ? 'text-rose-300' : e.tone === 'victory' ? 'text-amber-300 font-bold' : 'text-sky-200';
+            return `<div class="${c}">> ${e.text}</div>`;
+          })
+          .join('');
+      }
+    }
+  }
+}
+
+const app = new BuckRogersRemakeApp();
+app.init().catch((err) => {
+  console.error(err);
+  const root = document.querySelector('#app');
+  if (root) {
+    root.innerHTML = `<div class="p-8 font-mono text-rose-400">Fatal initialization error: ${String(err)}</div>`;
+  }
+});

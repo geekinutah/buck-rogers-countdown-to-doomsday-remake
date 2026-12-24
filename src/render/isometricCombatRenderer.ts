@@ -1,0 +1,1243 @@
+import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
+import type { Combatant, CombatState, CombatTheme, GrenadeKind, TargetPreview } from '../engine/combatEngine';
+import { getIconUrl } from '../ui/portraitCanvas';
+
+export type WeaponAnimKind =
+  | 'melee'
+  | 'laser'
+  | 'bolt'
+  | 'rocket'
+  | 'plasma'
+  | 'heat'
+  | 'sonic'
+  | 'microwave'
+  | 'grenade'
+  | 'gas'
+  | 'dazzle'
+  | 'chaff'
+  | 'mist'
+  | 'stun';
+
+export interface CombatRenderContext {
+  selectedTargetUid: string | null;
+  hoverCell: { gx: number; gy: number } | null;
+  reachableCells: Set<string>;
+  targetPreviews: Map<string, TargetPreview>;
+  grenadeMode: GrenadeKind | null;
+  weaponLabel: string;
+  weaponRange: number;
+  isAutoQuick: boolean;
+}
+
+interface AttackVisual {
+  kind: WeaponAnimKind;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  hit: boolean;
+  startMs: number;
+  durationMs: number;
+}
+
+interface UnitAnimState {
+  uid: string;
+  kind: 'walk' | 'melee_lunge' | 'ranged_recoil' | 'hit_shake';
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  startMs: number;
+  durationMs: number;
+  useActionFrame: boolean;
+}
+
+interface FloatingPopup {
+  textObj: Text;
+  gx: number;
+  gy: number;
+  startMs: number;
+  durationMs: number;
+}
+
+interface ThemePalette {
+  backdrop: number;
+  backdropZeroG: number;
+  floorA: number;
+  floorB: number;
+  floorStroke: number;
+  wallTop: number;
+  wallLeft: number;
+  wallRight: number;
+  wallRim: number;
+  wallElev: number;
+  coverTop: number;
+  coverLeft: number;
+  coverRight: number;
+  coverTrim: number;
+  coverElev: number;
+  doorFloor: number;
+  doorGlow: number;
+}
+
+const THEME_PALETTES: Record<CombatTheme, ThemePalette> = {
+  indoor: {
+    backdrop: 0x09101d,
+    backdropZeroG: 0x040712,
+    floorA: 0x18253a,
+    floorB: 0x1d2c44,
+    floorStroke: 0x475569,
+    wallTop: 0x475569,
+    wallLeft: 0x1e293b,
+    wallRight: 0x334155,
+    wallRim: 0x38bdf8,
+    wallElev: 16,
+    coverTop: 0xb45309,
+    coverLeft: 0x78350f,
+    coverRight: 0x92400e,
+    coverTrim: 0xfbbf24,
+    coverElev: 10,
+    doorFloor: 0x16384d,
+    doorGlow: 0x22d3ee,
+  },
+  chicagorg_night: {
+    backdrop: 0x070a1c,
+    backdropZeroG: 0x050714,
+    floorA: 0x1b2234,
+    floorB: 0x212a40,
+    floorStroke: 0x4b5563,
+    wallTop: 0x4b5563,
+    wallLeft: 0x1f2735,
+    wallRight: 0x333d4f,
+    wallRim: 0xe879f9,
+    wallElev: 16,
+    coverTop: 0x64748b,
+    coverLeft: 0x334155,
+    coverRight: 0x475569,
+    coverTrim: 0xf59e0b,
+    coverElev: 10,
+    doorFloor: 0x2a1c42,
+    doorGlow: 0xe879f9,
+  },
+  mars_canyon: {
+    backdrop: 0x1a0b0e,
+    backdropZeroG: 0x14080a,
+    floorA: 0x6b2f1a,
+    floorB: 0x78361e,
+    floorStroke: 0x9a4526,
+    wallTop: 0xb4532a,
+    wallLeft: 0x5c2210,
+    wallRight: 0x7c2d12,
+    wallRim: 0xf59e0b,
+    wallElev: 17,
+    coverTop: 0xc2410c,
+    coverLeft: 0x6c240c,
+    coverRight: 0x9a3412,
+    coverTrim: 0xfdba74,
+    coverElev: 10,
+    doorFloor: 0x4d2614,
+    doorGlow: 0xf97316,
+  },
+  venus_jungle: {
+    backdrop: 0x041712,
+    backdropZeroG: 0x03110d,
+    floorA: 0x123b28,
+    floorB: 0x164730,
+    floorStroke: 0x226846,
+    wallTop: 0x166534,
+    wallLeft: 0x0b351e,
+    wallRight: 0x14532d,
+    wallRim: 0xa3e635,
+    wallElev: 17,
+    coverTop: 0x15803d,
+    coverLeft: 0x0c4a26,
+    coverRight: 0x166534,
+    coverTrim: 0x84cc16,
+    coverElev: 10,
+    doorFloor: 0x11452e,
+    doorGlow: 0x4ade80,
+  },
+};
+
+const BASE_TILE_W = 54;
+const BASE_TILE_H = 27;
+const MIN_ZOOM = 0.7;
+const MAX_ZOOM = 1.5;
+
+// Mode 3: Scrolling Isometric 2D Turn-Based Ground & Zero-G Combat Renderer (PixiJS v8)
+// - Supports multi-room GEO-projected 28x20 arenas, 30x20 Mars/Venus wilderness arenas, & legacy 16x12 arenas
+// - Smooth camera tracking (camX/camY -> targetCamX/targetCamY) + drag pan + wheel zoom (0.7x..1.5x) + [C] snap
+// - Exact algebraic inverse screenToIso(px, py) at any camera offset & zoom
+// - Pooled sprites & pooled overhead Text labels for leak-free 60fps rendering
+export class IsometricCombatRenderer {
+  private container = new Container();
+  private tileGfx = new Graphics();
+  private unitBaseGfx = new Graphics();
+  private spriteLayer = new Container();
+  private fxGfx = new Graphics();
+  private labelLayer = new Container();
+  private popupLayer = new Container();
+  private bannerGfx = new Graphics();
+  private bannerText: Text;
+  private cameraHintText: Text;
+
+  private attacks: AttackVisual[] = [];
+  private unitAnims = new Map<string, UnitAnimState>();
+  private popups: FloatingPopup[] = [];
+  private iconTextures = new Map<string, Texture>();
+  private loadingIcons = new Set<string>();
+  private spritePool = new Map<string, Sprite>();
+  private unitLabelPool = new Map<string, Text>();
+
+  // Camera state in grid-space coordinates (exact zoom-invariant focus)
+  private camX = 8;
+  private camY = 6;
+  private targetCamX = 8;
+  private targetCamY = 6;
+  private zoom = 1.0;
+  private manualPanLocked = false;
+  private cameraInitialized = false;
+  private lastTrackedTurnKey = '';
+  private lastTrackedUnitPos = '';
+
+  // Live projection metrics updated each frame (used by isoToScreen & screenToIso)
+  private tileW = BASE_TILE_W;
+  private tileH = BASE_TILE_H;
+  private viewCenterX = 480;
+  private viewCenterY = 300;
+  private lastGridW = 16;
+  private lastGridH = 12;
+
+  constructor(private app: Application) {
+    this.container.addChild(this.tileGfx);
+    this.container.addChild(this.unitBaseGfx);
+    this.container.addChild(this.spriteLayer);
+    this.container.addChild(this.fxGfx);
+    this.container.addChild(this.labelLayer);
+    this.container.addChild(this.popupLayer);
+    this.container.addChild(this.bannerGfx);
+
+    this.bannerText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 12,
+        fontWeight: 'bold',
+        fill: '#fde047',
+        letterSpacing: 0.8,
+        dropShadow: { color: '#000000', alpha: 0.95, distance: 1, blur: 2 },
+      }),
+    });
+    this.bannerText.anchor.set(0.5, 0);
+    this.container.addChild(this.bannerText);
+
+    this.cameraHintText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 10,
+        fontWeight: 'bold',
+        fill: '#94a3b8',
+        dropShadow: { color: '#000000', alpha: 0.95, distance: 1, blur: 2 },
+      }),
+    });
+    this.cameraHintText.anchor.set(1, 1);
+    this.container.addChild(this.cameraHintText);
+  }
+
+  public getView(): Container {
+    return this.container;
+  }
+
+  public getZoom(): number {
+    return this.zoom;
+  }
+
+  public resetCameraForEncounter(state: CombatState): void {
+    this.attacks = [];
+    this.unitAnims.clear();
+    for (const pop of this.popups) {
+      this.popupLayer.removeChild(pop.textObj);
+      pop.textObj.destroy();
+    }
+    this.popups = [];
+    for (const sp of this.spritePool.values()) sp.visible = false;
+    for (const lbl of this.unitLabelPool.values()) lbl.visible = false;
+
+    this.lastGridW = state.width;
+    this.lastGridH = state.height;
+    this.zoom = state.width <= 18 ? 0.95 : 1.0;
+    this.manualPanLocked = false;
+    this.cameraInitialized = true;
+    this.lastTrackedTurnKey = '';
+    this.lastTrackedUnitPos = '';
+
+    const active = state.combatants[state.turnIndex];
+    if (active) {
+      this.camX = active.x;
+      this.camY = active.y;
+      this.targetCamX = active.x;
+      this.targetCamY = active.y;
+    } else {
+      this.camX = (state.width - 1) * 0.5;
+      this.camY = (state.height - 1) * 0.5;
+      this.targetCamX = this.camX;
+      this.targetCamY = this.camY;
+    }
+  }
+
+  public centerOnUnit(gx: number, gy: number, snap = false): void {
+    this.manualPanLocked = false;
+    this.targetCamX = Math.max(0, Math.min(this.lastGridW - 1, gx));
+    this.targetCamY = Math.max(0, Math.min(this.lastGridH - 1, gy));
+    if (snap) {
+      this.camX = this.targetCamX;
+      this.camY = this.targetCamY;
+    }
+  }
+
+  public panByScreenDelta(deltaPxX: number, deltaPxY: number): void {
+    const halfW = this.tileW * 0.5;
+    const halfH = this.tileH * 0.5;
+    if (halfW <= 0 || halfH <= 0) return;
+    // Map follows cursor drag -> camera shifts opposite screen delta
+    const dgx = (-deltaPxX / halfW + -deltaPxY / halfH) * 0.5;
+    const dgy = (-deltaPxY / halfH - -deltaPxX / halfW) * 0.5;
+    this.camX = Math.max(0, Math.min(this.lastGridW - 1, this.camX + dgx));
+    this.camY = Math.max(0, Math.min(this.lastGridH - 1, this.camY + dgy));
+    this.targetCamX = this.camX;
+    this.targetCamY = this.camY;
+    this.manualPanLocked = true;
+  }
+
+  public adjustZoom(delta: number): void {
+    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((this.zoom + delta) * 100) / 100));
+  }
+
+  private getIconTexture(iconId: number, frame: 'ready' | 'action'): Texture | null {
+    const id = Math.max(0, Math.min(35, Math.floor(iconId || 0)));
+    const key = `${id}_${frame}`;
+    const cached = this.iconTextures.get(key);
+    if (cached) return cached;
+    if (!this.loadingIcons.has(key)) {
+      this.loadingIcons.add(key);
+      const url = getIconUrl(id, frame);
+      Assets.load<Texture>(url)
+        .then((tex) => {
+          tex.source.scaleMode = 'nearest';
+          this.iconTextures.set(key, tex);
+        })
+        .catch(() => {});
+    }
+    return null;
+  }
+
+  public isoToScreen(gx: number, gy: number): { x: number; y: number } {
+    const dx = gx - this.camX;
+    const dy = gy - this.camY;
+    return {
+      x: this.viewCenterX + (dx - dy) * (this.tileW * 0.5),
+      y: this.viewCenterY + (dx + dy) * (this.tileH * 0.5),
+    };
+  }
+
+  // Exact algebraic inverse of isoToScreen accounting for live camera offset & zoom
+  public screenToIso(sx: number, sy: number): { gx: number; gy: number } {
+    const relX = sx - this.viewCenterX;
+    const relY = sy - this.viewCenterY;
+    const halfW = this.tileW * 0.5;
+    const halfH = this.tileH * 0.5;
+    const dx = (relX / halfW + relY / halfH) * 0.5;
+    const dy = (relY / halfH - relX / halfW) * 0.5;
+    return {
+      gx: Math.round(this.camX + dx),
+      gy: Math.round(this.camY + dy),
+    };
+  }
+
+  public triggerWalkHop(uid: string, fromX: number, fromY: number, toX: number, toY: number): void {
+    this.unitAnims.set(uid, {
+      uid,
+      kind: 'walk',
+      fromX,
+      fromY,
+      toX,
+      toY,
+      startMs: performance.now(),
+      durationMs: 180,
+      useActionFrame: false,
+    });
+    this.centerOnUnit(toX, toY, false);
+  }
+
+  public triggerWeaponAttack(
+    attackerUid: string,
+    defenderUid: string | null,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    kind: WeaponAnimKind,
+    hit: boolean,
+    damage: number
+  ): void {
+    const now = performance.now();
+    this.unitAnims.set(attackerUid, {
+      uid: attackerUid,
+      kind: kind === 'melee' ? 'melee_lunge' : 'ranged_recoil',
+      fromX,
+      fromY,
+      toX,
+      toY,
+      startMs: now,
+      durationMs: kind === 'melee' ? 280 : 260,
+      useActionFrame: true,
+    });
+
+    // Smoothly frame the midpoint between attacker and target if far apart
+    const midX = (fromX + toX) * 0.5;
+    const midY = (fromY + toY) * 0.5;
+    if (Math.hypot(toX - fromX, toY - fromY) > 6) {
+      this.centerOnUnit(midX, midY, false);
+    }
+
+    this.attacks.push({
+      kind,
+      x0: fromX,
+      y0: fromY,
+      x1: toX,
+      y1: toY,
+      hit,
+      startMs: now,
+      durationMs:
+        kind === 'melee'
+          ? 280
+          : kind === 'rocket'
+            ? 360
+            : kind === 'plasma'
+              ? 340
+              : kind === 'gas'
+                ? 460
+                : kind === 'dazzle'
+                  ? 380
+                  : 260,
+    });
+
+    if (defenderUid && hit) {
+      this.unitAnims.set(defenderUid, {
+        uid: defenderUid,
+        kind: 'hit_shake',
+        fromX: toX,
+        fromY: toY,
+        toX,
+        toY,
+        startMs: now + 90,
+        durationMs: 220,
+        useActionFrame: false,
+      });
+    }
+
+    const textObj = new Text({
+      text: hit ? `-${damage}` : 'MISS',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, monospace',
+        fontSize: 13,
+        fontWeight: 'bold',
+        fill: hit ? '#fde047' : '#94a3b8',
+        dropShadow: { color: '#000000', alpha: 1, distance: 2, blur: 1 },
+      }),
+    });
+    textObj.anchor.set(0.5, 1);
+    textObj.visible = false;
+    this.popupLayer.addChild(textObj);
+
+    this.popups.push({
+      textObj,
+      gx: toX,
+      gy: toY,
+      startMs: now + 80,
+      durationMs: 850,
+    });
+  }
+
+  public spawnBeam(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    _color = 0x38bdf8,
+    kind: WeaponAnimKind = 'grenade'
+  ): void {
+    this.attacks.push({
+      kind,
+      x0: fromX,
+      y0: fromY,
+      x1: toX,
+      y1: toY,
+      hit: true,
+      startMs: performance.now(),
+      durationMs: kind === 'gas' ? 460 : kind === 'dazzle' ? 400 : 380,
+    });
+    this.centerOnUnit(toX, toY, false);
+  }
+
+  public render(state: CombatState, ctx: CombatRenderContext, dtMs = 16.67): void {
+    const now = performance.now();
+    const W = this.app.screen.width;
+    const H = this.app.screen.height;
+    const topPad = 48;
+    const botPad = 24;
+
+    this.lastGridW = state.width;
+    this.lastGridH = state.height;
+    this.tileW = BASE_TILE_W * this.zoom;
+    this.tileH = BASE_TILE_H * this.zoom;
+    this.viewCenterX = W * 0.5;
+    this.viewCenterY = topPad + (H - topPad - botPad) * 0.5;
+
+    const active: Combatant | undefined = state.combatants[state.turnIndex];
+    if (!this.cameraInitialized) {
+      this.resetCameraForEncounter(state);
+    }
+
+    // Auto-follow active combatant whenever turn changes or active unit moves
+    if (active) {
+      const turnKey = `${state.round}:${state.turnIndex}:${active.character.uid}`;
+      const posKey = `${active.x},${active.y}`;
+      if (turnKey !== this.lastTrackedTurnKey || posKey !== this.lastTrackedUnitPos) {
+        this.lastTrackedTurnKey = turnKey;
+        this.lastTrackedUnitPos = posKey;
+        this.manualPanLocked = false;
+        this.targetCamX = active.x;
+        this.targetCamY = active.y;
+      }
+    }
+
+    // Smooth exponential camera lerp toward target
+    if (!this.manualPanLocked) {
+      const clampedDt = Math.max(1, Math.min(64, dtMs));
+      const alpha = 1 - Math.exp(-clampedDt * 0.009);
+      this.camX += (this.targetCamX - this.camX) * alpha;
+      this.camY += (this.targetCamY - this.camY) * alpha;
+      if (Math.abs(this.targetCamX - this.camX) < 0.004) this.camX = this.targetCamX;
+      if (Math.abs(this.targetCamY - this.camY) < 0.004) this.camY = this.targetCamY;
+    }
+
+    const theme: CombatTheme = state.theme ?? 'indoor';
+    const pal = THEME_PALETTES[theme] ?? THEME_PALETTES.indoor;
+
+    const tg = this.tileGfx;
+    const ug = this.unitBaseGfx;
+    const fg = this.fxGfx;
+    const bg = this.bannerGfx;
+    tg.clear();
+    ug.clear();
+    fg.clear();
+    bg.clear();
+
+    // Backdrop
+    tg.rect(0, 0, W, H).fill(state.isZeroG ? pal.backdropZeroG : pal.backdrop);
+
+    const isPlayerTurn = Boolean(active && active.character.side === 0 && state.outcome === 'ongoing');
+    const hw = this.tileW * 0.5;
+    const hh = this.tileH * 0.5;
+    const hover = ctx.hoverCell;
+    const wallElev = pal.wallElev * this.zoom;
+    const coverElev = pal.coverElev * this.zoom;
+    const cullPadX = this.tileW + 32;
+    const cullPadY = this.tileH + wallElev + 32;
+
+    // 1. Render visible isometric floor tiles, glowing doors, extruded walls, cover, & highlights
+    for (let y = 0; y < state.height; y++) {
+      for (let x = 0; x < state.width; x++) {
+        const p = this.isoToScreen(x, y);
+        // Frustum cull off-screen tiles for silky 60fps on 28x20 and 30x20 arenas
+        if (p.x < -cullPadX || p.x > W + cullPadX || p.y < -cullPadY || p.y > H + cullPadY) {
+          continue;
+        }
+
+        const kind = state.terrain[y][x];
+        const cellKey = `${x},${y}`;
+        const isDoor = kind === 'door' || Boolean(state.doorCells?.has(cellKey));
+        const isHover = Boolean(hover && hover.gx === x && hover.gy === y);
+        const isReachable = isPlayerTurn && !ctx.grenadeMode && ctx.reachableCells.has(cellKey);
+        const inGrenadeBlast = Boolean(
+          isPlayerTurn &&
+            ctx.grenadeMode &&
+            hover &&
+            Math.abs(x - hover.gx) <= 1 &&
+            Math.abs(y - hover.gy) <= 1 &&
+            kind !== 'wall'
+        );
+
+        const checker = (x + y) & 1;
+        let fill = state.isZeroG
+          ? checker
+            ? 0x111f36
+            : 0x152540
+          : checker
+            ? pal.floorA
+            : pal.floorB;
+        let strokeCol = state.isZeroG ? 0x38bdf8 : pal.floorStroke;
+        let strokeAlpha = 0.35;
+
+        if (kind === 'wall') {
+          fill = pal.wallRight;
+        } else if (kind === 'cover') {
+          fill = pal.coverLeft;
+        } else if (isDoor) {
+          fill = pal.doorFloor;
+          strokeCol = pal.doorGlow;
+          strokeAlpha = 0.85;
+        }
+
+        if (inGrenadeBlast) {
+          if (ctx.grenadeMode === 'gas') {
+            fill = 0x065f46;
+            strokeCol = 0x4ade80;
+          } else if (ctx.grenadeMode === 'dazzle') {
+            fill = 0xa16207;
+            strokeCol = 0xffffff;
+          } else if (ctx.grenadeMode === 'stun') {
+            fill = 0x3730a3;
+            strokeCol = 0xa5b4fc;
+          } else if (ctx.grenadeMode === 'mist') {
+            fill = 0x0369a1;
+            strokeCol = 0x7dd3fc;
+          } else if (ctx.grenadeMode === 'chaff') {
+            fill = 0x854d0e;
+            strokeCol = 0xfde047;
+          } else {
+            fill = 0xb45309;
+            strokeCol = 0xfef08a;
+          }
+          strokeAlpha = 0.92;
+        } else if (isReachable) {
+          fill = isHover ? 0x0284c7 : isDoor ? 0x0f4c5c : 0x123d52;
+          strokeCol = isHover ? 0x7dd3fc : 0x34d399;
+          strokeAlpha = isHover ? 0.95 : 0.55;
+        } else if (isHover && kind !== 'wall') {
+          fill = 0x1e3a8a;
+          strokeCol = 0x93c5fd;
+          strokeAlpha = 0.85;
+        }
+
+        tg.poly([p.x, p.y - hh, p.x + hw, p.y, p.x, p.y + hh, p.x - hw, p.y])
+          .fill(fill)
+          .stroke({ color: strokeCol, width: isHover || inGrenadeBlast ? 2 : 1, alpha: strokeAlpha });
+
+        // Glowing doorway threshold bars & frame markers
+        if (isDoor && kind !== 'wall') {
+          const glowPulse = 0.55 + 0.3 * Math.sin(now * 0.005 + x + y);
+          tg.poly([
+            p.x,
+            p.y - hh * 0.62,
+            p.x + hw * 0.62,
+            p.y,
+            p.x,
+            p.y + hh * 0.62,
+            p.x - hw * 0.62,
+            p.y,
+          ]).stroke({ color: pal.doorGlow, width: 1.5, alpha: glowPulse });
+        }
+
+        // Tall 3D extruded wall bulkheads / canyon spires & tactical cover crates / boulders / alien flora
+        if (kind === 'wall' || kind === 'cover') {
+          const elev = kind === 'wall' ? wallElev : coverElev;
+          const topCol = kind === 'wall' ? pal.wallTop : pal.coverTop;
+          const leftCol = kind === 'wall' ? pal.wallLeft : pal.coverLeft;
+          const rightCol = kind === 'wall' ? pal.wallRight : pal.coverRight;
+
+          tg.poly([p.x - hw, p.y, p.x, p.y + hh, p.x, p.y + hh - elev, p.x - hw, p.y - elev])
+            .fill(leftCol)
+            .stroke({ color: 0x090d16, width: 1.4 });
+          tg.poly([p.x, p.y + hh, p.x + hw, p.y, p.x + hw, p.y - elev, p.x, p.y + hh - elev])
+            .fill(rightCol)
+            .stroke({ color: 0x090d16, width: 1.4 });
+          tg.poly([p.x, p.y - hh - elev, p.x + hw, p.y - elev, p.x, p.y + hh - elev, p.x - hw, p.y - elev])
+            .fill(topCol)
+            .stroke({ color: 0x090d16, width: 1.4 });
+
+          // 1988 Anime OVA crisp rim highlight on top cap
+          if (kind === 'wall') {
+            tg.moveTo(p.x - hw + 2, p.y - elev)
+              .lineTo(p.x, p.y - hh - elev + 1)
+              .lineTo(p.x + hw - 2, p.y - elev)
+              .stroke({ color: pal.wallRim, width: 1.3, alpha: 0.55 });
+          } else {
+            // Cover accent trim (supply crate bands / Martian boulder ridge / Venus flora cap)
+            tg.poly([
+              p.x,
+              p.y - hh * 0.45 - elev,
+              p.x + hw * 0.45,
+              p.y - elev,
+              p.x,
+              p.y + hh * 0.45 - elev,
+              p.x - hw * 0.45,
+              p.y - elev,
+            ])
+              .fill({ color: pal.coverTrim, alpha: theme === 'venus_jungle' ? 0.55 : 0.35 })
+              .stroke({ color: pal.coverTrim, width: 1, alpha: 0.7 });
+          }
+        }
+      }
+    }
+
+    // Hover movement guide line from active hero to hovered reachable tile
+    if (isPlayerTurn && active && hover && !ctx.grenadeMode && ctx.reachableCells.has(`${hover.gx},${hover.gy}`)) {
+      const p0 = this.isoToScreen(active.x, active.y);
+      const p1 = this.isoToScreen(hover.gx, hover.gy);
+      ug.moveTo(p0.x, p0.y).lineTo(p1.x, p1.y).stroke({ color: 0x34d399, width: 2.5, alpha: 0.75 });
+      ug.circle(p1.x, p1.y, 4 * this.zoom).fill(0x34d399);
+    }
+
+    // Lingering tactical clouds (Chaff / Gas / Mist) — 1988 Anime OVA stylized vapors
+    for (const cl of state.clouds) {
+      const p = this.isoToScreen(cl.x, cl.y);
+      const pulse = 0.85 + 0.15 * Math.sin(now * 0.005 + cl.x + cl.y);
+      if (cl.kind === 'gas') {
+        fg.ellipse(p.x, p.y, this.tileW * 1.2 * pulse, this.tileH * 1.2 * pulse)
+          .fill({ color: 0x059669, alpha: 0.28 })
+          .stroke({ color: 0x4ade80, width: 2.2, alpha: 0.8 });
+        fg.ellipse(p.x - this.tileW * 0.35, p.y - this.tileH * 0.18, this.tileW * 0.55, this.tileH * 0.55)
+          .fill({ color: 0x10b981, alpha: 0.24 });
+        fg.ellipse(p.x + this.tileW * 0.32, p.y + this.tileH * 0.15, this.tileW * 0.5, this.tileH * 0.5)
+          .fill({ color: 0x34d399, alpha: 0.22 });
+      } else {
+        const col = cl.kind === 'chaff' ? 0xfacc15 : 0x38bdf8;
+        fg.ellipse(p.x, p.y, this.tileW * 1.15 * pulse, this.tileH * 1.15 * pulse)
+          .fill({ color: col, alpha: 0.25 })
+          .stroke({ color: col, width: 2, alpha: 0.65 });
+      }
+    }
+
+    // 2. Render all combatants in depth order (using pooled Sprites & pooled Labels)
+    for (const sp of this.spritePool.values()) sp.visible = false;
+    for (const lbl of this.unitLabelPool.values()) lbl.visible = false;
+
+    const getFootprint = (unit: Combatant): Array<[number, number]> => {
+      if (unit.footprint && unit.footprint.length > 0) return unit.footprint;
+      if (unit.iconDim === 2) {
+        return [
+          [0, 0],
+          [1, 0],
+        ];
+      }
+      if ((unit.iconDim ?? 1) >= 3) {
+        return [
+          [0, 0],
+          [1, 0],
+          [0, 1],
+          [1, 1],
+        ];
+      }
+      return [[0, 0]];
+    };
+
+    const sorted = [...state.combatants].sort((a, b) => {
+      const fpa = getFootprint(a);
+      const fpb = getFootprint(b);
+      const ax = a.x + fpa.reduce((s, [fx]) => s + fx, 0) / fpa.length;
+      const ay = a.y + fpa.reduce((s, [, fy]) => s + fy, 0) / fpa.length;
+      const bx = b.x + fpb.reduce((s, [fx]) => s + fx, 0) / fpb.length;
+      const by = b.y + fpb.reduce((s, [, fy]) => s + fy, 0) / fpb.length;
+      return ax + ay - (bx + by);
+    });
+    const spriteScale = Math.max(1.15, this.tileW / 24);
+
+    for (const c of sorted) {
+      const ch = c.character;
+      const fp = getFootprint(c);
+      const iconDim = c.iconDim ?? (fp.length >= 4 ? 3 : fp.length === 2 ? 2 : 1);
+      const isBossMultiTile = iconDim >= 2 || fp.length > 1;
+      const bossMult = iconDim >= 3 ? 1.65 : iconDim === 2 ? 1.35 : 1.0;
+      const unitScale = spriteScale * bossMult;
+      const avgFx = fp.reduce((s, [fx]) => s + fx, 0) / fp.length;
+      const avgFy = fp.reduce((s, [, fy]) => s + fy, 0) / fp.length;
+
+      let drawX = c.x;
+      let drawY = c.y;
+      let hopY = 0;
+      let shakeX = 0;
+      let isHitFlash = false;
+      let useActionFrame = false;
+
+      const uAnim = this.unitAnims.get(ch.uid);
+      if (uAnim) {
+        const elapsed = now - uAnim.startMs;
+        if (elapsed >= uAnim.durationMs) {
+          this.unitAnims.delete(ch.uid);
+        } else if (elapsed >= 0) {
+          const t = elapsed / uAnim.durationMs;
+          useActionFrame = uAnim.useActionFrame;
+          if (uAnim.kind === 'walk') {
+            drawX = uAnim.fromX + (uAnim.toX - uAnim.fromX) * t;
+            drawY = uAnim.fromY + (uAnim.toY - uAnim.fromY) * t;
+            hopY = -Math.sin(t * Math.PI) * 10 * this.zoom;
+          } else if (uAnim.kind === 'melee_lunge') {
+            const lunge = Math.sin(t * Math.PI) * 0.45;
+            drawX = uAnim.fromX + (uAnim.toX - uAnim.fromX) * lunge;
+            drawY = uAnim.fromY + (uAnim.toY - uAnim.fromY) * lunge;
+          } else if (uAnim.kind === 'ranged_recoil') {
+            const kick = Math.sin(t * Math.PI) * 0.14;
+            drawX = uAnim.fromX - Math.sign(uAnim.toX - uAnim.fromX) * kick;
+            drawY = uAnim.fromY - Math.sign(uAnim.toY - uAnim.fromY) * kick;
+          } else if (uAnim.kind === 'hit_shake') {
+            shakeX = Math.sin(t * Math.PI * 5) * 4 * this.zoom;
+            isHitFlash = t < 0.55;
+          }
+        }
+      }
+
+      const p = this.isoToScreen(drawX + avgFx, drawY + avgFy);
+      // Skip units way outside viewport
+      if (p.x < -120 || p.x > W + 120 || p.y < -120 || p.y > H + 120) {
+        continue;
+      }
+
+      const isDown =
+        ch.status === 'Dead' ||
+        ch.status === 'Comatose' ||
+        ch.status === 'Unconscious' ||
+        ch.status === 'Dying';
+      const isActive = active?.character.uid === ch.uid;
+      const isSelected = ctx.selectedTargetUid === ch.uid;
+      const isEnemy = ch.side === 1;
+      const preview = isEnemy && isPlayerTurn ? ctx.targetPreviews.get(ch.uid) : undefined;
+      const isHoveredUnit = Boolean(
+        hover && fp.some(([fx, fy]) => hover.gx === c.x + fx && hover.gy === c.y + fy)
+      );
+
+      // Bold crimson multi-tile boss footprint outlines under iconDim >= 2 units
+      if (isBossMultiTile && !isDown) {
+        const bossPulse = 0.72 + 0.28 * Math.sin(now * 0.007);
+        const outlineCol = isSelected || isHoveredUnit ? 0xfef08a : 0xdc2626;
+        for (const [fx, fy] of fp) {
+          const tp = this.isoToScreen(drawX + fx, drawY + fy);
+          ug.poly([tp.x, tp.y - hh, tp.x + hw, tp.y, tp.x, tp.y + hh, tp.x - hw, tp.y])
+            .fill({ color: 0x991b1b, alpha: 0.34 * bossPulse })
+            .stroke({ color: outlineCol, width: isSelected || isHoveredUnit ? 3.2 : 2.6, alpha: 0.95 });
+          ug.poly([
+            tp.x,
+            tp.y - hh * 0.72,
+            tp.x + hw * 0.72,
+            tp.y,
+            tp.x,
+            tp.y + hh * 0.72,
+            tp.x - hw * 0.72,
+            tp.y,
+          ]).stroke({ color: 0xfca5a5, width: 1.2, alpha: 0.55 * bossPulse });
+        }
+      }
+
+      if (isActive && !isDown) {
+        const pulse = 0.65 + 0.35 * Math.sin(now * 0.008);
+        if (isBossMultiTile) {
+          for (const [fx, fy] of fp) {
+            const tp = this.isoToScreen(drawX + fx, drawY + fy);
+            ug.poly([tp.x, tp.y - hh, tp.x + hw, tp.y, tp.x, tp.y + hh, tp.x - hw, tp.y])
+              .fill({ color: ch.side === 0 ? 0x38bdf8 : 0xf43f5e, alpha: 0.22 * pulse })
+              .stroke({ color: ch.side === 0 ? 0xfef08a : 0xfb7185, width: 3 });
+          }
+        } else {
+          ug.poly([p.x, p.y - hh, p.x + hw, p.y, p.x, p.y + hh, p.x - hw, p.y])
+            .fill({ color: ch.side === 0 ? 0x38bdf8 : 0xf43f5e, alpha: 0.24 * pulse })
+            .stroke({ color: ch.side === 0 ? 0xfef08a : 0xfb7185, width: 3 });
+        }
+      }
+
+      if (c.isGuarding && !isDown) {
+        ug.ellipse(p.x, p.y, hw * 0.76 * bossMult, hh * 0.76 * bossMult).stroke({
+          color: ch.side === 0 ? 0x38bdf8 : 0xf59e0b,
+          width: 2,
+          alpha: 0.85,
+        });
+      }
+
+      if (isEnemy && !isDown && isPlayerTurn && preview?.canAttack) {
+        const pulse = 0.6 + 0.4 * Math.sin(now * 0.009);
+        ug.ellipse(p.x, p.y, hw * 0.82 * bossMult, hh * 0.82 * bossMult).stroke({
+          color: isSelected || isHoveredUnit ? 0xfef08a : 0xf43f5e,
+          width: isSelected || isHoveredUnit ? 3 : 2,
+          alpha: pulse,
+        });
+      } else if (isSelected && !isDown) {
+        ug.ellipse(p.x, p.y, hw * 0.86 * bossMult, hh * 0.86 * bossMult).stroke({ color: 0xf43f5e, width: 2.5 });
+      }
+
+      if (isDown) {
+        if (c.hasFled) continue;
+        ug.ellipse(p.x, p.y + 2, 10 * bossMult * this.zoom, 5 * bossMult * this.zoom)
+          .fill({ color: ch.side === 0 ? 0x1d4ed8 : 0x991b1b, alpha: 0.45 })
+          .stroke({ color: 0x090d16, width: 1.5 });
+        continue;
+      }
+
+      const bob = state.isZeroG
+        ? (Math.sin(now * 0.004 + c.x) * 3 - 4) * this.zoom
+        : Math.sin(now * 0.006 + c.y * 2) > 0.35
+          ? -1
+          : 0;
+      ug.ellipse(p.x, p.y + 3 * this.zoom, 12 * bossMult * this.zoom, 5 * bossMult * this.zoom).fill({
+        color: 0x000000,
+        alpha: 0.55,
+      });
+
+      const tex = this.getIconTexture(ch.iconId ?? ch.portraitId ?? 0, useActionFrame ? 'action' : 'ready');
+      if (tex) {
+        let sp = this.spritePool.get(ch.uid);
+        if (!sp) {
+          sp = new Sprite(tex);
+          sp.anchor.set(0.5, 0.88);
+          this.spriteLayer.addChild(sp);
+          this.spritePool.set(ch.uid, sp);
+        }
+        sp.texture = tex;
+        sp.visible = true;
+        const faceLeft = c.facing >= 5 || ch.side === 1;
+        sp.scale.set(faceLeft ? -unitScale : unitScale, unitScale);
+        sp.x = Math.round(p.x + shakeX);
+        sp.y = Math.round(p.y + 4 * this.zoom + hopY + bob);
+        sp.tint = isHitFlash ? 0xff7070 : ch.side === 1 ? 0xffd0d0 : 0xffffff;
+        this.spriteLayer.setChildIndex(sp, this.spriteLayer.children.length - 1);
+      } else {
+        ug.roundRect(
+          p.x - 8 * bossMult * this.zoom,
+          p.y - 26 * bossMult * this.zoom,
+          16 * bossMult * this.zoom,
+          22 * bossMult * this.zoom,
+          4
+        )
+          .fill(ch.side === 0 ? 0x2563eb : 0xb91c1c)
+          .stroke({ color: 0x090d16, width: 2 });
+      }
+
+      // HP bar & overhead badge
+      const spriteTop = p.y - 25 * unitScale + hopY;
+      const hpRatio = Math.max(0, ch.hpCurrent / Math.max(1, ch.hpMax));
+      const hpBarW = Math.round(30 * (isBossMultiTile ? 1.45 : 1));
+      const hpHalf = Math.round(hpBarW * 0.5);
+      ug.rect(p.x - hpHalf, spriteTop - 4, hpBarW, 4).fill(0x090d16);
+      ug.rect(p.x - hpHalf + 1, spriteTop - 3, (hpBarW - 2) * hpRatio, 2).fill(
+        hpRatio > 0.5 ? 0x4ade80 : hpRatio > 0.25 ? 0xfacc15 : 0xef4444
+      );
+
+      if (isActive && ch.side === 0) {
+        const ay = spriteTop - 22 + Math.sin(now * 0.008) * 3;
+        fg.poly([p.x, ay + 7, p.x - 6, ay, p.x + 6, ay]).fill(0xfacc15).stroke({ color: 0x090d16, width: 1.5 });
+      }
+
+      let badgeLine = ch.name.slice(0, 11);
+      let badgeFill = isActive ? '#fde047' : ch.side === 0 ? '#f8fafc' : '#fca5a5';
+      if (isEnemy && isPlayerTurn && (isHoveredUnit || isSelected) && preview) {
+        if (preview.canAttack) {
+          badgeLine = `🎯 ${preview.hitChancePct}% (D:${preview.distance})`;
+          badgeFill = '#fef08a';
+        } else if (preview.reason === 'out_of_range') {
+          badgeLine = `OUT OF RNG (${preview.distance}>${preview.weaponRange})`;
+          badgeFill = '#94a3b8';
+        } else if (preview.reason === 'los_blocked') {
+          badgeLine = 'LOS BLOCKED';
+          badgeFill = '#fb923c';
+        }
+      }
+
+      let lbl = this.unitLabelPool.get(ch.uid);
+      if (!lbl) {
+        lbl = new Text({
+          text: badgeLine,
+          style: new TextStyle({
+            fontFamily: 'ui-monospace, monospace',
+            fontSize: 10,
+            fontWeight: 'bold',
+            fill: badgeFill,
+            dropShadow: { color: '#000000', alpha: 0.95, distance: 1, blur: 2 },
+          }),
+        });
+        lbl.anchor.set(0.5, 1);
+        this.labelLayer.addChild(lbl);
+        this.unitLabelPool.set(ch.uid, lbl);
+      }
+      if (lbl.text !== badgeLine) lbl.text = badgeLine;
+      if (lbl.style.fill !== badgeFill) lbl.style.fill = badgeFill;
+      lbl.x = Math.round(p.x);
+      lbl.y = Math.round(spriteTop - 6);
+      lbl.visible = true;
+    }
+
+    // 3. Weapon-aware attack visual effects
+    this.attacks = this.attacks.filter((a) => now - a.startMs < a.durationMs);
+    for (const a of this.attacks) {
+      const t = (now - a.startMs) / a.durationMs;
+      const alpha = 1 - t;
+      const p0 = this.isoToScreen(a.x0, a.y0);
+      const p1 = this.isoToScreen(a.x1, a.y1);
+      const muzzleLift = 18 * this.zoom;
+
+      if (a.kind === 'melee') {
+        const cx = p1.x;
+        const cy = p1.y - muzzleLift;
+        const r = (18 + t * 12) * this.zoom;
+        const startAng = -Math.PI * 0.85 + t * 0.4;
+        const endAng = startAng + Math.PI * 0.9;
+        fg.arc(cx, cy, r, startAng, endAng).stroke({ color: 0x38bdf8, width: 6 * alpha + 1, alpha });
+        fg.arc(cx, cy, r - 2, startAng + 0.1, endAng - 0.1).stroke({ color: 0xffffff, width: 2.5, alpha });
+      } else if (a.kind === 'plasma') {
+        // 1988 Anime OVA Superheated Magenta/Cyan Plasma Lance & Shockwave
+        const prog = Math.min(1, t * 1.55);
+        const bx = p0.x + (p1.x - p0.x) * prog;
+        const by = p0.y - muzzleLift + (p1.y - p0.y) * prog;
+        const tailProg = Math.max(0, prog - 0.35);
+        const tx = p0.x + (p1.x - p0.x) * tailProg;
+        const ty = p0.y - muzzleLift + (p1.y - p0.y) * tailProg;
+        if (t < 0.72) {
+          fg.moveTo(tx, ty).lineTo(bx, by).stroke({ color: 0xec4899, width: 8 * this.zoom, alpha: 0.7 * alpha });
+          fg.moveTo(tx, ty).lineTo(bx, by).stroke({ color: 0x22d3ee, width: 4.2 * this.zoom, alpha: 0.95 });
+          fg.moveTo(tx, ty).lineTo(bx, by).stroke({ color: 0xffffff, width: 1.8 * this.zoom, alpha: 1 });
+          fg.circle(bx, by, 7 * this.zoom).fill({ color: 0xec4899, alpha: 0.55 });
+          fg.circle(bx, by, 4 * this.zoom).fill({ color: 0xffffff, alpha: 0.95 });
+        }
+        if (t > 0.45) {
+          const bt = (t - 0.45) / 0.55;
+          fg.circle(p1.x, p1.y - 12 * this.zoom, (10 + bt * 30) * this.zoom)
+            .fill({ color: 0xec4899, alpha: (1 - bt) * 0.42 })
+            .stroke({ color: 0x22d3ee, width: 3 * (1 - bt) + 1, alpha: 1 - bt });
+          fg.circle(p1.x, p1.y - 12 * this.zoom, (6 + bt * 18) * this.zoom).stroke({
+            color: 0xffffff,
+            width: 2,
+            alpha: 1 - bt,
+          });
+        }
+      } else if (a.kind === 'sonic') {
+        // 1988 Anime OVA Concentric Harmonic Violet Acoustic Rings
+        for (let ring = 0; ring < 3; ring++) {
+          const rt = Math.max(0, Math.min(1, t * 1.25 - ring * 0.16));
+          if (rt <= 0) continue;
+          const mx = p0.x + (p1.x - p0.x) * rt;
+          const my = p0.y - muzzleLift + (p1.y - p0.y) * rt;
+          const rAlpha = (1 - rt) * 0.95;
+          fg.circle(mx, my, (6 + rt * 17) * this.zoom).stroke({
+            color: ring === 1 ? 0x6366f1 : 0xa78bfa,
+            width: 3 * this.zoom,
+            alpha: rAlpha,
+          });
+          fg.circle(mx, my, (3 + rt * 11) * this.zoom).stroke({
+            color: 0xe0e7ff,
+            width: 1.3 * this.zoom,
+            alpha: rAlpha * 0.8,
+          });
+        }
+      } else if (a.kind === 'microwave') {
+        // 1988 Anime OVA Oscillating Purple-Magenta Microwave Interference Beam
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+        const segs = 14;
+        const amp = 6.5 * this.zoom * (0.4 + 0.6 * alpha);
+        const phase = now * 0.045;
+        fg.moveTo(p0.x, p0.y - muzzleLift);
+        for (let s = 1; s <= segs; s++) {
+          const u = s / segs;
+          const wave = Math.sin(u * Math.PI * 5 + phase) * amp * Math.sin(u * Math.PI);
+          fg.lineTo(p0.x + dx * u + nx * wave, p0.y - muzzleLift + dy * u + ny * wave);
+        }
+        fg.stroke({ color: 0xc084fc, width: 4.2 * this.zoom, alpha });
+        fg.moveTo(p0.x, p0.y - muzzleLift);
+        for (let s = 1; s <= segs; s++) {
+          const u = s / segs;
+          const wave = -Math.sin(u * Math.PI * 5 + phase) * amp * 0.7 * Math.sin(u * Math.PI);
+          fg.lineTo(p0.x + dx * u + nx * wave, p0.y - muzzleLift + dy * u + ny * wave);
+        }
+        fg.stroke({ color: 0xf472b6, width: 2.2 * this.zoom, alpha: alpha * 0.9 });
+        fg.circle(p1.x, p1.y - muzzleLift, (8 + t * 14) * this.zoom).stroke({
+          color: 0xe879f9,
+          width: 2,
+          alpha: alpha * 0.75,
+        });
+      } else if (a.kind === 'heat') {
+        // 1988 Anime OVA Solar-Orange & Crimson Thermal Lance
+        if (t < 0.55) {
+          fg.circle(p0.x, p0.y - muzzleLift, 11 * (1 - t) * this.zoom).fill({ color: 0xfef08a, alpha: 0.9 });
+          fg.circle(p0.x, p0.y - muzzleLift, 17 * (1 - t) * this.zoom).fill({ color: 0xf97316, alpha: 0.5 });
+        }
+        fg.moveTo(p0.x, p0.y - muzzleLift)
+          .lineTo(p1.x, p1.y - muzzleLift)
+          .stroke({ color: 0xef4444, width: 7.5 * this.zoom, alpha: alpha * 0.65 });
+        fg.moveTo(p0.x, p0.y - muzzleLift)
+          .lineTo(p1.x, p1.y - muzzleLift)
+          .stroke({ color: 0xf97316, width: 4.5 * this.zoom, alpha });
+        fg.moveTo(p0.x, p0.y - muzzleLift)
+          .lineTo(p1.x, p1.y - muzzleLift)
+          .stroke({ color: 0xfef08a, width: 1.8 * this.zoom, alpha });
+        fg.circle(p1.x, p1.y - muzzleLift, (7 + t * 16) * this.zoom).fill({
+          color: 0xf97316,
+          alpha: alpha * 0.5,
+        });
+      } else if (a.kind === 'gas') {
+        // 1988 Anime OVA Toxic Emerald Gas Cloud Detonation
+        const prog = Math.min(1, t * 2.1);
+        const mx = p0.x + (p1.x - p0.x) * prog;
+        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 24 * this.zoom;
+        if (t < 0.45) {
+          fg.circle(mx, my, 4.5 * this.zoom).fill(0x10b981).stroke({ color: 0xa7f3d0, width: 1.5 });
+        } else {
+          const bt = (t - 0.45) / 0.55;
+          const r = (14 + bt * 34) * this.zoom;
+          fg.ellipse(p1.x, p1.y - 8 * this.zoom, r * 1.3, r * 0.72)
+            .fill({ color: 0x059669, alpha: (1 - bt) * 0.55 })
+            .stroke({ color: 0x4ade80, width: 2.5, alpha: 1 - bt });
+          fg.circle(p1.x - r * 0.45, p1.y - 12 * this.zoom, r * 0.55).fill({
+            color: 0x10b981,
+            alpha: (1 - bt) * 0.5,
+          });
+          fg.circle(p1.x + r * 0.42, p1.y - 6 * this.zoom, r * 0.48).fill({
+            color: 0x34d399,
+            alpha: (1 - bt) * 0.48,
+          });
+        }
+      } else if (a.kind === 'dazzle') {
+        // 1988 Anime OVA Blinding White/Gold Starburst Flash
+        const prog = Math.min(1, t * 2.3);
+        const mx = p0.x + (p1.x - p0.x) * prog;
+        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 24 * this.zoom;
+        if (t < 0.4) {
+          fg.circle(mx, my, 4.5 * this.zoom).fill(0xffffff).stroke({ color: 0xfacc15, width: 2 });
+        } else {
+          const bt = (t - 0.4) / 0.6;
+          const cx = p1.x;
+          const cy = p1.y - 14 * this.zoom;
+          const rayLen = (18 + bt * 38) * this.zoom;
+          fg.circle(cx, cy, (14 + bt * 26) * this.zoom).fill({ color: 0xfef08a, alpha: (1 - bt) * 0.65 });
+          fg.circle(cx, cy, (8 + bt * 14) * this.zoom).fill({ color: 0xffffff, alpha: (1 - bt) * 0.95 });
+          for (let ray = 0; ray < 8; ray++) {
+            const ang = (ray * Math.PI) / 4 + bt * 0.25;
+            const len = ray % 2 === 0 ? rayLen : rayLen * 0.65;
+            fg.moveTo(cx, cy)
+              .lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len)
+              .stroke({ color: ray % 2 === 0 ? 0xffffff : 0xfacc15, width: 3 * (1 - bt) + 1, alpha: 1 - bt });
+          }
+        }
+      } else if (
+        a.kind === 'rocket' ||
+        a.kind === 'grenade' ||
+        a.kind === 'chaff' ||
+        a.kind === 'mist' ||
+        a.kind === 'stun'
+      ) {
+        const prog = Math.min(1, t * 1.4);
+        const mx = p0.x + (p1.x - p0.x) * prog;
+        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 26 * this.zoom;
+        const burstPrimary =
+          a.kind === 'chaff'
+            ? 0xfacc15
+            : a.kind === 'mist'
+              ? 0x38bdf8
+              : a.kind === 'stun'
+                ? 0x60a5fa
+                : 0xf97316;
+        const burstRim =
+          a.kind === 'mist' ? 0xbae6fd : a.kind === 'stun' ? 0xe0f2fe : 0xfef08a;
+        if (t < 0.7) {
+          fg.circle(mx, my, 4.5 * this.zoom).fill(burstPrimary).stroke({ color: burstRim, width: 1.5 });
+        } else {
+          const bt = (t - 0.7) / 0.3;
+          fg.circle(p1.x, p1.y - 12 * this.zoom, (10 + bt * 26) * this.zoom).fill({
+            color: burstPrimary,
+            alpha: (1 - bt) * 0.65,
+          });
+          fg.circle(p1.x, p1.y - 12 * this.zoom, (6 + bt * 16) * this.zoom).stroke({
+            color: burstRim,
+            width: 3,
+            alpha: 1 - bt,
+          });
+        }
+      } else {
+        const beamColor = a.kind === 'laser' ? 0x38bdf8 : 0xfacc15;
+        if (t < 0.45) {
+          fg.circle(p0.x, p0.y - muzzleLift, 8 * (1 - t) * this.zoom).fill({ color: 0xffffff, alpha: 0.9 });
+          fg.circle(p0.x, p0.y - muzzleLift, 13 * (1 - t) * this.zoom).fill({ color: beamColor, alpha: 0.45 });
+        }
+        fg.moveTo(p0.x, p0.y - muzzleLift)
+          .lineTo(p1.x, p1.y - muzzleLift)
+          .stroke({ color: beamColor, width: 4.5 * this.zoom, alpha });
+        fg.moveTo(p0.x, p0.y - muzzleLift)
+          .lineTo(p1.x, p1.y - muzzleLift)
+          .stroke({ color: 0xffffff, width: 1.5 * this.zoom, alpha });
+      }
+    }
+
+    // 4. Floating damage / miss popups (managed lifecycle, zero texture leaks)
+    const alivePopups: FloatingPopup[] = [];
+    for (const pop of this.popups) {
+      const elapsed = now - pop.startMs;
+      if (elapsed >= pop.durationMs) {
+        this.popupLayer.removeChild(pop.textObj);
+        pop.textObj.destroy();
+        continue;
+      }
+      alivePopups.push(pop);
+      if (elapsed < 0) {
+        pop.textObj.visible = false;
+        continue;
+      }
+      const t = elapsed / pop.durationMs;
+      const p = this.isoToScreen(pop.gx, pop.gy);
+      pop.textObj.visible = true;
+      pop.textObj.x = Math.round(p.x);
+      pop.textObj.y = Math.round(p.y - (44 + t * 22) * this.zoom);
+      pop.textObj.alpha = 1 - t * t;
+    }
+    this.popups = alivePopups;
+
+    // 5. Top-of-Viewport Gold Box Turn & Controls Spotlight Banner
+    let bannerMsg = '';
+    let borderCol = 0x38bdf8;
+    if (state.outcome === 'victory') {
+      bannerMsg = `★ TACTICAL VICTORY • +${state.xpEarned} XP • +${state.creditsEarned} CR ★`;
+      borderCol = 0x4ade80;
+    } else if (state.outcome === 'defeat') {
+      bannerMsg = '✖ SQUAD INCAPACITATED ✖';
+      borderCol = 0xf43f5e;
+    } else if (!active) {
+      bannerMsg = `ROUND ${state.round}`;
+    } else if (active.character.side === 1) {
+      bannerMsg = `ROUND ${state.round} • HOSTILE TURN: ${active.character.name.toUpperCase()}...`;
+      borderCol = 0xf43f5e;
+    } else if (ctx.grenadeMode) {
+      bannerMsg = `THROW ${ctx.grenadeMode.toUpperCase()} GRENADE — CLICK TARGET TILE (3×3 BLAST) OR [ESC] TO CANCEL`;
+      borderCol = 0xfacc15;
+    } else if (ctx.isAutoQuick) {
+      bannerMsg = `ROUND ${state.round} • QUICK AUTO-COMBAT ACTIVE — PRESS [Q] TO TAKE MANUAL CONTROL`;
+      borderCol = 0x38bdf8;
+    } else {
+      bannerMsg = `R${state.round} • ${active.character.name.toUpperCase()} • ${ctx.weaponLabel} (RNG ${ctx.weaponRange}) • MP ${active.mpRemaining} — CLICK GREEN TILE / RED ENEMY OR [T] FIRE`;
+      borderCol = 0xfacc15;
+    }
+
+    this.bannerText.style.fontSize = 12;
+    if (this.bannerText.text !== bannerMsg) this.bannerText.text = bannerMsg;
+    if (this.bannerText.width > W - 48) {
+      this.bannerText.style.fontSize = 10;
+    }
+    const bw = Math.min(W - 20, Math.max(300, Math.ceil(this.bannerText.width) + 34));
+    const bx = (W - bw) * 0.5;
+    bg.roundRect(bx, 8, bw, 28, 6)
+      .fill({ color: 0x020617, alpha: 0.88 })
+      .stroke({ color: borderCol, width: 1.5, alpha: 0.85 });
+    this.bannerText.x = W * 0.5;
+    this.bannerText.y = 14;
+
+    // Subtle bottom-right camera zoom/pan badge
+    const zoomPct = Math.round(this.zoom * 100);
+    const camBadge = `CAM ${state.width}×${state.height} • ZOOM ${zoomPct}% • DRAG PAN • WHEEL ZOOM • [C] CENTER`;
+    if (this.cameraHintText.text !== camBadge) this.cameraHintText.text = camBadge;
+    const chW = Math.ceil(this.cameraHintText.width) + 16;
+    bg.roundRect(W - chW - 10, H - 24, chW, 18, 4)
+      .fill({ color: 0x020617, alpha: 0.72 })
+      .stroke({ color: 0x334155, width: 1, alpha: 0.7 });
+    this.cameraHintText.x = W - 18;
+    this.cameraHintText.y = H - 10;
+  }
+}
