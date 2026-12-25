@@ -626,7 +626,7 @@ class BuckRogersRemakeApp {
     const badge = document.querySelector<HTMLElement>('#audio-mode-badge');
     if (!badge) return;
     const isRemaster = this.audio.getMode() === 'remaster';
-    badge.textContent = isRemaster ? 'F9: 25TH-C REMASTER' : 'F9: 1990 OPL2';
+    badge.textContent = isRemaster ? 'F9: 1988 OVA OST' : 'F9: 1990 OPL2';
     badge.className = `px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer transition ${
       isRemaster
         ? 'bg-sky-500/20 border-sky-400 text-sky-200'
@@ -713,7 +713,7 @@ class BuckRogersRemakeApp {
     if (introVideo) introVideo.muted = true;
     if (loopVideo) loopVideo.muted = true;
     this.audio.setCutsceneDucking(false);
-    this.audio.playTrack('MUSIC_02');
+    this.audio.playTrack('OST_TITLE');
 
     let inDockedLoop = false;
 
@@ -765,14 +765,14 @@ class BuckRogersRemakeApp {
       // If Safari blocked autoplay (or mousedown just unlocked it on this click), start audio instead of muting it
       if (!this.audio.isMuted() && (this.audio.isBlockedByAutoplay() || this.audio.wasJustUnlocked())) {
         this.audio.unlockFromGesture();
-        this.audio.playTrack('MUSIC_02');
+        this.audio.playTrack('OST_TITLE');
         syncMuteLabel();
         return;
       }
       this.audio.setMuted(!this.audio.isMuted());
       if (!this.audio.isMuted()) {
         this.audio.unlockFromGesture();
-        this.audio.playTrack('MUSIC_02');
+        this.audio.playTrack('OST_TITLE');
       }
       syncMuteLabel();
     });
@@ -783,12 +783,12 @@ class BuckRogersRemakeApp {
     });
     this.root.querySelector('#btn-start-party')?.addEventListener('click', () => {
       this.audio.setCutsceneDucking(false);
-      this.audio.playTrack('MUSIC_02');
+      this.audio.playTrack('OST_TITLE');
       this.openPartyCreator();
     });
     this.root.querySelector('#btn-quick-deploy')?.addEventListener('click', () => {
       this.audio.setCutsceneDucking(false);
-      this.audio.playTrack('MUSIC_02');
+      this.audio.playTrack('OST_EXPLORE');
       this.resetCampaignForNewGame(createDefaultNeoSquad(this.bundle.rules, this.bundle.items));
       this.enterGameWorkspace('explore_3d');
     });
@@ -1561,7 +1561,13 @@ class BuckRogersRemakeApp {
     this.mode = 'explore_3d';
     this.removeCombatOutcomeOverlay();
     this.audio.setVacuumMode(false);
-    this.audio.playTrack('MUSIC_02');
+    const hubTrack =
+      hub === 'salvation_hub'
+        ? 'OST_SALVATION'
+        : hub === 'solar_map'
+        ? 'OST_SOLAR_CRUISE'
+        : 'OST_PLANET_OVERLAND';
+    this.audio.playTrack(hubTrack);
     this.renderActiveHub();
     this.saveToSlot(0, true);
     this.refreshHud();
@@ -2562,7 +2568,15 @@ class BuckRogersRemakeApp {
     if (next === 'explore_3d') {
       this.removeCombatOutcomeOverlay();
       this.audio.setVacuumMode(this.hubLocation === 'explore_3d' && this.exploration.sector.isZeroG);
-      this.audio.playTrack('MUSIC_02');
+      const exploreTrack =
+        this.hubLocation === 'salvation_hub'
+          ? 'OST_SALVATION'
+          : this.hubLocation === 'solar_map'
+          ? 'OST_SOLAR_CRUISE'
+          : this.hubLocation === 'mars_overland' || this.hubLocation === 'venus_overland'
+          ? 'OST_PLANET_OVERLAND'
+          : 'OST_EXPLORE';
+      this.audio.playTrack(exploreTrack);
       if (this.hubLocation !== 'explore_3d') {
         this.renderActiveHub();
       } else if (mount) {
@@ -2588,7 +2602,7 @@ class BuckRogersRemakeApp {
         this.isoRenderer?.resetCameraForEncounter(this.combat);
       }
       this.audio.setVacuumMode(this.combat.isZeroG);
-      this.audio.playTrack('MUSIC_04');
+      this.audio.playTrack('OST_COMBAT_GROUND');
     } else if (next === 'space_combat') {
       if (mount) {
         mount.classList.add('hidden');
@@ -2608,7 +2622,7 @@ class BuckRogersRemakeApp {
         }
       }
       this.audio.setVacuumMode(false);
-      this.audio.playTrack('MUSIC_06');
+      this.audio.playTrack('OST_COMBAT_SPACE');
     }
 
     // Highlight active nav tab (preserving dev-only-control visibility!)

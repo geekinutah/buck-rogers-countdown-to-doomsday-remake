@@ -3,6 +3,47 @@ import { hdAssetUrl } from '../engine/assetUrl';
 
 export type AudioSynthMode = 'remaster' | 'opl2';
 
+export type OstTrackKey =
+  | 'OST_TITLE'
+  | 'OST_SALVATION'
+  | 'OST_SOLAR_CRUISE'
+  | 'OST_EXPLORE'
+  | 'OST_COMBAT_GROUND'
+  | 'OST_COMBAT_SPACE'
+  | 'OST_PLANET_OVERLAND'
+  | 'OST_VICTORY';
+
+interface OstTrackEntry {
+  url: string;
+  opl2Key: string;
+  loop: boolean;
+}
+
+const OST_TRACKS: Record<OstTrackKey, OstTrackEntry> = {
+  OST_TITLE: { url: '/hd_assets/audio/OST_TITLE.mp3', opl2Key: 'MUSIC_02', loop: true },
+  OST_SALVATION: { url: '/hd_assets/audio/OST_SALVATION.mp3', opl2Key: 'MUSIC_02', loop: true },
+  OST_SOLAR_CRUISE: { url: '/hd_assets/audio/OST_SOLAR_CRUISE.mp3', opl2Key: 'MUSIC_03', loop: true },
+  OST_EXPLORE: { url: '/hd_assets/audio/OST_EXPLORE.mp3', opl2Key: 'MUSIC_02', loop: true },
+  OST_COMBAT_GROUND: { url: '/hd_assets/audio/OST_COMBAT_GROUND.mp3', opl2Key: 'MUSIC_04', loop: true },
+  OST_COMBAT_SPACE: { url: '/hd_assets/audio/OST_COMBAT_SPACE.mp3', opl2Key: 'MUSIC_06', loop: true },
+  OST_PLANET_OVERLAND: { url: '/hd_assets/audio/OST_PLANET_OVERLAND.mp3', opl2Key: 'MUSIC_05', loop: true },
+  OST_VICTORY: { url: '/hd_assets/audio/OST_VICTORY.mp3', opl2Key: 'MUSIC_07', loop: false },
+};
+
+const LEGACY_TO_OST: Record<string, OstTrackKey> = {
+  MUSIC_02: 'OST_EXPLORE',
+  MUSIC_03: 'OST_SOLAR_CRUISE',
+  MUSIC_04: 'OST_COMBAT_GROUND',
+  MUSIC_05: 'OST_PLANET_OVERLAND',
+  MUSIC_06: 'OST_COMBAT_SPACE',
+  MUSIC_07: 'OST_VICTORY',
+};
+
+function resolveOstKey(trackKey: string): OstTrackKey {
+  if (trackKey in OST_TRACKS) return trackKey as OstTrackKey;
+  return LEGACY_TO_OST[trackKey] ?? 'OST_EXPLORE';
+}
+
 // OPL2 multiplier lookup from 4-bit MULT field
 const OPL_MULT = [0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 12, 12, 15, 15];
 
@@ -26,6 +67,7 @@ export class BuckRogersAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicBus: GainNode | null = null;
+  private ostBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private vacuumFilter: BiquadFilterNode | null = null;
   private reverbNode: ConvolverNode | null = null;
@@ -46,6 +88,11 @@ export class BuckRogersAudioEngine {
   private currentTrackKey: string | null = null;
   private desiredTrackKey: string | null = null;
   private sequencerTimers = new Set<number>();
+  private ostBufferCache = new Map<string, AudioBuffer>();
+  private ostFetchInFlight = new Map<string, Promise<AudioBuffer>>();
+  private activeOstSource: AudioBufferSourceNode | null = null;
+  private activeOstGain: GainNode | null = null;
+  private ostRunId = 0;
   private onModeChangeCb: ((mode: AudioSynthMode) => void) | null = null;
   private onStateChangeCb: (() => void) | null = null;
   private unlockBound = false;
@@ -145,9 +192,10 @@ export class BuckRogersAudioEngine {
 
   public setMusicVolume(v: number): void {
     this.musicVolume = Math.max(0, Math.min(1, v));
-    if (this.musicBus && this.ctx) {
+    if (this.ctx) {
       const target = this.isDucked ? this.musicVolume * 0.25 : this.musicVolume;
-      this.musicBus.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
+      this.musicBus?.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
+      this.ostBus?.gain.setTargetAtTime(target * 0.9, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -162,17 +210,28 @@ export class BuckRogersAudioEngine {
     this.voiceVolume = Math.max(0, Math.min(1, v));
   }
 
-  // Real-time F9 hotkey toggle: [1990 Authentic OPL2] <-> [25th-Century Synth Remaster]
+  // Real-time F9 hotkey toggle: [1990 Authentic OPL2] <-> [25th-Century OVA OST]
   public toggleMode(): AudioSynthMode {
     this.mode = this.mode === 'remaster' ? 'opl2' : 'remaster';
     this.applyFxChainForMode();
+    if (this.desiredTrackKey && this.ctx?.state === 'running') {
+      const key = this.desiredTrackKey;
+      this.currentTrackKey = null;
+      this.playTrack(key);
+    }
     this.onModeChangeCb?.(this.mode);
     return this.mode;
   }
 
   public setMode(m: AudioSynthMode): void {
+    const changed = this.mode !== m;
     this.mode = m;
     this.applyFxChainForMode();
+    if (changed && this.desiredTrackKey && this.ctx?.state === 'running') {
+      const key = this.desiredTrackKey;
+      this.currentTrackKey = null;
+      this.playTrack(key);
+    }
     this.onModeChangeCb?.(this.mode);
   }
 
@@ -187,12 +246,13 @@ export class BuckRogersAudioEngine {
     }
   }
 
-  // Sidechain ducking of background music during cinematic cutscenes
+  // Sidechain ducking of background music during cinematic cutscenes & dialogue
   public setCutsceneDucking(ducked: boolean): void {
     this.isDucked = ducked;
-    if (this.musicBus && this.ctx) {
-      const target = ducked ? this.musicVolume * 0.25 : this.musicVolume;
-      this.musicBus.gain.setTargetAtTime(target, this.ctx.currentTime, 0.2);
+    if (this.ctx) {
+      const target = ducked ? this.musicVolume * 0.22 : this.musicVolume;
+      this.musicBus?.gain.setTargetAtTime(target, this.ctx.currentTime, 0.2);
+      this.ostBus?.gain.setTargetAtTime(target * 0.9, this.ctx.currentTime, 0.2);
     }
   }
 
@@ -212,7 +272,12 @@ export class BuckRogersAudioEngine {
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
 
       this.musicBus = this.ctx.createGain();
-      this.musicBus.gain.value = this.isDucked ? this.musicVolume * 0.25 : this.musicVolume;
+      this.musicBus.gain.value = this.isDucked ? this.musicVolume * 0.22 : this.musicVolume;
+
+      // Dedicated clean studio bus for 48kHz Lyria 4 OVA OST MP3s (bypasses OPL2 reverb/echo, keeps Zero-G vacuum filter!)
+      this.ostBus = this.ctx.createGain();
+      this.ostBus.gain.value = (this.isDucked ? this.musicVolume * 0.22 : this.musicVolume) * 0.9;
+      this.ostBus.connect(this.vacuumFilter);
 
       this.sfxBus = this.ctx.createGain();
       this.sfxBus.gain.value = this.sfxVolume;
@@ -291,47 +356,148 @@ export class BuckRogersAudioEngine {
     return buffer;
   }
 
-  public stopMusic(): void {
+  private stopOpl2Sequencer(): void {
     for (const id of this.sequencerTimers) {
       window.clearTimeout(id);
     }
     this.sequencerTimers.clear();
+  }
+
+  private fadeOutActiveOst(fadeSec = 0.35): void {
+    const src = this.activeOstSource;
+    const gain = this.activeOstGain;
+    this.activeOstSource = null;
+    this.activeOstGain = null;
+    if (!src || !gain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(gain.gain.value, now);
+      gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      src.stop(now + fadeSec + 0.05);
+    } catch {
+      try {
+        src.stop();
+      } catch {
+        // already stopped
+      }
+    }
+  }
+
+  public stopMusic(): void {
+    this.ostRunId++;
+    this.stopOpl2Sequencer();
+    this.fadeOutActiveOst(0.25);
     this.currentTrackKey = null;
   }
 
-  public playTrack(trackKey = 'MUSIC_02'): void {
-    if (!this.musicData) return;
-    const track: MusicTrack | undefined =
-      this.musicData.tracks[trackKey] ?? Object.values(this.musicData.tracks)[0];
-    if (!track) return;
+  private async loadOstBuffer(ctx: AudioContext, ostKey: OstTrackKey): Promise<AudioBuffer> {
+    const url = hdAssetUrl(OST_TRACKS[ostKey].url);
+    const cached = this.ostBufferCache.get(url);
+    if (cached) return cached;
+    const inflight = this.ostFetchInFlight.get(url);
+    if (inflight) return inflight;
 
-    this.desiredTrackKey = trackKey;
+    const promise = (async () => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`OST HTTP ${res.status}: ${url}`);
+      const arr = await res.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arr);
+      this.ostBufferCache.set(url, decoded);
+      return decoded;
+    })();
+    this.ostFetchInFlight.set(url, promise);
+    try {
+      return await promise;
+    } finally {
+      this.ostFetchInFlight.delete(url);
+    }
+  }
+
+  private startOstTrack(ostKey: OstTrackKey): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.ostBus) return;
+    this.stopOpl2Sequencer();
+    this.currentTrackKey = ostKey;
+    const runId = ++this.ostRunId;
+    const entry = OST_TRACKS[ostKey];
+
+    void this.loadOstBuffer(ctx, ostKey)
+      .then((buffer) => {
+        if (runId !== this.ostRunId || this.mode !== 'remaster' || !this.ctx || !this.ostBus) return;
+        this.fadeOutActiveOst(0.45);
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = entry.loop;
+        const fadeGain = this.ctx.createGain();
+        const now = this.ctx.currentTime;
+        fadeGain.gain.setValueAtTime(0.0001, now);
+        fadeGain.gain.linearRampToValueAtTime(1.0, now + 0.45);
+        src.connect(fadeGain);
+        fadeGain.connect(this.ostBus);
+        src.start(0);
+        this.activeOstSource = src;
+        this.activeOstGain = fadeGain;
+      })
+      .catch(() => {
+        // Fallback to OPL2 synth if MP3 unavailable
+        if (runId !== this.ostRunId || !this.musicData) return;
+        const fallback = this.musicData.tracks[entry.opl2Key] ?? Object.values(this.musicData.tracks)[0];
+        if (fallback) this.startSequencerForTrack(ostKey, fallback);
+      });
+  }
+
+  public playTrack(trackKey = 'OST_TITLE'): void {
+    const ostKey = resolveOstKey(trackKey);
+    this.desiredTrackKey = ostKey;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    // In Safari, do not start scheduling oscillators while AudioContext is suspended (currentTime frozen at 0)
+    // In Safari, do not start playback while AudioContext is suspended
     if (ctx.state !== 'running') {
       this.stopMusic();
       this.onStateChangeCb?.();
       return;
     }
 
-    if (this.currentTrackKey === trackKey && this.sequencerTimers.size > 0) return;
-    this.startSequencerForTrack(trackKey, track);
+    if (this.mode === 'remaster') {
+      if (this.currentTrackKey === ostKey && this.activeOstSource) return;
+      this.startOstTrack(ostKey);
+      return;
+    }
+
+    // Authentic 1990 AdLib OPL2 mode
+    if (!this.musicData) return;
+    const opl2Key = OST_TRACKS[ostKey].opl2Key;
+    const track: MusicTrack | undefined =
+      this.musicData.tracks[opl2Key] ?? Object.values(this.musicData.tracks)[0];
+    if (!track) return;
+    if (this.currentTrackKey === ostKey && this.sequencerTimers.size > 0) return;
+    this.startSequencerForTrack(ostKey, track);
   }
 
   private startDesiredTrackIfRunning(): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.musicData) return;
-    const key = this.desiredTrackKey ?? 'MUSIC_02';
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const key = resolveOstKey(this.desiredTrackKey ?? 'OST_TITLE');
+    if (this.mode === 'remaster') {
+      if (this.currentTrackKey === key && this.activeOstSource) return;
+      this.desiredTrackKey = key;
+      this.startOstTrack(key);
+      return;
+    }
+    if (!this.musicData) return;
     if (this.currentTrackKey === key && this.sequencerTimers.size > 0) return;
-    const track = this.musicData.tracks[key] ?? Object.values(this.musicData.tracks)[0];
+    const opl2Key = OST_TRACKS[key].opl2Key;
+    const track = this.musicData.tracks[opl2Key] ?? Object.values(this.musicData.tracks)[0];
     if (!track) return;
     this.desiredTrackKey = key;
     this.startSequencerForTrack(key, track);
   }
 
   private startSequencerForTrack(trackKey: string, track: MusicTrack): void {
-    this.stopMusic();
+    this.ostRunId++;
+    this.fadeOutActiveOst(0.25);
+    this.stopOpl2Sequencer();
     this.currentTrackKey = trackKey;
 
     // Voices 1..N-1 are the AdLib melodic channels (voice 0 is PC speaker monophonic)

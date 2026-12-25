@@ -152,8 +152,13 @@ export class CutscenePlayer {
     rules: RulesData,
     summary?: CombatVictorySummary
   ): void {
-    this.audio.setCutsceneDucking(true);
-    this.audio.playVictoryFanfare();
+    if (this.audio.getMode() === 'remaster') {
+      this.audio.setCutsceneDucking(false);
+      this.audio.playTrack('OST_VICTORY');
+    } else {
+      this.audio.setCutsceneDucking(true);
+      this.audio.playVictoryFanfare();
+    }
 
     const slots: Array<Character | null> = Array.from({ length: 6 }, (_, i) => party[i] ?? null);
 
