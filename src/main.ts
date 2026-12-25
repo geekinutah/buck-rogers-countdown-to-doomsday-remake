@@ -623,14 +623,26 @@ class BuckRogersRemakeApp {
 
   private updateAudioBadge(): void {
     const badge = document.querySelector<HTMLElement>('#audio-mode-badge');
-    if (!badge) return;
-    const isRemaster = this.audio.getMode() === 'remaster';
-    badge.textContent = isRemaster ? 'F9: 1988 OVA OST' : 'F9: 1990 OPL2';
-    badge.className = `px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer transition ${
-      isRemaster
-        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-        : 'bg-amber-500/20 border-amber-400 text-amber-200'
-    }`;
+    if (badge) {
+      const isRemaster = this.audio.getMode() === 'remaster';
+      badge.textContent = isRemaster ? 'F9: 1988 OVA OST' : 'F9: 1990 OPL2';
+      badge.className = `px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer transition ${
+        isRemaster
+          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+          : 'bg-amber-500/20 border-amber-400 text-amber-200'
+      }`;
+    }
+    const navMute = document.querySelector<HTMLButtonElement>('#btn-nav-music');
+    if (navMute) {
+      const muted = this.audio.isMusicMuted();
+      navMute.textContent = muted ? '🔇 MUSIC' : '🔊 MUSIC';
+      navMute.title = muted ? 'Unmute background music (voices & SFX stay active)' : 'Mute background music (voices & SFX stay active)';
+      navMute.className = `px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer transition ${
+        muted
+          ? 'bg-slate-900 border-slate-700 text-slate-400 hover:border-amber-400/60 hover:text-amber-200'
+          : 'bg-amber-500/15 border-amber-400/70 text-amber-200 hover:bg-amber-400/30'
+      }`;
+    }
   }
 
   private renderTitleScreen(): void {
@@ -749,8 +761,8 @@ class BuckRogersRemakeApp {
 
     const syncMuteLabel = () => {
       if (!musicMuteBtn) return;
-      if (this.audio.isMuted()) {
-        musicMuteBtn.textContent = '🔇 MUSIC MUTED';
+      if (this.audio.isMusicMuted()) {
+        musicMuteBtn.textContent = '🔇 MUSIC OFF';
       } else if (this.audio.isBlockedByAutoplay()) {
         musicMuteBtn.textContent = '▶ CLICK FOR MUSIC';
       } else {
@@ -762,14 +774,15 @@ class BuckRogersRemakeApp {
 
     musicMuteBtn?.addEventListener('click', () => {
       // If Safari blocked autoplay (or mousedown just unlocked it on this click), start audio instead of muting it
-      if (!this.audio.isMuted() && (this.audio.isBlockedByAutoplay() || this.audio.wasJustUnlocked())) {
+      if (!this.audio.isMusicMuted() && (this.audio.isBlockedByAutoplay() || this.audio.wasJustUnlocked())) {
         this.audio.unlockFromGesture();
         this.audio.playTrack('OST_TITLE');
         syncMuteLabel();
         return;
       }
-      this.audio.setMuted(!this.audio.isMuted());
-      if (!this.audio.isMuted()) {
+      // Mute ONLY background music so voices & SFX stay active throughout the game!
+      this.audio.setMusicMuted(!this.audio.isMusicMuted());
+      if (!this.audio.isMusicMuted()) {
         this.audio.unlockFromGesture();
         this.audio.playTrack('OST_TITLE');
       }
@@ -987,9 +1000,14 @@ class BuckRogersRemakeApp {
   }
 
   private applyGameSettings(next: GameSettings, persist = true): void {
+    const prevMusicVol = this.settings.musicVolume;
     this.settings = { ...next };
     if (persist) saveGameSettings(this.settings);
+    this.audio.setMuted(false);
     this.audio.setMusicVolume(this.settings.musicVolume);
+    if (persist && this.settings.musicVolume > 0.001 && this.settings.musicVolume !== prevMusicVol && this.audio.isMusicMuted()) {
+      this.audio.setMusicMuted(false);
+    }
     this.audio.setVoiceVolume(this.settings.voiceVolume);
     this.audio.setVoiceMuted(this.settings.voiceVolume <= 0.001);
     this.audio.setSfxVolume(this.settings.sfxEnabled ? 0.85 : 0);
@@ -1142,6 +1160,7 @@ class BuckRogersRemakeApp {
             <option value="">CUTSCENE THEATER...</option>
             ${this.bundle.cutscenes.cutscenes.map((c) => `<option value="${c.id}">${c.id}</option>`).join('')}
           </select>
+          <button id="btn-nav-music" type="button" class="px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer"></button>
           <button id="audio-mode-badge" type="button" class="px-2.5 py-1 rounded text-[11px] font-mono font-bold border cursor-pointer"></button>
           <button id="btn-dev-debug" type="button" title="Toggle Developer Debug Metadata [F10]" class="px-2 py-1 rounded text-[11px] font-mono border cursor-pointer bg-slate-900 border-slate-700 text-slate-400">DEV: OFF</button>
           <button id="btn-victory-trigger" type="button" class="dev-only-control ${devCls} px-2.5 py-1 rounded bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400 text-[11px] font-mono font-bold text-amber-200 cursor-pointer">VICTORY 2×3</button>
@@ -1346,6 +1365,44 @@ class BuckRogersRemakeApp {
         .map((id) => this.bundle.dialogueLineById.get(id))
         .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
 
+    // Exact OG ECL1_B16 start position (0x806D..0x8079): inside the Lecture Hall at (0, 10) facing North!
+    this.exploration.x = 0;
+    this.exploration.y = 10;
+    this.exploration.facing = 0;
+    this.exploration.explored.clear();
+    markVisibleExplored(this.exploration);
+    this.refreshHud();
+
+    // Exact OG ECL1_B16 post-briefing 9-step escort march (0x84A6..0x84F7, table at 0x9E76: [0,1,1,1,1,1,0,0,0])
+    // Marches squad out of the Lecture Hall (0,10) -> (0,9) -> East through building exit doors -> (5,9) -> North to courtyard (5,6)
+    const OG_MARCH_DIRS: Direction[] = [0, 1, 1, 1, 1, 1, 0, 0, 0];
+    const marchTimers: number[] = [];
+    const clearMarchTimers = () => {
+      for (const t of marchTimers) window.clearTimeout(t);
+      marchTimers.length = 0;
+      this.encounterRevealLocked = false;
+      this.root.querySelector('#escort-march-banner')?.remove();
+    };
+
+    const markWholeMarchExplored = () => {
+      let mx = 0;
+      let my = 10;
+      let mf: Direction = 0;
+      this.exploration.x = mx;
+      this.exploration.y = my;
+      this.exploration.facing = mf;
+      markVisibleExplored(this.exploration);
+      for (const dir of OG_MARCH_DIRS) {
+        mf = dir;
+        if (dir === 1) mx += 1;
+        else if (dir === 0) my -= 1;
+        this.exploration.x = mx;
+        this.exploration.y = my;
+        this.exploration.facing = mf;
+        markVisibleExplored(this.exploration);
+      }
+    };
+
     const beats: ActiveDialogueBeat[] = [
       // Part 1/5: PIC9.DAX#62 — Muted looping Buck Rogers video + NARRATOR voiceover (3 lines)
       {
@@ -1408,15 +1465,16 @@ class BuckRogersRemakeApp {
         lines: [],
         matchedCutscene: null,
       },
-      // Part 4/5: 0x8493 — Brief corridor transition beat (NARRATOR)
+      // Part 4/5: 0x8493 — "YOU ARE MARCHED OUT." docked at bottom so Lecture Hall 3D view is visible
       {
         id: 'OPENING_4_CORRIDOR',
         ecl: 'ECL1_B16',
         addr: '0x8493',
         pictureKey: null,
         pictureKind: 'none',
+        dockBottom: true,
         sequenceLabel: 'OPENING BRIEFING • 4/5',
-        titleOverride: 'CHICAGORG COMPOUND // ALERT',
+        titleOverride: 'LECTURE HALL // ESCORT TO SHUTTLE',
         autoContinue: true,
         lines: getLines(['ECL1_B16_8493']),
         matchedCutscene: null,
@@ -1440,17 +1498,95 @@ class BuckRogersRemakeApp {
     ];
 
     const finishBriefing = (skipped: boolean) => {
+      clearMarchTimers();
+      markWholeMarchExplored();
+      // Exact OG post-strike coordinates (0x85FE: y=6, 0x8604: x=5, facing=0 North) right outside the building!
       this.exploration.x = 5;
-      this.exploration.y = 5;
+      this.exploration.y = 6;
       this.exploration.facing = 0;
       markVisibleExplored(this.exploration);
       this.appendLog(
         skipped
-          ? 'Opening briefing skipped. Squad deployed at Sector 1-16 (5, 5) facing North.'
-          : 'Opening briefing complete! Squad deployed at Sector 1-16 (5, 5) facing North.',
+          ? 'Opening briefing skipped. Squad escorted out of Lecture Hall to Chicagorg Courtyard (5, 6) facing North.'
+          : 'Escort interrupted by hostile strike! Squad deployed outside Lecture Hall at (5, 6) facing North.',
         'info'
       );
       this.refreshHud();
+    };
+
+    const runEscortMarch = (onMarchComplete: () => void) => {
+      clearMarchTimers();
+      this.encounterRevealLocked = true;
+      this.exploration.x = 0;
+      this.exploration.y = 10;
+      this.exploration.facing = 0;
+      markVisibleExplored(this.exploration);
+      this.refreshHud();
+
+      // Subtle non-blocking escort caption over bottom of 3D viewport with a Skip button
+      const pixiHost = this.root.querySelector<HTMLElement>('#pixi-host');
+      if (pixiHost) {
+        const banner = document.createElement('div');
+        banner.id = 'escort-march-banner';
+        banner.className =
+          'absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 py-2 rounded-lg bg-slate-950/90 border border-amber-400/75 shadow-xl shadow-black/70 font-mono text-xs text-amber-200';
+        banner.innerHTML = `
+          <span class="tracking-wider uppercase font-bold">▶ NEO ESCORT — MARCHING TO SHUTTLE PAD...</span>
+          <button id="btn-skip-escort" type="button" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/50 text-[10px] font-bold cursor-pointer">SKIP</button>
+        `;
+        pixiHost.appendChild(banner);
+        banner.querySelector('#btn-skip-escort')?.addEventListener('click', () => {
+          finishBriefing(true);
+        });
+      }
+
+      // Build exact turn + forward animation steps matching OG 0x84A6..0x84F7
+      type MarchAction = { kind: 'turn'; dir: Direction; lerp: 'turnRight' | 'turnLeft' } | { kind: 'step'; x: number; y: number; exitedBuilding?: boolean };
+      const actions: MarchAction[] = [];
+      let cx = 0;
+      let cy = 10;
+      let cf: Direction = 0;
+      for (const dir of OG_MARCH_DIRS) {
+        if (dir !== cf) {
+          const lerp = ((dir - cf + 4) % 4) === 1 ? 'turnRight' : 'turnLeft';
+          actions.push({ kind: 'turn', dir, lerp });
+          cf = dir;
+        }
+        if (dir === 1) cx += 1;
+        else if (dir === 0) cy -= 1;
+        actions.push({ kind: 'step', x: cx, y: cy, exitedBuilding: cx === 4 && cy === 9 });
+      }
+
+      const STEP_MS = 460;
+      actions.forEach((act, idx) => {
+        const t = window.setTimeout(() => {
+          if (act.kind === 'turn') {
+            this.exploration.facing = act.dir;
+            this.corridorRenderer?.triggerLerp(act.lerp);
+            this.audio.playSfx(10, act.lerp === 'turnRight' ? 0.35 : -0.35);
+          } else {
+            this.exploration.x = act.x;
+            this.exploration.y = act.y;
+            markVisibleExplored(this.exploration);
+            this.corridorRenderer?.triggerLerp('forward');
+            this.audio.playSfx(10, 0);
+            if (act.exitedBuilding) {
+              const lbl = this.root.querySelector<HTMLElement>('#escort-march-banner span');
+              if (lbl) lbl.textContent = '▶ STEPPING OUTSIDE INTO CHICAGORG SPACEPORT COURTYARD...';
+            }
+          }
+          this.refreshHud();
+        }, (idx + 1) * STEP_MS);
+        marchTimers.push(t);
+      });
+
+      const doneTimer = window.setTimeout(() => {
+        clearMarchTimers();
+        // Play OG strike explosion SFX (cmd 131 -> blast SFX) as fighters scream overhead!
+        this.audio.playSfx(13, 0);
+        onMarchComplete();
+      }, (actions.length + 1) * STEP_MS + 250);
+      marchTimers.push(doneTimer);
     };
 
     const runStep = (idx: number) => {
@@ -1459,13 +1595,16 @@ class BuckRogersRemakeApp {
         return;
       }
       const beat = beats[idx];
-      if (beat.id === 'OPENING_4_CORRIDOR') {
-        this.corridorRenderer?.triggerLerp('turnRight');
-      }
       this.dialogueOverlay.showBeat(
         beat,
         (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        () => runStep(idx + 1),
+        () => {
+          if (beat.id === 'OPENING_4_CORRIDOR') {
+            runEscortMarch(() => runStep(idx + 1));
+          } else {
+            runStep(idx + 1);
+          }
+        },
         () => finishBriefing(true)
       );
     };
@@ -1489,6 +1628,14 @@ class BuckRogersRemakeApp {
       });
     });
     this.root.querySelector('#btn-nav-party')?.addEventListener('click', () => this.openPartyCreator());
+    this.root.querySelector('#btn-nav-music')?.addEventListener('click', () => {
+      this.audio.setMusicMuted(!this.audio.isMusicMuted());
+      if (!this.audio.isMusicMuted()) {
+        this.audio.unlockFromGesture();
+      }
+      this.updateAudioBadge();
+    });
+    this.audio.onStateChange(() => this.updateAudioBadge());
     this.root.querySelector('#audio-mode-badge')?.addEventListener('click', () => {
       this.audio.toggleMode();
     });

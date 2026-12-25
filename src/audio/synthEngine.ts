@@ -83,6 +83,7 @@ export class BuckRogersAudioEngine {
   private sfxVolume = 0.85;
   private voiceVolume = 1.0;
   private muted = false;
+  private musicMuted = false;
   private isVacuum = false;
   private isDucked = false;
   private currentTrackKey: string | null = null;
@@ -126,7 +127,7 @@ export class BuckRogersAudioEngine {
   }
 
   public isBlockedByAutoplay(): boolean {
-    return !this.muted && this.desiredTrackKey !== null && !this.isRunning();
+    return !this.muted && !this.musicMuted && this.desiredTrackKey !== null && !this.isRunning();
   }
 
   public wasJustUnlocked(withinMs = 450): boolean {
@@ -181,6 +182,29 @@ export class BuckRogersAudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.03);
     }
+    this.onStateChangeCb?.();
+  }
+
+  public isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
+  public setMusicMuted(m: boolean): void {
+    this.musicMuted = m;
+    this.applyMusicGain(0.05);
+    this.onStateChangeCb?.();
+  }
+
+  private effectiveMusicGain(): number {
+    if (this.musicMuted) return 0;
+    return this.isDucked ? this.musicVolume * 0.22 : this.musicVolume;
+  }
+
+  private applyMusicGain(tau = 0.05): void {
+    if (!this.ctx) return;
+    const target = this.effectiveMusicGain();
+    this.musicBus?.gain.setTargetAtTime(target, this.ctx.currentTime, tau);
+    this.ostBus?.gain.setTargetAtTime(target * 0.9, this.ctx.currentTime, tau);
   }
 
   public setVolume(v: number): void {
@@ -192,11 +216,7 @@ export class BuckRogersAudioEngine {
 
   public setMusicVolume(v: number): void {
     this.musicVolume = Math.max(0, Math.min(1, v));
-    if (this.ctx) {
-      const target = this.isDucked ? this.musicVolume * 0.25 : this.musicVolume;
-      this.musicBus?.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
-      this.ostBus?.gain.setTargetAtTime(target * 0.9, this.ctx.currentTime, 0.05);
-    }
+    this.applyMusicGain(0.05);
   }
 
   public setSfxVolume(v: number): void {
@@ -249,11 +269,7 @@ export class BuckRogersAudioEngine {
   // Sidechain ducking of background music during cinematic cutscenes & dialogue
   public setCutsceneDucking(ducked: boolean): void {
     this.isDucked = ducked;
-    if (this.ctx) {
-      const target = ducked ? this.musicVolume * 0.22 : this.musicVolume;
-      this.musicBus?.gain.setTargetAtTime(target, this.ctx.currentTime, 0.2);
-      this.ostBus?.gain.setTargetAtTime(target * 0.9, this.ctx.currentTime, 0.2);
-    }
+    this.applyMusicGain(0.2);
   }
 
   private ensureContext(): AudioContext | null {
@@ -272,11 +288,11 @@ export class BuckRogersAudioEngine {
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
 
       this.musicBus = this.ctx.createGain();
-      this.musicBus.gain.value = this.isDucked ? this.musicVolume * 0.22 : this.musicVolume;
+      this.musicBus.gain.value = this.effectiveMusicGain();
 
       // Dedicated clean studio bus for 48kHz Lyria 4 OVA OST MP3s (bypasses OPL2 reverb/echo, keeps Zero-G vacuum filter!)
       this.ostBus = this.ctx.createGain();
-      this.ostBus.gain.value = (this.isDucked ? this.musicVolume * 0.22 : this.musicVolume) * 0.9;
+      this.ostBus.gain.value = this.effectiveMusicGain() * 0.9;
       this.ostBus.connect(this.vacuumFilter);
 
       this.sfxBus = this.ctx.createGain();
