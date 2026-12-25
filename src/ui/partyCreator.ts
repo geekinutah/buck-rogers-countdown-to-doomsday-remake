@@ -45,6 +45,93 @@ function formatSigned(n: number): string {
   return n >= 0 ? `+${n}` : String(n);
 }
 
+const RACE_GENDER_NAMES: Record<number, { female: string[]; male: string[] }> = {
+  1: {
+    // Terran
+    female: ['Kira', 'Elena', 'Tessa', 'Nadia', 'Sora', 'Rina', 'Celine', 'Maya'],
+    male: ['Vance', 'Cole', 'Marcus', 'Grant', 'Rico', 'Jace', 'Devon', 'Kemp'],
+  },
+  2: {
+    // Martian
+    female: ['Zara', 'Sable', 'Asha', 'Lyra', 'Talia', 'Kaelin', 'Vexa', 'Rhea'],
+    male: ['Kade', 'Orin', 'Thane', 'Bram', 'Tarek', 'Soren', 'Dax', 'Corvus'],
+  },
+  3: {
+    // Venusian
+    female: ['Liana', 'Seren', 'Mirela', 'Sylvi', 'Vela', 'Nysa', 'Cleo', 'Iris'],
+    male: ['Lucian', 'Dorian', 'Ronan', 'Torin', 'Kellan', 'Cass', 'Ario', 'Beno'],
+  },
+  4: {
+    // Mercurian
+    female: ['Nova', 'Helia', 'Vesper', 'Sienna', 'Echo', 'Cinder', 'Riva', 'Solis'],
+    male: ['Sol', 'Cyrus', 'Flint', 'Baird', 'Valk', 'Pyro', 'Kael', 'Roux'],
+  },
+  5: {
+    // Tinker
+    female: ['Pip', 'Trix', 'Bina', 'Kiki', 'Wren', 'Zizi', 'Mina', 'Fay'],
+    male: ['Jax', 'Kip', 'Bix', 'Toby', 'Fizz', 'Nib', 'Zed', 'Wick'],
+  },
+  6: {
+    // Desert Runner
+    female: ['Kora', 'Shara', 'Rakka', 'Sura', 'Valka', 'Dara', 'Tazra', 'Nara'],
+    male: ['Korak', 'Garr', 'Rokk', 'Krag', 'Drak', 'Borr', 'Taz', 'Vorn'],
+  },
+};
+
+const CAREER_CALLSIGN_FLAVOR: Record<number, { prefixes: string[]; tags: string[] }> = {
+  1: {
+    // Rocket Jock
+    prefixes: ['Ace', 'Jet', 'Capt'],
+    tags: ['Star', 'Viper', 'Comet', 'Wing', 'Mach'],
+  },
+  2: {
+    // Medic
+    prefixes: ['Dr.', 'Doc', 'Med'],
+    tags: ['Pulse', 'Vita', 'Patch', 'Cure', 'Mercy'],
+  },
+  3: {
+    // Warrior
+    prefixes: ['Sgt', 'Vang'],
+    tags: ['Iron', 'Blade', 'Grit', 'Fang', 'Steel'],
+  },
+  4: {
+    // Engineer
+    prefixes: ['Tech', 'Eng'],
+    tags: ['Volt', 'Bolt', 'Spark', 'Coil', 'Gear'],
+  },
+  5: {
+    // Rogue
+    prefixes: ['Sly', 'Jinx'],
+    tags: ['Shade', 'Ghost', 'Lynx', 'Vex', 'Fox'],
+  },
+};
+
+function generateOperativeCallsign(
+  raceId: number,
+  careerId: number,
+  gender: 'male' | 'female',
+  usedNames: Set<string>
+): string {
+  const pool = RACE_GENDER_NAMES[raceId]?.[gender] ?? RACE_GENDER_NAMES[1][gender];
+  const flavor = CAREER_CALLSIGN_FLAVOR[careerId] ?? CAREER_CALLSIGN_FLAVOR[1];
+
+  const candidates: string[] = [];
+  for (const first of pool) {
+    for (const prefix of flavor.prefixes) {
+      const full = sanitizeCharacterName(`${prefix} ${first}`);
+      if (full.length <= 15) candidates.push(full);
+    }
+    for (const tag of flavor.tags) {
+      const full = sanitizeCharacterName(`${first} ${tag}`);
+      if (full.length <= 15) candidates.push(full);
+    }
+  }
+
+  const fresh = candidates.filter((c) => !usedNames.has(c.toLowerCase()));
+  const pickFrom = fresh.length > 0 ? fresh : candidates;
+  return pickFrom[Math.floor(Math.random() * pickFrom.length)] ?? 'Vance';
+}
+
 function formatSkillPrerequisiteHint(rules: RulesData, skillId: number, careerId: number): string {
   if (skillId >= 16 && skillId <= 23 && careerId !== 2) {
     return 'Requires Medic career';
@@ -379,10 +466,15 @@ export class PartyCreatorUI {
               </div>
 
               <div class="flex-1 min-w-[230px] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label class="block">
-                  <span class="text-[11px] font-mono text-sky-300 uppercase">Callsign / Name</span>
-                  <input id="inp-name" type="text" maxlength="15" value="${escapeHtmlAttr(this.draftName)}" placeholder="Enter callsign (e.g. Vance)..." class="mt-1 w-full rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white placeholder:text-slate-500 outline-none"/>
-                </label>
+                <div class="block">
+                  <label for="inp-name" class="text-[11px] font-mono text-sky-300 uppercase">Callsign / Name</label>
+                  <div class="mt-1 flex items-center gap-1.5">
+                    <input id="inp-name" type="text" maxlength="15" value="${escapeHtmlAttr(this.draftName)}" placeholder="Enter callsign..." class="min-w-0 flex-1 rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white placeholder:text-slate-500 outline-none"/>
+                    <button id="btn-auto-name" type="button" title="Generate a callsign tailored to Race, Career & Gender" class="shrink-0 px-2.5 py-1.5 rounded bg-sky-900/80 hover:bg-sky-700 border border-sky-400/60 text-[11px] font-mono font-bold text-sky-200 cursor-pointer">
+                      🎲 AUTO
+                    </button>
+                  </div>
+                </div>
                 <label class="block">
                   <span class="text-[11px] font-mono text-sky-300 uppercase">Gender</span>
                   <select id="sel-gender" class="mt-1 w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-sm text-white">
@@ -731,6 +823,21 @@ export class PartyCreatorUI {
   private bindEvents(activeCareerId: number, bonusSkillSet: Set<number>): void {
     this.container.querySelector('#inp-name')?.addEventListener('input', (e) => {
       this.draftName = sanitizeCharacterName((e.target as HTMLInputElement).value);
+    });
+    this.container.querySelector('#btn-auto-name')?.addEventListener('click', () => {
+      const used = new Set<string>(this.party.map((c) => c.name.toLowerCase()));
+      if (this.draftName.trim()) used.add(this.draftName.trim().toLowerCase());
+      this.draftName = generateOperativeCallsign(
+        this.draftRaceId,
+        this.draftCareerId,
+        this.draftGender,
+        used
+      );
+      const inp = this.container.querySelector<HTMLInputElement>('#inp-name');
+      if (inp) {
+        inp.value = this.draftName;
+        inp.focus();
+      }
     });
     this.container.querySelector('#sel-gender')?.addEventListener('change', (e) => {
       this.draftGender = (e.target as HTMLSelectElement).value as 'male' | 'female';
