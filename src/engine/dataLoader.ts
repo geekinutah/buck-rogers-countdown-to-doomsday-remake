@@ -5,6 +5,7 @@ import type {
   DialogueLinesData,
   DungeonEncountersData,
   EclBlock,
+  EclChoicesData,
   GameDataBundle,
   ItemsData,
   MapsData,
@@ -55,6 +56,7 @@ export async function loadGameData(): Promise<GameDataBundle> {
     voiceManifest,
     sectorEvents,
     doorEvents,
+    eclChoices,
   ] = await Promise.all([
     fetchJson<RulesData>('/data/rules.json'),
     fetchJson<ItemsData>('/data/items.json'),
@@ -84,6 +86,11 @@ export async function loadGameData(): Promise<GameDataBundle> {
       rules: {},
       staticOneWayCount: 0,
     }),
+    fetchOptionalJson<EclChoicesData>('/data/ecl_choices.json', {
+      schemaVersion: 1,
+      source: 'none',
+      sectors: {},
+    }),
   ]);
 
   const dialogueLineById = new Map<string, DialogueLine>();
@@ -109,5 +116,6 @@ export async function loadGameData(): Promise<GameDataBundle> {
     voiceManifest,
     sectorEvents,
     doorEvents,
+    eclChoices,
   };
 }

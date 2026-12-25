@@ -602,6 +602,42 @@ export interface SectorEventsData {
   sectors: Record<string, SectorEventData>;
 }
 
+export interface EclChoiceOptionRecord {
+  label: string;
+  outcome: 'combat' | 'avoided_combat' | 'reward' | 'hazard' | 'continue';
+  responseText: string;
+  xp: number;
+  credits: number;
+  skillId?: number;
+  skillName?: string;
+  difficulty?: number;
+}
+
+export interface EclChoiceSkillCheck {
+  addr: string;
+  kind: 'skill_check' | 'skill_check_quiet';
+  skillId: number;
+  skillName: string;
+  difficulty: number;
+  prompt: string;
+  successText: string;
+  successOutcome: 'combat' | 'avoided_combat' | 'reward' | 'hazard' | 'continue';
+}
+
+export interface EclChoiceRecord {
+  addr: string;
+  kind: 'menu' | 'action_menu' | 'yes_no' | 'skill_check' | 'skill_check_quiet';
+  prompt: string;
+  skillCheck?: EclChoiceSkillCheck;
+  options: EclChoiceOptionRecord[];
+}
+
+export interface EclChoicesData {
+  schemaVersion: number;
+  source: string;
+  sectors: Record<string, Record<string, EclChoiceRecord>>;
+}
+
 import type { DoorEventsData } from './eclDoorEvents';
 
 export interface GameDataBundle {
@@ -622,4 +658,5 @@ export interface GameDataBundle {
   voiceManifest: VoiceManifestData;
   sectorEvents: SectorEventsData;
   doorEvents?: DoorEventsData;
+  eclChoices?: EclChoicesData;
 }

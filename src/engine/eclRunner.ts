@@ -497,31 +497,7 @@ export function stepParty(
     ? `Passed through doorway to (${state.x}, ${state.y}).`
     : `Moved to (${state.x}, ${state.y}).`;
 
-  // Authentic ECL1_B16 timed compound update on step 2 (verified in brctd-port at 00:02!)
-  if (
-    state.sector.eclKey === 'ECL1_B16' &&
-    state.stepCount === 2 &&
-    !state.triggeredEvents.has('timed:ECL1_B16_8636') &&
-    bundle.dialogueLineById.has('ECL1_B16_8636')
-  ) {
-    state.triggeredEvents.add('timed:ECL1_B16_8636');
-    triggeredZoneEvent = {
-      eventId: 0,
-      record: {
-        handlerAddr: '0x8636',
-        lineIds: ['ECL1_B16_8636'],
-        spriteEncId: null,
-        pictureKey: null,
-        monsters: [],
-        hasCombat: false,
-        hasTreasure: false,
-        eclTransition: null,
-      },
-      spriteEncounter: null,
-      monsters: [],
-    };
-    message = `Compound tactical alert logged at (${state.x}, ${state.y}).`;
-  } else if (cell.event > 0) {
+  if (cell.event > 0) {
     const zoneKey = `zone:${state.sector.eclKey}:${cell.event}`;
     const secData = bundle.sectorEvents?.sectors?.[state.sector.eclKey];
     const zoneRec = secData?.events?.[String(cell.event)] ?? null;

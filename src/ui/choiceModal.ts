@@ -130,7 +130,7 @@ export function openExplorationChoiceDialog(
               ? 'bg-rose-500/20 border-rose-400/75 text-rose-300'
               : 'bg-sky-500/20 border-sky-400/70 text-sky-300'
           }">
-            TACTICAL CHOICE
+            ${escapeHtml(prompt.badgeLabel ?? 'DECISION')}
           </span>
           <h2 id="ova-choice-title" class="text-xs sm:text-sm font-black tracking-wider text-amber-300 uppercase truncate">
             ${escapeHtml(prompt.title)}
@@ -143,6 +143,14 @@ export function openExplorationChoiceDialog(
           HOTKEYS [1${prompt.options.length > 1 ? `–${prompt.options.length}` : ''}]
         </span>
       </div>
+
+      ${
+        prompt.promptText
+          ? `<div class="px-4 pt-2.5 pb-0.5 font-mono text-xs leading-relaxed text-amber-100/95 border-b border-slate-800/70">
+              ${escapeHtml(prompt.promptText)}
+            </div>`
+          : ''
+      }
 
       <!-- Choice Action Cards -->
       <div class="p-3 grid ${gridColsClass} gap-2.5">

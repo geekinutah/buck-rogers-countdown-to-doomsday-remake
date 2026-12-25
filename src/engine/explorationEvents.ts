@@ -48,12 +48,18 @@ export interface ExplorationChoiceOption {
   bestOperativeName?: string;
   bestChancePct?: number;
   tone: 'primary' | 'skill' | 'combat' | 'neutral';
+  ogOutcome?: 'combat' | 'avoided_combat' | 'reward' | 'hazard' | 'continue';
+  ogResponseText?: string;
+  ogXp?: number;
+  ogCredits?: number;
 }
 
 export interface ExplorationChoicePrompt {
   id: string;
   title: string;
   subtitle: string;
+  promptText?: string;
+  badgeLabel?: string;
   options: ExplorationChoiceOption[];
 }
 
@@ -351,9 +357,11 @@ function revealAutomapRadius(state: ExplorationState, radius: number): void {
 }
 
 /**
- * Deterministically builds an authentic Gold Box interactive choice prompt for qualifying
- * zone events (combat ambushes, locked treasure/supply caches, and tactical terminals),
- * computing live operative skill odds from the active party.
+ * Builds an interactive exploration prompt ONLY when the original Gold Box ECL bytecode
+ * (`public/data/ecl_choices.json`) contains a genuine MENU (0x2B), ACTION_MENU (0x31),
+ * YES_NO (0x2C), or SKILL_CHECK (0x22/0x23) opcode for `(eclKey, eventId)`.
+ *
+ * Returns `null` for all normal ambushes, signs, and room events so zero synthetic popups appear.
  */
 export function buildZoneChoicePrompt(
   bundle: GameDataBundle,
@@ -362,159 +370,99 @@ export function buildZoneChoicePrompt(
   eventId: number,
   zone: ZoneEventRecord
 ): ExplorationChoicePrompt | null {
-  // Skip timed alerts (eventId 0) and pure floor/ECL transitions
+  void zone;
   if (eventId <= 0) return null;
-  if (zone.eclTransition !== null && !zone.hasCombat && !zone.hasTreasure) return null;
 
-  const promptId = `choice:${state.sector.eclKey}:${eventId}`;
-
-  // 1. Combat Encounter Zone -> Engage vs Parley/De-Escalate vs Evasive Disengage
-  if (zone.hasCombat) {
-    const hostileCount = Math.max(
-      1,
-      zone.monsters.reduce((sum, m) => sum + Math.max(1, m.count), 0)
-    );
-    const parleyDiff = hostileCount >= 4 || state.sector.dataSet >= 5 ? 2 : 1;
-    const evadeDiff = state.sector.isZeroG ? 1 : state.sector.dataSet >= 4 ? 2 : 1;
-
-    const parleyPick = pickBestCandidateSkill(
-      bundle.rules,
-      party,
-      [SKILL_FAST_TALK, SKILL_LEADERSHIP, SKILL_ETIQUETTE, SKILL_INTIMIDATE],
-      parleyDiff
-    );
-    const evadeCandidates = state.sector.isZeroG
-      ? [SKILL_MOVE_SILENTLY, SKILL_HIDE_IN_SHADOWS, SKILL_MANEUVER_0G]
-      : [SKILL_MOVE_SILENTLY, SKILL_HIDE_IN_SHADOWS];
-    const evadePick = pickBestCandidateSkill(bundle.rules, party, evadeCandidates, evadeDiff);
-
-    return {
-      id: promptId,
-      title: `HOSTILE CONTACT — ZONE ${eventId}`,
-      subtitle: `${state.sector.label} (${state.x}, ${state.y}) • ${hostileCount} Target${hostileCount === 1 ? '' : 's'} Detected`,
-      options: [
-        {
-          id: 'engage',
-          label: 'TACTICAL AMBUSH / ENGAGE',
-          description: `Weapons free! Engage ${hostileCount} hostile contact${hostileCount === 1 ? '' : 's'} in tactical combat immediately.`,
-          tone: 'combat',
-        },
-        {
-          id: 'parley',
-          label: 'PARLEY / DE-ESCALATE',
-          description: 'Open comms hail or bluff security clearance to stand hostiles down (+120 XP on success).',
-          skillId: parleyPick.skillId,
-          skillName: parleyPick.skillName,
-          difficulty: parleyPick.difficulty,
-          bestOperativeName: parleyPick.operative?.name,
-          bestChancePct: parleyPick.chancePct,
-          tone: 'skill',
-        },
-        {
-          id: 'evade',
-          label: 'EVASIVE DISENGAGE',
-          description: 'Mask thermal signatures and slip past the patrol undetected (+90 XP on success).',
-          skillId: evadePick.skillId,
-          skillName: evadePick.skillName,
-          difficulty: evadePick.difficulty,
-          bestOperativeName: evadePick.operative?.name,
-          bestChancePct: evadePick.chancePct,
-          tone: 'skill',
-        },
-      ],
-    };
+  const ogChoice = bundle.eclChoices?.sectors?.[state.sector.eclKey]?.[String(eventId)];
+  if (!ogChoice || ogChoice.options.length === 0) {
+    return null;
   }
 
-  // 2. Treasure / Supply Cache Zone -> Bypass Security Lock (2x CR + bonus gear) vs Force Open
-  if (zone.hasTreasure) {
-    const lockDiff = state.sector.dataSet >= 5 ? 2 : 1;
-    const bypassPick = pickBestCandidateSkill(
-      bundle.rules,
-      party,
-      [SKILL_BYPASS_SECURITY, SKILL_OPEN_LOCK, SKILL_JURY_RIG],
-      lockDiff
-    );
-
-    return {
-      id: promptId,
-      title: `SECURED SUPPLY CACHE — ZONE ${eventId}`,
-      subtitle: `${state.sector.label} (${state.x}, ${state.y}) • Electronic Interlock Active`,
-      options: [
-        {
-          id: 'bypass_cache',
-          label: 'BYPASS SECURITY LOCK',
-          description:
-            'Disarm tamper circuit for 2× salvage (500 CR), +125 XP, and a bonus Med-Kit or Frag Grenade.',
-          skillId: bypassPick.skillId,
-          skillName: bypassPick.skillName,
-          difficulty: bypassPick.difficulty,
-          bestOperativeName: bypassPick.operative?.name,
-          bestChancePct: bypassPick.chancePct,
-          tone: 'skill',
-        },
-        {
-          id: 'force_cache',
-          label: 'FORCE OPEN',
-          description: 'Crack the bulkhead casing manually for guaranteed standard salvage (250 CR).',
-          tone: 'primary',
-        },
-      ],
-    };
+  // If this zone is gated by a passive OG SKILL_CHECK_QUIET (e.g., Notice 83 spotting an airshaft),
+  // check live party skill odds first; if it fails, the secret prompt does not appear!
+  let skillPrefixText = '';
+  if (ogChoice.skillCheck && ogChoice.kind !== 'skill_check' && ogChoice.kind !== 'skill_check_quiet') {
+    const sc = ogChoice.skillCheck;
+    const trained = getBestPartySkillOperative(bundle.rules, party, sc.skillId, sc.difficulty);
+    if (sc.kind === 'skill_check_quiet') {
+      if (!trained) return null;
+      const roll = evaluateSkillCheck(trained.skillTotal, sc.difficulty);
+      if (!roll.success) return null;
+      skillPrefixText = `${trained.operative.name} succeeds at ${sc.skillName}! `;
+    }
   }
 
-  // 3. Qualifying Non-Combat Terminal / Console Zones -> Hack / Interface Terminal vs Inspect & Continue
-  if (zone.lineIds.length === 0 && !zone.pictureKey) return null;
-  const seed = hashSeed(`${state.sector.eclKey}:${eventId}`);
-  const qualifiesAsTerminal = zone.pictureKey !== null || seed % 2 === 0;
-  if (!qualifiesAsTerminal) return null;
+  const badgeLabel =
+    ogChoice.kind === 'yes_no'
+      ? 'DECISION'
+      : ogChoice.kind === 'skill_check' || ogChoice.kind === 'skill_check_quiet'
+        ? 'SKILL CHECK'
+        : 'ACTION';
 
-  const termDiff = state.sector.dataSet >= 5 ? 2 : 1;
-  const primaryTechPick = pickBestCandidateSkill(
-    bundle.rules,
-    party,
-    [SKILL_PROGRAMMING, SKILL_JURY_RIG, SKILL_REPAIR_ELECTRICAL, SKILL_SENSOR_OPERATION],
-    termDiff
-  );
-  const hackPick = primaryTechPick.untrained
-    ? pickBestCandidateSkill(
-        bundle.rules,
-        party,
-        [SKILL_BYPASS_SECURITY, SKILL_DIAGNOSE, SKILL_PROGRAMMING],
-        termDiff
-      )
-    : primaryTechPick;
+  const options: ExplorationChoiceOption[] = ogChoice.options.map((o, idx) => {
+    const hasSkill = typeof o.skillId === 'number' && o.skillId > 0;
+    let bestOperativeName: string | undefined;
+    let bestChancePct: number | undefined;
+    let skillName = o.skillName;
+    let difficulty = o.difficulty;
+    if (hasSkill && o.skillId) {
+      const pick = pickBestCandidateSkill(bundle.rules, party, [o.skillId], o.difficulty ?? 2);
+      bestOperativeName = pick.operative?.name;
+      bestChancePct = pick.chancePct;
+      skillName = pick.skillName;
+      difficulty = pick.difficulty;
+    }
+
+    const tone: ExplorationChoiceOption['tone'] = hasSkill
+      ? 'skill'
+      : o.outcome === 'combat'
+        ? 'combat'
+        : idx === 0
+          ? 'primary'
+          : 'neutral';
+
+    const desc = hasSkill
+      ? `Test ${skillName ?? 'Skill'} (OG difficulty ${difficulty ?? 2}).`
+      : o.outcome === 'combat'
+        ? 'Engage in combat.'
+        : o.outcome === 'avoided_combat'
+          ? 'Pull back or disengage.'
+          : o.outcome === 'reward'
+            ? 'Inspect and proceed.'
+            : o.outcome === 'hazard'
+              ? 'Take direct action (risk of fire).'
+              : 'Proceed with this option.';
+
+    return {
+      id: `og_${eventId}_${idx}`,
+      label: o.label,
+      description: desc,
+      skillId: o.skillId,
+      skillName,
+      difficulty,
+      bestOperativeName,
+      bestChancePct,
+      tone,
+      ogOutcome: o.outcome,
+      ogResponseText: o.responseText,
+      ogXp: o.xp,
+      ogCredits: o.credits,
+    };
+  });
 
   return {
-    id: promptId,
-    title: `TACTICAL TERMINAL — ZONE ${eventId}`,
-    subtitle: `${state.sector.label} (${state.x}, ${state.y}) • Auxiliary Data Port Online`,
-    options: [
-      {
-        id: 'hack_terminal',
-        label: 'HACK / INTERFACE TERMINAL',
-        description:
-          'Tap the sector data bus for +150 XP, +100 CR encrypted scrip, and expanded automap intel.',
-        skillId: hackPick.skillId,
-        skillName: hackPick.skillName,
-        difficulty: hackPick.difficulty,
-        bestOperativeName: hackPick.operative?.name,
-        bestChancePct: hackPick.chancePct,
-        tone: 'skill',
-      },
-      {
-        id: 'inspect_continue',
-        label: 'INSPECT & CONTINUE',
-        description: 'Log surface telemetry without tripping security alarms and move on.',
-        tone: 'neutral',
-      },
-    ],
+    id: `og_choice:${state.sector.eclKey}:${eventId}`,
+    title: state.sector.label,
+    subtitle: `(${state.x}, ${state.y})`,
+    promptText: `${skillPrefixText}${ogChoice.prompt || ''}`.trim() || undefined,
+    badgeLabel,
+    options,
   };
 }
 
 /**
- * Resolves a player's selected `ExplorationChoiceOption` using live party skill checks.
- * Note: Returns `bonusCredits`, `bonusXp`, and `bonusItem` payloads without mutating party
- * credits/XP/inventory directly so the caller can apply rewards once via `divvyCredits` / `giveItemSafe`.
+ * Resolves a player's selected authentic OG ECL choice option using live party skill checks
+ * and original ECL branch outcomes.
  */
 export function resolveExplorationChoice(
   bundle: GameDataBundle,
@@ -523,135 +471,68 @@ export function resolveExplorationChoice(
   opt: ExplorationChoiceOption,
   zone: ZoneEventRecord
 ): ExplorationChoiceResolution {
-  if (opt.id === 'engage') {
-    return {
-      outcome: 'combat',
-      tone: 'hazard',
-      log: `Weapons hot! Squad moves to engage hostile contacts in ${state.sector.label}.`,
-    };
-  }
-
-  if (opt.id === 'parley') {
+  // Authentic OG SKILL_CHECK option
+  if (typeof opt.skillId === 'number' && opt.skillId > 0) {
     const check = executeChoiceSkillRoll(
       bundle.rules,
       party,
-      opt.skillId ?? SKILL_FAST_TALK,
-      opt.difficulty ?? 1
+      opt.skillId,
+      opt.difficulty ?? 2
     );
     if (check.result.success) {
+      const resp = opt.ogResponseText ? ` ${opt.ogResponseText}` : '';
       return {
-        outcome: 'avoided_combat',
+        outcome: opt.ogOutcome === 'combat' ? 'combat' : opt.ogOutcome === 'avoided_combat' ? 'avoided_combat' : 'reward',
         tone: 'victory',
-        bonusXp: 120,
-        log: `${check.operativeName} succeeds at ${check.skillName} (${check.result.roll} ≤ ${check.result.scaledTarget}%) — hostiles stand down and yield the corridor! (+120 XP)`,
+        bonusXp: opt.ogXp || 100,
+        bonusCredits: opt.ogCredits || 0,
+        log: `${check.operativeName} succeeds at ${check.skillName} (${check.result.roll} ≤ ${check.result.scaledTarget}%).${resp}`,
       };
     }
     return {
-      outcome: 'combat',
-      tone: 'hazard',
-      log: `${check.operativeName} fails ${check.skillName} (${check.result.roll} > ${check.result.scaledTarget}%) — comms hail rejected! Hostiles open fire!`,
-    };
-  }
-
-  if (opt.id === 'evade') {
-    const check = executeChoiceSkillRoll(
-      bundle.rules,
-      party,
-      opt.skillId ?? SKILL_MOVE_SILENTLY,
-      opt.difficulty ?? 1
-    );
-    if (check.result.success) {
-      return {
-        outcome: 'avoided_combat',
-        tone: 'victory',
-        bonusXp: 90,
-        log: `${check.operativeName} succeeds at ${check.skillName} (${check.result.roll} ≤ ${check.result.scaledTarget}%) — squad slips past hostile sensors undetected! (+90 XP)`,
-      };
-    }
-    return {
-      outcome: 'combat',
-      tone: 'hazard',
-      log: `${check.operativeName} fails ${check.skillName} (${check.result.roll} > ${check.result.scaledTarget}%) — patrol locks onto squad signature! Combat initiated!`,
-    };
-  }
-
-  if (opt.id === 'bypass_cache') {
-    const check = executeChoiceSkillRoll(
-      bundle.rules,
-      party,
-      opt.skillId ?? SKILL_BYPASS_SECURITY,
-      opt.difficulty ?? 1
-    );
-    if (check.result.success) {
-      const bonusItem =
-        rollDice(1, 2) === 1
-          ? createSupplyItem(bundle, 'medkit')
-          : createSupplyItem(bundle, 'frag_grenade');
-      const itemLabel = bonusItem.displayName ?? bonusItem.name;
-      return {
-        outcome: 'reward',
-        tone: 'victory',
-        bonusCredits: 500,
-        bonusXp: 125,
-        bonusItem,
-        log: `${check.operativeName} bypasses the lock (${check.skillName} ${check.result.roll} ≤ ${check.result.scaledTarget}%)! Secured 500 CR, +125 XP, and ${itemLabel}!`,
-      };
-    }
-    return {
-      outcome: 'reward',
+      outcome: zone.hasCombat ? 'combat' : 'continue',
       tone: 'miss',
-      bonusCredits: 125,
-      bonusItem: null,
-      log: `${check.operativeName} trips the tamper relay (${check.skillName} ${check.result.roll} > ${check.result.scaledTarget}%) — inner vault seals; salvaged 125 CR from outer tray.`,
+      log: `${check.operativeName} fails ${check.skillName} (${check.result.roll} > ${check.result.scaledTarget}%).`,
     };
   }
 
-  if (opt.id === 'force_cache') {
+  // Authentic OG MENU / ACTION_MENU / YES_NO branch outcome
+  const response = opt.ogResponseText?.trim();
+  if (opt.ogOutcome === 'combat') {
     return {
-      outcome: 'reward',
+      outcome: 'combat',
+      tone: 'hazard',
+      log: response || `${opt.label}: Hostiles engage!`,
+    };
+  }
+  if (opt.ogOutcome === 'avoided_combat') {
+    return {
+      outcome: 'avoided_combat',
       tone: 'info',
-      bonusCredits: 250,
-      bonusItem: null,
-      log: `Squad forces the supply casing open and recovers 250 CR in standard salvage.`,
+      log: response || `${opt.label}: Squad holds back.`,
     };
   }
-
-  if (opt.id === 'hack_terminal') {
-    const check = executeChoiceSkillRoll(
-      bundle.rules,
-      party,
-      opt.skillId ?? SKILL_JURY_RIG,
-      opt.difficulty ?? 1
-    );
-    if (check.result.success) {
-      revealAutomapRadius(state, 2);
-      return {
-        outcome: 'reward',
-        tone: 'victory',
-        bonusXp: 150,
-        bonusCredits: 100,
-        bonusItem: null,
-        log: `${check.operativeName} interfaces with the console (${check.skillName} ${check.result.roll} ≤ ${check.result.scaledTarget}%) — sector intel downloaded (+150 XP, +100 CR, automap expanded)!`,
-      };
-    }
+  if (opt.ogOutcome === 'reward') {
     return {
-      outcome: 'continue',
-      tone: 'miss',
-      log: `${check.operativeName} fails ${check.skillName} (${check.result.roll} > ${check.result.scaledTarget}%) — terminal purges buffer and locks out.`,
+      outcome: 'reward',
+      tone: 'victory',
+      bonusXp: opt.ogXp || 0,
+      bonusCredits: opt.ogCredits || 0,
+      log: response || `${opt.label}: Action succeeded.`,
     };
   }
-
-  if (zone.hasCombat) {
+  if (opt.ogOutcome === 'hazard') {
     return {
-      outcome: 'combat',
+      outcome: zone.hasCombat ? 'combat' : 'continue',
       tone: 'hazard',
-      log: `Hostile forces close in at (${state.x}, ${state.y})!`,
+      log: response || `${opt.label}: Squad pushes forward under fire!`,
     };
   }
+
   return {
     outcome: 'continue',
     tone: 'info',
-    log: `Squad logs sector readings at (${state.x}, ${state.y}) and continues.`,
+    log: response || `${opt.label}: Squad proceeds at (${state.x}, ${state.y}).`,
   };
 }
 
