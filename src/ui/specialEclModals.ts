@@ -345,7 +345,8 @@ export function openSpaceportDistrictsDialog(
     onOpenDrydock: () => void;
     onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
     onToast: (msg: string) => void;
-  }
+  },
+  portMeta?: { portName?: string; flavor?: string }
 ): void {
   document.querySelector('#spaceport-districts-dialog')?.remove();
   if (party.length === 0) return;
@@ -361,7 +362,11 @@ export function openSpaceportDistrictsDialog(
   let activeDistrict: SpaceportDistrictTab = 'specialty';
   let catalogFilter: CatalogFilter = 'all';
   let selectedBuyerIdx = 0;
-  let statusNotice = 'Welcome to Sector 6-99 Orbital Spaceport Concourse. Counter-gear, heavy armaments, trauma care, and drydock bays are open.';
+  const portTitle = portMeta?.portName || 'SPECIALTY DISTRICTS & TRADE MALL';
+  const portSubtitle =
+    portMeta?.flavor ||
+    'Counter-Gear Exchange • Heavy Armaments • Trauma Med-Clinic • Vessel Drydock';
+  let statusNotice = `Welcome to ${portTitle}. Counter-gear, heavy armaments, trauma care, and drydock bays are open.`;
 
   const closeDialog = () => {
     if (dlg.open) dlg.close();
@@ -399,10 +404,10 @@ export function openSpaceportDistrictsDialog(
           <div class="space-y-0.5">
             <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">ECL6_B99 // ORBITAL SPACEPORT CONCOURSE</div>
             <h1 id="spaceport-districts-title" class="text-xl sm:text-2xl font-black italic text-amber-300 tracking-wide">
-              SPECIALTY DISTRICTS &amp; TRADE MALL
+              ${escapeHtml(portTitle)}
             </h1>
             <div class="text-[11px] text-slate-400">
-              Counter-Gear Exchange • Heavy Armaments • Trauma Med-Clinic • Vessel Drydock
+              ${escapeHtml(portSubtitle)}
             </div>
           </div>
           <div class="flex items-center gap-2.5">

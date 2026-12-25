@@ -1,6 +1,7 @@
 import type { Character, Direction, GameDataBundle, ItemTemplate, MonsterRecord, RulesData } from './types';
 import type { PersistentShipState } from './shipSystems';
 import type { OverlandTrekState } from './overlandTrek';
+import type { SolarNavState } from './solarNavigation';
 import type { GameClockState } from './logbookAndWorld';
 import type { DoorMutationRecord } from './eclDoorEvents';
 import { abilityLookup, rollDice } from './rulesEngine';
@@ -116,6 +117,7 @@ export interface SavedCampaignPayload {
     mars: OverlandTrekState;
     venus: OverlandTrekState;
   };
+  solarNav?: SolarNavState;
   gameClock?: GameClockState;
   unlockedLogbookIds?: number[];
   solvedPasscodes?: string[];

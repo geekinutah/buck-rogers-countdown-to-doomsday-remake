@@ -140,11 +140,16 @@ import {
   openPostCombatLootDialog,
   openSaveLoadDialog,
   openSquadGearDialog,
-  renderSalvationStationHub,
-  renderSolarSystemHub,
 } from './ui/campaignHubs';
 import { createOverlandTrekState, type OverlandTrekState } from './engine/overlandTrek';
 import { renderOverlandTrekHub } from './ui/overlandTrekView';
+import {
+  createInitialSolarNavState,
+  placeShipAtBody,
+  type SolarNavState,
+} from './engine/solarNavigation';
+import { renderLiveSolarSystemView } from './ui/solarSystemView';
+import { renderInteractiveSalvationStation } from './ui/salvationStationView';
 import {
   AUXILIARY_MISSIONS,
   type AuxiliaryMissionDef,
@@ -237,6 +242,7 @@ class BuckRogersRemakeApp {
     mars: createOverlandTrekState('mars'),
     venus: createOverlandTrekState('venus'),
   };
+  private solarNav: SolarNavState = createInitialSolarNavState();
   private gameClock: GameClockState = createInitialGameClock();
   private unlockedLogbookIds: number[] = [1];
   private solvedPasscodes: string[] = [];
@@ -1027,16 +1033,21 @@ class BuckRogersRemakeApp {
     });
   }
 
-  private openSpaceportDistrictsModal(): void {
-    openSpaceportDistrictsDialog(this.bundle, this.party, {
-      onUpdated: () => {
-        this.refreshHud();
-        if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+  private openSpaceportDistrictsModal(portName?: string, flavor?: string): void {
+    openSpaceportDistrictsDialog(
+      this.bundle,
+      this.party,
+      {
+        onUpdated: () => {
+          this.refreshHud();
+          if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+        },
+        onOpenDrydock: () => this.openDrydockModal(),
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+        onToast: (msg) => this.showToast(msg),
       },
-      onOpenDrydock: () => this.openDrydockModal(),
-      onLog: (msg, tone) => this.appendLog(msg, tone),
-      onToast: (msg) => this.showToast(msg),
-    });
+      portName || flavor ? { portName, flavor } : undefined
+    );
   }
 
   private ensureGearRestoredIfConfiscated(contextLabel: string): void {
@@ -1615,9 +1626,78 @@ class BuckRogersRemakeApp {
     };
 
     if (this.hubLocation === 'salvation_hub') {
-      renderSalvationStationHub(mount, this.bundle, this.party, this.campaignFlags, cb);
+      renderInteractiveSalvationStation(mount, this.bundle, this.party, this.campaignFlags, this.shipState, {
+        onLaunchDerelict: () => this.enterDungeonSector('ECL2_B32'),
+        onLaunchSolarSystem: () => {
+          placeShipAtBody(this.solarNav, 'earth');
+          this.openHub('solar_map');
+        },
+        onStartAuxiliary: (eclKey) => this.runAuxiliaryMission(eclKey),
+        onOpenDrydock: () => this.openDrydockModal(),
+        onOpenRoster: () => this.openRosterModal(),
+        onOpenGear: () => this.openGearModal(),
+        onOpenSaveLoad: () => this.openSaveLoadModal(),
+        onPlayVoiceLineId: (lineId) => {
+          const vEntry = this.bundle.voiceManifest?.lines?.[lineId];
+          if (vEntry && vEntry.clips?.length > 0) {
+            this.audio.playVoiceClips(vEntry.clips);
+          }
+        },
+        onAdvanceWaitTime: (mins) => {
+          advanceGameClock(this.gameClock, mins);
+        },
+        onRefreshHud: () => this.refreshHud(),
+        onToast: (msg) => this.showToast(msg),
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+      });
     } else if (this.hubLocation === 'solar_map') {
-      renderSolarSystemHub(mount, this.campaignFlags, this.shipState, cb);
+      renderLiveSolarSystemView(
+        mount,
+        this.solarNav,
+        this.campaignFlags,
+        this.shipState,
+        this.bundle.rules,
+        this.party,
+        {
+          onOpenSalvation: () => this.openHub('salvation_hub'),
+          onEnterSector: (eclKey) => this.enterDungeonSector(eclKey),
+          onOpenOverland: (planet) => this.openHub(planet === 'mars' ? 'mars_overland' : 'venus_overland'),
+          onStartAuxiliary: (eclKey) => this.runAuxiliaryMission(eclKey),
+          onOpenSpaceport: (portName, flavor) => this.openSpaceportDistrictsModal(portName, flavor),
+          onOpenDrydock: () => this.openDrydockModal(),
+          onSalvageAsteroid: (bodyId, bodyName) => {
+            if (this.solarNav.salvagedBodies.includes(bodyId)) {
+              this.showToast(`${bodyName} orbital beacon already scanned and salvaged.`);
+              return;
+            }
+            this.solarNav.salvagedBodies.push(bodyId);
+            const bonusCr = bodyId === 'aurora' ? 450 : 320;
+            const bonusXp = 250;
+            divvyCredits(this.party, bonusCr);
+            this.awardLivingPartyXp(bonusXp);
+            this.audio.playSfx(10, 0);
+            const msg = `${bodyName} Beacon Salvage: Recovered drift cache (+${bonusCr} CR, +${bonusXp} XP)!`;
+            this.appendLog(msg, 'victory');
+            this.showToast(msg);
+            this.refreshHud();
+          },
+          onStepAdvanceTime: () => {
+            advanceGameClock(this.gameClock, 3 * 24 * 60);
+            applyTransitRestHealing(this.party, 3);
+          },
+          onEngageSpaceCombat: (enemyShipIndex, title) => {
+            if (title) this.appendLog(title, 'hazard');
+            cb.onStartSpacePatrol(enemyShipIndex);
+          },
+          onGrantFuelGift: (amt) => {
+            this.shipState.fuel = Math.min(this.shipState.maxFuel, this.shipState.fuel + amt);
+            this.refreshHud();
+          },
+          onRefreshHud: () => this.refreshHud(),
+          onToast: (msg) => this.showToast(msg),
+          onLog: (msg, tone) => this.appendLog(msg, tone),
+        }
+      );
     } else if (this.hubLocation === 'mars_overland' || this.hubLocation === 'venus_overland') {
       const planet: 'mars' | 'venus' = this.hubLocation === 'mars_overland' ? 'mars' : 'venus';
       renderOverlandTrekHub(mount, this.overlandStates[planet], this.campaignFlags, {
@@ -1674,7 +1754,10 @@ class BuckRogersRemakeApp {
           this.refreshHud();
         },
         onOpenCamp: () => this.handleCampRest(),
-        onLiftOff: () => this.openHub('solar_map'),
+        onLiftOff: () => {
+          placeShipAtBody(this.solarNav, planet);
+          this.openHub('solar_map');
+        },
         onLog: (msg, tone) => this.appendLog(msg, tone),
         onToast: (msg) => this.showToast(msg),
       });
@@ -2319,6 +2402,7 @@ class BuckRogersRemakeApp {
       flags: structuredClone(this.campaignFlags),
       shipState: structuredClone(this.shipState),
       overlandStates: structuredClone(this.overlandStates),
+      solarNav: structuredClone(this.solarNav),
       gameClock: structuredClone(this.gameClock),
       unlockedLogbookIds: [...this.unlockedLogbookIds],
       solvedPasscodes: [...this.solvedPasscodes],
@@ -2344,6 +2428,7 @@ class BuckRogersRemakeApp {
       mars: createOverlandTrekState('mars'),
       venus: createOverlandTrekState('venus'),
     };
+    this.solarNav = saved.solarNav ? structuredClone(saved.solarNav) : createInitialSolarNavState();
     this.gameClock = saved.gameClock ?? createInitialGameClock();
     this.unlockedLogbookIds = Array.isArray(saved.unlockedLogbookIds) ? [...saved.unlockedLogbookIds] : [1];
     this.solvedPasscodes = Array.isArray(saved.solvedPasscodes) ? [...saved.solvedPasscodes] : [];
