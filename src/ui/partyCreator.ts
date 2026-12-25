@@ -79,8 +79,9 @@ export interface PartyCreatorCallbacks {
 
 export class PartyCreatorUI {
   private party: Character[] = [];
+  private savedCustomRoster: Character[] = [];
   private iconCatalog: IconCatalogEntry[] = [];
-  private draftName = 'Starling';
+  private draftName = '';
   private draftGender: 'male' | 'female' = 'female';
   private draftRaceId = 1;
   private draftCareerId = 1;
@@ -128,24 +129,31 @@ export class PartyCreatorUI {
   }
 
   private loadSavedRoster(): void {
+    // Always open Create 6-Person Party with a blank 0/6 squad; keep any prior custom roster opt-in only.
+    this.party = [];
     try {
       const raw = localStorage.getItem('brctd_remake_custom_party_v2');
       if (raw) {
         const parsed = JSON.parse(raw) as Character[];
-        if (Array.isArray(parsed)) {
-          this.party = parsed.slice(0, 6);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.savedCustomRoster = parsed.slice(0, 6);
           return;
         }
       }
     } catch {
       // T2-06: safely ignore damaged saved roster
     }
-    this.party = [];
+    this.savedCustomRoster = [];
   }
 
   private saveRoster(): void {
     try {
-      localStorage.setItem('brctd_remake_custom_party_v2', JSON.stringify(this.party));
+      if (this.party.length > 0) {
+        this.savedCustomRoster = [...this.party];
+        localStorage.setItem('brctd_remake_custom_party_v2', JSON.stringify(this.party));
+      } else {
+        localStorage.removeItem('brctd_remake_custom_party_v2');
+      }
     } catch {
       // ignore storage quota error
     }
@@ -309,6 +317,13 @@ export class PartyCreatorUI {
             </div>
           </div>
           <div class="flex flex-wrap gap-2">
+            ${
+              this.party.length === 0 && this.savedCustomRoster.length > 0
+                ? `<button id="btn-load-last-squad" type="button" class="px-3.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-emerald-400/50 text-xs font-mono text-emerald-200 cursor-pointer">
+                    LOAD SAVED SQUAD (${this.savedCustomRoster.length})
+                  </button>`
+                : ''
+            }
             <button id="btn-quick-squad" type="button" class="px-3.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-xs font-mono text-sky-200 cursor-pointer">
               QUICK-FILL NEO SQUAD (6)
             </button>
@@ -366,7 +381,7 @@ export class PartyCreatorUI {
               <div class="flex-1 min-w-[230px] grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label class="block">
                   <span class="text-[11px] font-mono text-sky-300 uppercase">Callsign / Name</span>
-                  <input id="inp-name" type="text" maxlength="15" value="${escapeHtmlAttr(this.draftName)}" class="mt-1 w-full rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white outline-none"/>
+                  <input id="inp-name" type="text" maxlength="15" value="${escapeHtmlAttr(this.draftName)}" placeholder="Enter callsign (e.g. Vance)..." class="mt-1 w-full rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white placeholder:text-slate-500 outline-none"/>
                 </label>
                 <label class="block">
                   <span class="text-[11px] font-mono text-sky-300 uppercase">Gender</span>
@@ -838,10 +853,13 @@ export class PartyCreatorUI {
 
     this.container.querySelector('#btn-add-member')?.addEventListener('click', () => {
       if (this.party.length >= 6) return;
+      if (!this.draftName.trim()) {
+        this.draftName = `Operative-${this.party.length + 1}`;
+      }
       const char = this.buildDraftPreview();
       this.party.push(char);
       this.saveRoster();
-      this.draftName = `Operative-${this.party.length + 1}`;
+      this.draftName = '';
       this.resetDraft();
       this.render();
     });
@@ -858,6 +876,12 @@ export class PartyCreatorUI {
     this.container.querySelector('#btn-clear-party')?.addEventListener('click', () => {
       this.party = [];
       this.saveRoster();
+      this.render();
+    });
+
+    this.container.querySelector('#btn-load-last-squad')?.addEventListener('click', () => {
+      if (this.savedCustomRoster.length === 0) return;
+      this.party = structuredClone(this.savedCustomRoster).slice(0, 6);
       this.render();
     });
 
