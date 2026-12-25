@@ -67,7 +67,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     dataSet: 2,
     blockId: 35,
     geoId: 35,
-    label: 'SECTOR 2-35 // BOARDING DECK',
+    label: 'SECTOR 2-35 // PSYCHE BIO-ASTEROID',
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
@@ -171,6 +171,17 @@ export const SECTOR_LIST: SectorInfo[] = [
     isOutdoor: false,
     skyTheme: 'indoor',
     wallPalette: { wallPrimary: 0x14532d, wallAccent: 0x34d399, floor: 0x052e16, ceiling: 0x021a0c, doorGlow: 0xa3e635 },
+  },
+  {
+    eclKey: 'ECL5_B83',
+    dataSet: 5,
+    blockId: 83,
+    geoId: 81,
+    label: 'SECTOR 5-83 // VENUS PERIMETER RETURN',
+    isZeroG: false,
+    isOutdoor: true,
+    skyTheme: 'venus_jungle',
+    wallPalette: { wallPrimary: 0x1e6038, wallAccent: 0xa3e635, floor: 0x0a291c, ceiling: 0x041e17, doorGlow: 0x4ade80 },
   },
   {
     eclKey: 'ECL6_B96',
@@ -335,7 +346,8 @@ export function canStepInDirection(
   geo: GeoMap,
   x: number,
   y: number,
-  dir: Direction
+  dir: Direction,
+  eclKey?: string
 ): {
   passable: boolean;
   isDoor: boolean;
@@ -352,6 +364,11 @@ export function canStepInDirection(
   }
   if (w === 0) return { passable: true, isDoor: false, wallType: 0 };
   if (b === 1) return { passable: true, isDoor: true, wallType: w };
+  // Authentic OG ECL3_B48 & ECL3_B49 preInput (0x80DF/0x80EA & 0x8067/0x8072):
+  // Ceres Base bulkhead doors (wall 7 & wall 13) have barrier=0 and are stepped through via script!
+  if ((eclKey === 'ECL3_B48' || eclKey === 'ECL3_B49') && (w === 7 || w === 13)) {
+    return { passable: true, isDoor: true, wallType: w };
+  }
   return { passable: false, isDoor: false, wallType: w };
 }
 
@@ -504,7 +521,7 @@ export function stepParty(
   const dir = (forward ? state.facing : (state.facing + 2) % 4) as Direction;
   const prevX = state.x;
   const prevY = state.y;
-  const check = canStepInDirection(state.geo, state.x, state.y, dir);
+  const check = canStepInDirection(state.geo, state.x, state.y, dir, state.sector.eclKey);
   if (!check.passable) {
     const blockedDoorStatus = getDoorStatusAhead(state.geo, state.x, state.y, dir);
     const blockMsg =
@@ -544,10 +561,14 @@ export function stepParty(
     : `Moved to (${state.x}, ${state.y}).`;
 
   if (cell.event > 0) {
+    const maskedEvent = cell.event & 63;
     const zoneKey = `zone:${state.sector.eclKey}:${cell.event}`;
     const secondVisitKey = `zone2:${state.sector.eclKey}:${cell.event}`;
     const secData = bundle.sectorEvents?.sectors?.[state.sector.eclKey];
-    const zoneRec = secData?.events?.[String(cell.event)] ?? null;
+    const zoneRec =
+      secData?.events?.[String(cell.event)] ??
+      (maskedEvent > 0 ? secData?.events?.[String(maskedEvent)] : undefined) ??
+      null;
     const matchedDoorRule = getEclDoorRule(bundle.doorEvents, state.sector.eclKey, cell.event, dir);
     const isLockedDoorActive = Boolean(
       matchedDoorRule &&
@@ -556,9 +577,15 @@ export function stepParty(
     );
     const isOneShotPush = Boolean(matchedDoorRule?.kind === 'step_back_forced' && matchedDoorRule.oneShotPush);
     const alreadyTriggeredFirst = state.triggeredEvents.has(zoneKey);
-    // In ECL2_B32 (Derelict Vessel), the dedicated 11-deck runtime manages its own persistent flags/ladders/airshafts!
+    // Dedicated multi-deck / multi-floor / ship-boarding runtimes manage their own repeatable lifts & flags!
     const isRepeatableDeckTransit =
-      state.sector.eclKey === 'ECL2_B32' && cell.event >= 2 && cell.event <= 37;
+      (state.sector.eclKey === 'ECL2_B32' && cell.event >= 2 && cell.event <= 37) ||
+      (state.sector.eclKey === 'ECL3_B52' && maskedEvent >= 1 && maskedEvent <= 15) ||
+      ((state.sector.eclKey === 'ECL3_B50' ||
+        state.sector.eclKey === 'ECL5_B82' ||
+        state.sector.eclKey === 'ECL6_B97') &&
+        maskedEvent === 1) ||
+      (state.sector.eclKey === 'ECL6_B98' && (maskedEvent === 1 || maskedEvent === 2));
 
     if (isOneShotPush && alreadyTriggeredFirst) {
       // Authentic OG two-stage one-shot pushback (e.g., ECL1_B16 Zone 18 -> 0x9A6C second-visit aftermath,

@@ -139,6 +139,22 @@ import {
   SKILL_PROGRAMMING,
 } from './engine/explorationEvents';
 import {
+  BOARDING_TUBE_START,
+  createShipBoardingState,
+  getBoardingProgressSummary,
+  getShipLiftDestination,
+  getShipSectionLabel,
+  handleShipBoardingZone,
+  resolveBoardingRoster,
+  type ShipBoardingState,
+  type ShipDeckSection,
+} from './engine/shipBoardingRuntime';
+import {
+  buildMultiFloorPrompt,
+  isMultiFloorLiftZone,
+  resolveDynamicPrintText,
+} from './engine/sectorMultiFloorRuntime';
+import {
   applyShipStateToSpaceCombat,
   createInitialShipState,
   type PersistentShipState,
@@ -272,6 +288,7 @@ class BuckRogersRemakeApp {
   private pendingAuxAfterSpaceCombat: AuxiliaryMissionDef | null = null;
   private pendingTransitArrive: (() => void) | null = null;
   private activeBoardingContext: { shipName: string; profile: BoardingDeckProfile } | null = null;
+  private shipBoardingState: ShipBoardingState | null = null;
 
   private root = document.querySelector<HTMLElement>('#app')!;
 
@@ -840,6 +857,8 @@ class BuckRogersRemakeApp {
     this.ecl1BriefingPlayed = false;
     this.salvationBriefingPlayed = false;
     this.derelictState = createInitialDerelictShipState();
+    this.activeBoardingContext = null;
+    this.shipBoardingState = null;
     this.combat = null;
     this.spaceCombat = null;
     this.exploration = loadSector(this.bundle, 'ECL1_B16', this.doorMutations);
@@ -1679,6 +1698,12 @@ class BuckRogersRemakeApp {
     if (this.hubLocation === 'mars_overland') return 'Mars Surface Overland';
     if (this.hubLocation === 'venus_overland') return 'Venus Lowlands Overland';
     if (
+      this.shipBoardingState?.active &&
+      this.exploration?.sector?.eclKey === 'ECL3_B52'
+    ) {
+      return `${this.shipBoardingState.profile.deckTitle} — ${getBoardingProgressSummary(this.shipBoardingState)}`;
+    }
+    if (
       this.activeBoardingContext &&
       this.exploration?.sector?.eclKey === this.activeBoardingContext.profile.eclKey
     ) {
@@ -1691,14 +1716,15 @@ class BuckRogersRemakeApp {
     if (this.activeBoardingContext?.profile.eclKey === eclKey) return 'solar_map';
     if (eclKey === 'ECL1_B16') return null;
     if (eclKey === 'ECL2_B32') return this.campaignFlags.act2DerelictCleared ? 'salvation_hub' : null;
-    if (eclKey === 'ECL4_B65' || eclKey === 'ECL4_B66' || eclKey === 'ECL4_B67') return 'mars_overland';
-    if (eclKey === 'ECL5_B81' || eclKey === 'ECL5_B82') return 'venus_overland';
+    if (eclKey === 'ECL4_B65' || eclKey === 'ECL4_B66') return 'mars_overland';
+    if (eclKey === 'ECL5_B81' || eclKey === 'ECL5_B82' || eclKey === 'ECL5_B83') return 'venus_overland';
     return 'solar_map';
   }
 
   private openHub(hub: Exclude<HubLocation, 'explore_3d'>): void {
     this.cancelEncounterBeat();
     this.activeBoardingContext = null;
+    this.shipBoardingState = null;
     this.ensureGearRestoredIfConfiscated(hub);
     const departed = departSectorCompanions(this.party, hub);
     for (const name of departed) {
@@ -1990,6 +2016,7 @@ class BuckRogersRemakeApp {
     this.cancelEncounterBeat();
     if (!preserveBoarding) {
       this.activeBoardingContext = null;
+      this.shipBoardingState = null;
     }
     this.ensureGearRestoredIfConfiscated(eclKey);
     const departed = departSectorCompanions(this.party, eclKey);
@@ -2029,7 +2056,299 @@ class BuckRogersRemakeApp {
         window.setTimeout(() => this.playDerelictBoardingIntro(), 220);
       }
       this.refreshHud();
+    } else if (eclKey === 'ECL3_B52' && this.shipBoardingState?.active) {
+      this.exploration.x = BOARDING_TUBE_START.x;
+      this.exploration.y = BOARDING_TUBE_START.y;
+      this.exploration.facing = BOARDING_TUBE_START.facing;
+      markVisibleExplored(this.exploration);
+      this.refreshHud();
+      if (!this.shipBoardingState.introPlayed) {
+        this.shipBoardingState.introPlayed = true;
+        window.setTimeout(() => this.playShipBoardingIntro(), 220);
+      }
     }
+  }
+
+  private playShipBoardingIntro(): void {
+    const bs = this.shipBoardingState;
+    if (!bs || !bs.active || bs.clearedCombats.tube) return;
+    bs.clearedCombats.tube = true;
+    const damageSummary: string[] = [];
+    if (bs.enemyControlDown) damageSummary.push('Enemy Bridge Controls already crippled by ship fire!');
+    if (bs.enemyEnginesDown) damageSummary.push('Enemy Engineering already crippled by ship fire!');
+    if (damageSummary.length > 0) {
+      this.appendLog(damageSummary.join(' '), 'victory');
+    }
+    const tubeRoster = resolveBoardingRoster(this.bundle, bs.profile.boardingTubeRoster);
+    this.showBoardingLines(
+      'ECL3_B52_INTRO',
+      `${bs.profile.shipClassLabel} "${bs.shipName.toUpperCase()}" // BOARDING TUBE`,
+      ['ECL3_B52_80CD'],
+      'YOU CHARGE INTO THE BOARDING TUBE AND ATTACK!',
+      () => {
+        this.startCombatWithMonsters(tubeRoster, { startDistance: 1, forceZeroG: true });
+      }
+    );
+  }
+
+  private showBoardingLines(
+    id: string,
+    title: string,
+    lineIds: string[],
+    fallbackText: string,
+    onDone?: () => void
+  ): void {
+    const resolved = lineIds
+      .map((lid) => this.bundle.dialogueLineById.get(lid))
+      .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+    const lines =
+      resolved.length > 0
+        ? resolved
+        : [
+            {
+              id,
+              ecl: 'ECL3_B52',
+              addr: '0x0000',
+              op: 'PRINT_CLEAR' as const,
+              text_kind: 'literal' as const,
+              text: fallbackText,
+              picture: null,
+              picture_keys: [] as string[],
+              picture_load_id: null,
+              picture_load_ids: [] as string[],
+              entry_vectors: [] as string[],
+              sprite_id: null,
+              word_count: fallbackText.split(/\s+/).length,
+              speaker: 'NARRATOR',
+              voice: 'narrator' as const,
+              confidence: 'high' as const,
+              evidence: 'ship_boarding_runtime',
+            },
+          ];
+    const beat: ActiveDialogueBeat = {
+      id,
+      ecl: 'ECL3_B52',
+      addr: lines[0].addr,
+      pictureKey: null,
+      pictureKind: 'none',
+      titleOverride: title,
+      lines,
+      matchedCutscene: null,
+    };
+    this.dialogueOverlay.showBeat(
+      beat,
+      (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+      onDone,
+      onDone
+    );
+  }
+
+  private openShipLiftMenu(): void {
+    const bs = this.shipBoardingState;
+    if (!bs || !bs.active) return;
+    const targets: ShipDeckSection[] = (['airlock', 'bridge', 'engineering'] as ShipDeckSection[]).filter(
+      (s) => s !== bs.section
+    );
+    openExplorationChoiceDialog(
+      {
+        id: 'ecl3_b52_lift',
+        title: `${bs.profile.shipClassLabel} "${bs.shipName.toUpperCase()}" // LIFT`,
+        subtitle: getBoardingProgressSummary(bs),
+        badgeLabel: 'SHIP LIFT',
+        promptText: `WHAT LEVEL? (Currently on ${getShipSectionLabel(bs.section)})`,
+        options: [
+          ...targets.map((sec) => ({
+            id: `sec_${sec}`,
+            label: sec.toUpperCase(),
+            description:
+              sec === 'bridge'
+                ? bs.enemyControlDown
+                  ? 'Ride lift to Bridge Deck (badly damaged from space combat).'
+                  : 'Ride lift to Bridge Deck to neutralize main & auxiliary controls.'
+                : sec === 'engineering'
+                ? bs.enemyEnginesDown
+                  ? 'Ride lift to Engineering Deck (badly damaged from space combat).'
+                  : 'Ride lift to Engineering Deck to neutralize reactor & drive controls.'
+                : 'Return to Airlock Deck & boarding tube to Maelstrom Rider.',
+            tone: 'primary' as const,
+          })),
+          {
+            id: 'stay',
+            label: 'STAY',
+            description: `Remain on ${getShipSectionLabel(bs.section)}.`,
+            tone: 'neutral',
+          },
+        ],
+      },
+      (chosen) => {
+        if (chosen.id === 'stay') return;
+        const target = chosen.id.replace('sec_', '') as ShipDeckSection;
+        const dest = getShipLiftDestination(bs, target);
+        bs.section = target;
+        this.exploration.x = dest.x;
+        this.exploration.y = dest.y;
+        this.exploration.facing = dest.facing;
+        markVisibleExplored(this.exploration);
+        this.audio.playSfx(10, 0);
+        this.appendLog(
+          `Ship lift arrived at ${getShipSectionLabel(target)} (${dest.x}, ${dest.y}).${dest.damageNotice ? ` ${dest.damageNotice}` : ''}`,
+          'info'
+        );
+        if (dest.damageNotice) {
+          this.showToast(dest.damageNotice);
+        }
+        this.refreshHud();
+      }
+    );
+  }
+
+  private completeShipCapture(): void {
+    const bs = this.shipBoardingState;
+    if (!bs) return;
+    const { shipName, profile } = bs;
+    divvyCredits(this.party, profile.prizeCredits);
+    this.awardLivingPartyXp(profile.prizeXp);
+    this.campaignFlags.totalCombatsWon += 1;
+    this.appendLog(
+      `SHIP CAPTURED! ${profile.shipClassLabel} "${shipName}" neutralized (+${profile.prizeXp} XP, +${profile.prizeCredits} CR prize salvage)!`,
+      'victory'
+    );
+    this.showToast(`CAPTURED "${shipName.toUpperCase()}"! +${profile.prizeXp} XP, +${profile.prizeCredits} CR!`);
+    this.activeBoardingContext = null;
+    this.shipBoardingState = null;
+    this.saveToSlot(0, true);
+    this.openHub('solar_map');
+  }
+
+  private handleShipBoardingEvent(eventId: number): void {
+    const bs = this.shipBoardingState;
+    if (!bs || !bs.active) return;
+    const act = handleShipBoardingZone(this.bundle, bs, eventId);
+    if (act.kind === 'none') return;
+
+    if (act.logText) {
+      this.appendLog(act.logText, act.kind === 'combat' ? 'hazard' : act.kind === 'captured' ? 'victory' : 'info');
+    }
+
+    if (act.kind === 'lift_menu') {
+      this.openShipLiftMenu();
+      return;
+    }
+
+    if (act.kind === 'airlock_escape') {
+      openExplorationChoiceDialog(
+        {
+          id: 'ecl3_b52_escape',
+          title: 'BOARDING TUBE AIRLOCK',
+          subtitle: getBoardingProgressSummary(bs),
+          badgeLabel: 'AIRLOCK',
+          promptText: 'THE AIRLOCK TO YOUR SHIP LIES TO THE EAST. Undock and return to Maelstrom Rider?',
+          options: [
+            {
+              id: 'undock',
+              label: 'CYCLE AIRLOCK & RETURN TO SHIP',
+              description: 'Disengage from the boarded vessel and return to Solar System Helm.',
+              tone: 'primary',
+            },
+            {
+              id: 'stay',
+              label: 'CONTINUE BOARDING',
+              description: 'Stay aboard and finish securing Bridge & Engineering.',
+              tone: 'neutral',
+            },
+          ],
+        },
+        (ans) => {
+          if (ans.id === 'undock') {
+            this.showBoardingLines(
+              'ECL3_B52_ESCAPED',
+              'AIRLOCK CYCLING',
+              ['ECL3_B52_815F', 'ECL3_B52_8187'],
+              'THE AIRLOCK CYCLES... YOU ESCAPE TO YOUR SHIP.',
+              () => {
+                this.appendLog(`Undocked from ${bs.shipName} and returned to Maelstrom Rider.`, 'info');
+                this.openHub('solar_map');
+              }
+            );
+          }
+        }
+      );
+      return;
+    }
+
+    if (act.kind === 'combat' && act.monsters && act.combatSlot) {
+      bs.clearedCombats[act.combatSlot] = true;
+      this.showBoardingLines(
+        `ECL3_B52_CBT_${eventId}`,
+        act.title ?? 'HOSTILE CREW',
+        act.lineIds ?? [],
+        act.fallbackText ?? 'ENEMY CREW ATTACKS!',
+        () => {
+          this.startCombatWithMonsters(act.monsters!, { startDistance: 1, forceZeroG: true });
+        }
+      );
+      return;
+    }
+
+    if (act.kind === 'captured') {
+      this.showBoardingLines(
+        'ECL3_B52_CAPTURED',
+        act.title ?? 'SHIP CAPTURED',
+        act.lineIds ?? ['ECL3_B52_8815'],
+        act.fallbackText ?? 'YOU HAVE CAPTURED THEIR SHIP.',
+        () => this.completeShipCapture()
+      );
+      return;
+    }
+
+    if (act.kind === 'control_bank' || act.kind === 'flavor') {
+      this.showBoardingLines(
+        `ECL3_B52_EV_${eventId}`,
+        act.title ?? bs.profile.deckTitle,
+        act.lineIds ?? [],
+        act.fallbackText ?? ''
+      );
+      this.refreshHud();
+    }
+  }
+
+  private openMultiFloorLiftMenu(eclKey: string, eventId: number): boolean {
+    const prompt = buildMultiFloorPrompt(eclKey, eventId, this.exploration.x, this.exploration.y);
+    if (!prompt) return false;
+    openExplorationChoiceDialog(
+      {
+        id: prompt.id,
+        title: prompt.title,
+        subtitle: prompt.subtitle,
+        badgeLabel: 'LIFT',
+        promptText: prompt.promptText,
+        options: prompt.options.map((o) => ({
+          id: o.id,
+          label: o.label,
+          description: o.description,
+          tone: o.tone,
+        })),
+      },
+      (chosen) => {
+        const opt = prompt.options.find((o) => o.id === chosen.id);
+        if (!opt || opt.id === 'stay') return;
+        if (opt.transitionSector) {
+          this.appendLog(`Lift transitioned to ${opt.transitionSector}.`, 'victory');
+          this.enterDungeonSector(opt.transitionSector);
+          return;
+        }
+        if (typeof opt.x === 'number' && typeof opt.y === 'number') {
+          this.exploration.x = opt.x;
+          this.exploration.y = opt.y;
+          if (opt.facing !== undefined) this.exploration.facing = opt.facing;
+          markVisibleExplored(this.exploration);
+          this.audio.playSfx(10, 0);
+          this.appendLog(`Lift arrived: ${opt.description}.`, 'info');
+          this.refreshHud();
+        }
+      }
+    );
+    return true;
   }
 
   private playDerelictBoardingIntro(): void {
@@ -3087,6 +3406,7 @@ class BuckRogersRemakeApp {
 
   private getNearbySectorObjective(): SectorObjective | null {
     if (this.mode !== 'explore_3d' || this.hubLocation !== 'explore_3d') return null;
+    if (this.exploration.sector.eclKey === 'ECL3_B52' && this.shipBoardingState?.active) return null;
     const obj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
     if (!obj) return null;
     const dist = Math.abs(this.exploration.x - obj.x) + Math.abs(this.exploration.y - obj.y);
@@ -3607,8 +3927,17 @@ class BuckRogersRemakeApp {
         base = resolveZoneMonsters(this.bundle, firstCombatZone);
       }
     }
+    if (base.length === 0 && eclKey === 'ECL3_B52' && this.shipBoardingState?.active) {
+      base = resolveBoardingRoster(this.bundle, this.shipBoardingState.profile.boardingTubeRoster);
+    }
     if (base.length === 0) {
-      // Fallback to authentic Level 1 Terrine Troopers (#41) rather than mid-game Venus/Mars monsters
+      const obj = SECTOR_OBJECTIVES[eclKey];
+      if (obj?.guardMonsterIds && obj.guardMonsterIds.length > 0) {
+        base = resolveObjectiveMonsters(this.bundle, obj);
+      }
+    }
+    if (base.length === 0) {
+      // Fallback only for Act 1 or unmapped sectors
       const terrine = this.bundle.monsters.find((m) => m.id === 41);
       base = terrine ? [terrine, terrine, terrine] : this.bundle.monsters.filter((m) => m.side !== 0).slice(0, 3);
     }
@@ -4055,11 +4384,29 @@ class BuckRogersRemakeApp {
       }
     }
 
+    // Complete OG ECL3_B52 Ship Boarding runtime for all 5 hostile ship classes!
+    if (this.exploration.sector.eclKey === 'ECL3_B52' && this.shipBoardingState?.active) {
+      if (res.eventId > 0) {
+        this.refreshHud();
+        this.handleShipBoardingEvent(res.eventId);
+        return;
+      }
+    }
+
+    // Authentic OG multi-floor elevators / vertical lifts (ECL3_B50, ECL5_B82, ECL6_B97, ECL6_B98)
+    if (res.eventId > 0 && isMultiFloorLiftZone(this.exploration.sector.eclKey, res.eventId)) {
+      this.refreshHud();
+      if (this.openMultiFloorLiftMenu(this.exploration.sector.eclKey, res.eventId)) {
+        return;
+      }
+    }
+
     // Prioritize the sector's primary objective beacon if the squad just stepped onto it
     const sectorObj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
     if (
       sectorObj &&
       this.exploration.sector.eclKey !== 'ECL2_B32' &&
+      !(this.exploration.sector.eclKey === 'ECL3_B52' && this.shipBoardingState?.active) &&
       this.exploration.x === sectorObj.x &&
       this.exploration.y === sectorObj.y
     ) {
@@ -4070,9 +4417,43 @@ class BuckRogersRemakeApp {
 
     if (res.triggeredZoneEvent) {
       const z = res.triggeredZoneEvent;
-      const lines = z.record.lineIds
+      const resolvedLines = z.record.lineIds
         .map((id) => this.bundle.dialogueLineById.get(id))
-        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text))
+        .map((l) => {
+          const textStr = l.text ?? '';
+          const completed = resolveDynamicPrintText(this.exploration.sector.eclKey, textStr, {
+            x: this.exploration.x,
+            y: this.exploration.y,
+          });
+          return completed === textStr ? l : { ...l, text: completed };
+        });
+      const lines =
+        resolvedLines.length > 0
+          ? resolvedLines
+          : z.record.inlineText
+          ? [
+              {
+                id: `${this.exploration.sector.eclKey}_SIGN_${z.eventId}`,
+                ecl: this.exploration.sector.eclKey,
+                addr: z.record.handlerAddr,
+                op: 'PRINT_CLEAR' as const,
+                text_kind: 'literal' as const,
+                text: z.record.inlineText,
+                picture: null,
+                picture_keys: [] as string[],
+                picture_load_id: null,
+                picture_load_ids: [] as string[],
+                entry_vectors: [] as string[],
+                sprite_id: null,
+                word_count: z.record.inlineText.split(/\s+/).length,
+                speaker: 'NARRATOR',
+                voice: 'narrator' as const,
+                confidence: 'high' as const,
+                evidence: 'shared_sign_subroutine',
+              },
+            ]
+          : [];
 
       const executeDefaultZoneOutcome = () => {
         this.cancelEncounterBeat();
@@ -5480,6 +5861,8 @@ class BuckRogersRemakeApp {
         if (this.spaceCombat.outcome === 'boarded') {
           const boardedShip = this.spaceCombat.enemyShip;
           const boardingProfile = getBoardingDeckForShip(boardedShip);
+          const enemyControlDown = (boardedShip?.systems['Control']?.current ?? 1) <= 0;
+          const enemyEnginesDown = (boardedShip?.systems['Engines']?.current ?? 1) <= 0;
           applyPostSpaceRepairs();
           this.spaceCombat = null;
           this.pendingTransitArrive = null;
@@ -5491,16 +5874,23 @@ class BuckRogersRemakeApp {
               this.pendingAuxAfterCombat = aux;
               this.startCombatWithMonsters(this.resolveAuxMonsters(aux), { forceZeroG: true });
             } else {
+              const sName = boardedShip?.name ?? 'Hostile Warship';
               this.activeBoardingContext = {
-                shipName: boardedShip?.name ?? 'Hostile Warship',
+                shipName: sName,
                 profile: boardingProfile,
               };
-              this.enterDungeonSector(boardingProfile.eclKey, true);
+              this.shipBoardingState = createShipBoardingState(
+                sName,
+                boardingProfile,
+                enemyControlDown,
+                enemyEnginesDown
+              );
+              this.enterDungeonSector('ECL3_B52', true);
               this.appendLog(
-                `BOARDED ${boardingProfile.deckTitle} (${boardingProfile.eclKey}) — Fight to the bridge to claim +${boardingProfile.prizeCredits} CR prize!`,
+                `BOARDED ${boardingProfile.deckTitle} (${boardingProfile.factionLabel}) — Neutralize Bridge & Engineering controls to claim +${boardingProfile.prizeCredits} CR prize!`,
                 'victory'
               );
-              this.showToast(`BOARDED ${boardingProfile.shipClassLabel} "${boardedShip?.name ?? 'WARSHIP'}" (${boardingProfile.eclKey})!`);
+              this.showToast(`BOARDED ${boardingProfile.shipClassLabel} "${sName}"!`);
             }
           };
           if (boardCs) {

@@ -578,6 +578,7 @@ export interface ZoneMonsterSpawn {
 export interface ZoneEventRecord {
   handlerAddr: string;
   lineIds: string[];
+  inlineText?: string;
   spriteEncId: string | null;
   pictureKey: string | null;
   monsters: ZoneMonsterSpawn[];

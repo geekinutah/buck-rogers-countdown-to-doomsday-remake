@@ -155,10 +155,22 @@ export function getSpaceCombatXpReward(rules: RulesData, state: SpaceCombatState
 }
 
 export interface BoardingDeckProfile {
-  eclKey: 'ECL2_B35' | 'ECL3_B52' | 'ECL4_B67';
+  eclKey: 'ECL3_B52';
+  /** Original ECL3_B52 v0x4c61 ship class index (1=Hubble, 2=Adder, 3=Mohave, 4=Flare, 5=Liberator) */
+  shipClassIndex: 1 | 2 | 3 | 4 | 5;
   shipClassLabel: string;
+  factionLabel: 'RAM' | 'PIRATE' | 'MERCURIAN';
   deckTitle: string;
   bridgeObjectiveLabel: string;
+  /** Exact GEO 52 lift coordinates decoded from ECL3.DAX#52 tables 0x8b5d, 0x8b63, 0x8b69 */
+  bridgeLift: { x: number; y: number };
+  engLift: { x: number; y: number };
+  /** Authentic OG ECL3.DAX#52 crew rosters (tables 0x8adb..0x8b29) */
+  boardingTubeRoster: Array<{ id: number; count: number }>;
+  airlockGuardsRoster: Array<{ id: number; count: number }>;
+  bridgeCrewRoster: Array<{ id: number; count: number }>;
+  engCrewRoster: Array<{ id: number; count: number }>;
+  /** Legacy compatibility alias pointing to authentic bridge crew garrison */
   garrisonRoster: Array<{ id: number; count: number }>;
   prizeCredits: number;
   prizeXp: number;
@@ -166,71 +178,194 @@ export interface BoardingDeckProfile {
 }
 
 /**
- * Maps each original SHIPS.DAX hostile hull class to a distinct interior warship deck,
- * elite bridge garrison, and prize salvage payout when boarded in Mode 4 space combat:
- * - Scout cruiser (block 40 Hubble)           -> ECL2_B35 (Scout Deck)
- * - Medium cruiser (blocks 41/43/44 Adder/Flare/Liberator) -> ECL3_B52 (Medium Cruiser Deck)
- * - RAM Heavy cruiser (block 42 Mohave)       -> ECL4_B67 (Heavy Cruiser Deck)
+ * Maps each original SHIPS.DAX hostile hull class (blocks 40..44) onto authentic
+ * ECL3_B52 (GEO 52) multi-section boarding geometry, faction crew rosters, and prize salvage:
+ *   Block 40 Hubble    (RAM Scout Cruiser)        -> v0x4c61=1, Bridge (7,7),  Eng (12,3)
+ *   Block 41 Adder     (RAM Medium Cruiser)       -> v0x4c61=2, Bridge (2,9),  Eng (12,12)
+ *   Block 42 Mohave    (RAM Heavy Cruiser)        -> v0x4c61=3, Bridge (6,12), Eng (12,3)
+ *   Block 43 Flare     (Pirate Medium Cruiser)    -> v0x4c61=4, Bridge (7,7),  Eng (12,12)
+ *   Block 44 Liberator (Mercurian Medium Cruiser) -> v0x4c61=5, Bridge (2,9),  Eng (12,3)
  */
 export function getBoardingDeckForShip(enemyShip: ShipRecord | null): BoardingDeckProfile {
   const name = enemyShip?.name?.trim() || 'Hostile Warship';
+  const nameLower = name.toLowerCase();
   const typeLower = (enemyShip?.shipTypeName ?? '').toLowerCase();
 
+  // Block 42: Mohave — RAM Heavy Cruiser (v0x4c61 = 3)
   if (
     enemyShip &&
     (enemyShip.blockId === 42 ||
       enemyShip.shipType >= 9 ||
+      nameLower.includes('mohave') ||
       typeLower.includes('hv') ||
       typeLower.includes('heavy'))
   ) {
+    const bridgeCrewRoster = [
+      { id: 32, count: 2 }, // TERRINE LEADER
+      { id: 23, count: 1 }, // RAM ASSAULT BOT
+      { id: 30, count: 2 }, // RAM WARRIOR
+    ];
     return {
-      eclKey: 'ECL4_B67',
+      eclKey: 'ECL3_B52',
+      shipClassIndex: 3,
       shipClassLabel: 'RAM HEAVY CRUISER',
+      factionLabel: 'RAM',
       deckTitle: `RAM HEAVY CRUISER "${name.toUpperCase()}" — CAPITAL DECK`,
       bridgeObjectiveLabel: `Heavy Cruiser "${name}" Command Bridge`,
-      garrisonRoster: [
-        { id: 32, count: 2 },
-        { id: 41, count: 3 },
+      bridgeLift: { x: 6, y: 12 },
+      engLift: { x: 12, y: 3 },
+      boardingTubeRoster: [
+        { id: 30, count: 4 }, // RAM WARRIOR
+        { id: 28, count: 1 }, // RAM H.S. ROBOT
       ],
+      airlockGuardsRoster: [
+        { id: 28, count: 2 }, // RAM H.S. ROBOT
+        { id: 30, count: 3 }, // RAM WARRIOR
+      ],
+      bridgeCrewRoster,
+      engCrewRoster: [
+        { id: 29, count: 2 }, // RAM TECHNICIAN
+        { id: 28, count: 2 }, // RAM H.S. ROBOT
+        { id: 30, count: 2 }, // RAM WARRIOR
+      ],
+      garrisonRoster: bridgeCrewRoster,
       prizeCredits: 2500,
       prizeXp: 1200,
       isHeavyCruiser: true,
     };
   }
 
-  if (
-    enemyShip &&
-    (enemyShip.blockId === 41 ||
-      enemyShip.blockId === 43 ||
-      enemyShip.blockId === 44 ||
-      enemyShip.shipType === 6 ||
-      typeLower.includes('md') ||
-      typeLower.includes('medium'))
-  ) {
+  // Block 43: Flare — Pirate Medium Cruiser (v0x4c61 = 4)
+  if (enemyShip && (enemyShip.blockId === 43 || nameLower.includes('flare') || enemyShip.race === 1)) {
+    const bridgeCrewRoster = [
+      { id: 13, count: 2 }, // PIRATE LEADER
+      { id: 12, count: 3 }, // PIRATE WARRIOR
+    ];
     return {
       eclKey: 'ECL3_B52',
-      shipClassLabel: 'MEDIUM CRUISER',
-      deckTitle: `MEDIUM CRUISER "${name.toUpperCase()}" — COMMAND DECK`,
-      bridgeObjectiveLabel: `Medium Cruiser "${name}" Bridge`,
-      garrisonRoster: [
-        { id: 32, count: 2 },
-        { id: 41, count: 1 },
+      shipClassIndex: 4,
+      shipClassLabel: 'PIRATE MEDIUM CRUISER',
+      factionLabel: 'PIRATE',
+      deckTitle: `PIRATE CRUISER "${name.toUpperCase()}" — COMMAND DECK`,
+      bridgeObjectiveLabel: `Pirate Cruiser "${name}" Bridge`,
+      bridgeLift: { x: 7, y: 7 },
+      engLift: { x: 12, y: 12 },
+      boardingTubeRoster: [
+        { id: 13, count: 1 }, // PIRATE LEADER
+        { id: 12, count: 3 }, // PIRATE WARRIOR
       ],
-      prizeCredits: 1100,
-      prizeXp: 700,
+      airlockGuardsRoster: [
+        { id: 14, count: 1 }, // P. COMBAT ROBOT
+        { id: 12, count: 3 }, // PIRATE WARRIOR
+      ],
+      bridgeCrewRoster,
+      engCrewRoster: [{ id: 12, count: 4 }], // PIRATE WARRIOR
+      garrisonRoster: bridgeCrewRoster,
+      prizeCredits: 1250,
+      prizeXp: 800,
       isHeavyCruiser: false,
     };
   }
 
+  // Block 44: Liberator — Mercurian Medium Cruiser (v0x4c61 = 5)
+  if (enemyShip && (enemyShip.blockId === 44 || nameLower.includes('liberator') || enemyShip.race === 4)) {
+    const bridgeCrewRoster = [
+      { id: 7, count: 2 }, // MER. LEADER
+      { id: 45, count: 3 }, // MER. WARRIOR
+    ];
+    return {
+      eclKey: 'ECL3_B52',
+      shipClassIndex: 5,
+      shipClassLabel: 'MERCURIAN MEDIUM CRUISER',
+      factionLabel: 'MERCURIAN',
+      deckTitle: `MERCURIAN CRUISER "${name.toUpperCase()}" — COMMAND DECK`,
+      bridgeObjectiveLabel: `Mercurian Cruiser "${name}" Bridge`,
+      bridgeLift: { x: 2, y: 9 },
+      engLift: { x: 12, y: 3 },
+      boardingTubeRoster: [
+        { id: 7, count: 1 }, // MER. LEADER
+        { id: 45, count: 3 }, // MER. WARRIOR
+      ],
+      airlockGuardsRoster: [
+        { id: 28, count: 2 }, // RAM H.S. ROBOT
+        { id: 45, count: 2 }, // MER. WARRIOR
+      ],
+      bridgeCrewRoster,
+      engCrewRoster: [
+        { id: 8, count: 2 }, // MER. TECHNICIAN
+        { id: 45, count: 2 }, // MER. WARRIOR
+      ],
+      garrisonRoster: bridgeCrewRoster,
+      prizeCredits: 1600,
+      prizeXp: 950,
+      isHeavyCruiser: false,
+    };
+  }
+
+  // Block 41: Adder — RAM Medium Cruiser (v0x4c61 = 2)
+  if (
+    enemyShip &&
+    (enemyShip.blockId === 41 ||
+      enemyShip.shipType === 6 ||
+      nameLower.includes('adder') ||
+      typeLower.includes('md') ||
+      typeLower.includes('medium'))
+  ) {
+    const bridgeCrewRoster = [
+      { id: 32, count: 2 }, // TERRINE LEADER
+      { id: 30, count: 2 }, // RAM WARRIOR
+    ];
+    return {
+      eclKey: 'ECL3_B52',
+      shipClassIndex: 2,
+      shipClassLabel: 'RAM MEDIUM CRUISER',
+      factionLabel: 'RAM',
+      deckTitle: `RAM MEDIUM CRUISER "${name.toUpperCase()}" — COMMAND DECK`,
+      bridgeObjectiveLabel: `Medium Cruiser "${name}" Bridge`,
+      bridgeLift: { x: 2, y: 9 },
+      engLift: { x: 12, y: 12 },
+      boardingTubeRoster: [{ id: 30, count: 4 }], // RAM WARRIOR
+      airlockGuardsRoster: [
+        { id: 28, count: 2 }, // RAM H.S. ROBOT
+        { id: 30, count: 2 }, // RAM WARRIOR
+      ],
+      bridgeCrewRoster,
+      engCrewRoster: [
+        { id: 29, count: 2 }, // RAM TECHNICIAN
+        { id: 30, count: 3 }, // RAM WARRIOR
+      ],
+      garrisonRoster: bridgeCrewRoster,
+      prizeCredits: 1100,
+      prizeXp: 750,
+      isHeavyCruiser: false,
+    };
+  }
+
+  // Block 40: Hubble — RAM Scout Cruiser (v0x4c61 = 1)
+  const bridgeCrewRoster = [
+    { id: 32, count: 1 }, // TERRINE LEADER
+    { id: 30, count: 2 }, // RAM WARRIOR
+  ];
   return {
-    eclKey: 'ECL2_B35',
-    shipClassLabel: 'SCOUT CRUISER',
-    deckTitle: `SCOUT CRUISER "${name.toUpperCase()}" — FORWARD DECK`,
+    eclKey: 'ECL3_B52',
+    shipClassIndex: 1,
+    shipClassLabel: 'RAM SCOUT CRUISER',
+    factionLabel: 'RAM',
+    deckTitle: `RAM SCOUT CRUISER "${name.toUpperCase()}" — FORWARD DECK`,
     bridgeObjectiveLabel: `Scout Cruiser "${name}" Bridge Control`,
-    garrisonRoster: [
-      { id: 41, count: 2 },
-      { id: 32, count: 1 },
+    bridgeLift: { x: 7, y: 7 },
+    engLift: { x: 12, y: 3 },
+    boardingTubeRoster: [{ id: 30, count: 3 }], // RAM WARRIOR
+    airlockGuardsRoster: [
+      { id: 28, count: 1 }, // RAM H.S. ROBOT
+      { id: 30, count: 2 }, // RAM WARRIOR
     ],
+    bridgeCrewRoster,
+    engCrewRoster: [
+      { id: 29, count: 2 }, // RAM TECHNICIAN
+      { id: 30, count: 2 }, // RAM WARRIOR
+    ],
+    garrisonRoster: bridgeCrewRoster,
     prizeCredits: 600,
     prizeXp: 450,
     isHeavyCruiser: false,

@@ -242,15 +242,15 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     eclKey: 'ECL2_B35',
     x: 9,
     y: 4,
-    label: 'Hostile Warship Bridge Control',
-    actionButtonLabel: 'CLAIM PRIZE & RETURN TO SOLAR MAP',
-    completionLog: 'Enemy warship bridge captured! Salvaged credits and returned to helm.',
+    label: 'Psyche Bio-Asteroid Reactor Core',
+    actionButtonLabel: 'PURGE ASTEROID NEST & RETURN TO SOLAR MAP',
+    completionLog: 'Psyche bio-asteroid cleared! Salvaged credits and returned to helm.',
     guardMonsterIds: [
-      { id: 41, count: 2 },
-      { id: 32, count: 1 },
+      { id: 11, count: 2 }, // LG. E.C. GENNIE
+      { id: 42, count: 1 }, // STAGE 3 ECG
     ],
     nextDestination: { kind: 'hub', hub: 'solar_map' },
-    rewardXp: 450,
+    rewardXp: 550,
     rewardCredits: 600,
   },
   ECL3_B48: {
@@ -260,9 +260,12 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     label: 'Ceres Base Inner Airlock (Deck 2)',
     actionButtonLabel: 'ENTER DECK 2 (OBSERVATION BAY)',
     completionLog: 'Breached Ceres Base Deck 1 into the Observation Bay level.',
-    guardMonsterIds: [{ id: 41, count: 2 }],
+    guardMonsterIds: [
+      { id: 30, count: 2 }, // RAM WARRIOR
+      { id: 27, count: 1 }, // RAM L.S. ROBOT
+    ],
     nextDestination: { kind: 'sector', eclKey: 'ECL3_B49' },
-    rewardXp: 300,
+    rewardXp: 350,
     rewardCredits: 250,
   },
   ECL3_B49: {
@@ -272,11 +275,15 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     label: 'Docking Umbilical to Asteroid Vessel',
     actionButtonLabel: 'CROSS TO DOCKED VESSEL (SECTOR 3-50)',
     completionLog: 'Observation Bay intel logged — crossing umbilical to Sector 3-50.',
+    guardMonsterIds: [
+      { id: 17, count: 2 }, // HYPERCRAB
+      { id: 18, count: 1 }, // HYPERSCORP
+    ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_TALON_INTRO.mp4',
     npcVideoTitle: 'TALON // CERES OBSERVATION BAY',
     npcStillKey: 'PIC3.DAX#75',
     nextDestination: { kind: 'sector', eclKey: 'ECL3_B50' },
-    rewardXp: 350,
+    rewardXp: 400,
     rewardCredits: 300,
   },
   ECL3_B50: {
@@ -287,8 +294,9 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     actionButtonLabel: 'BREACH BRIDGE & EXTRACT CERES INTEL',
     completionLog: 'Asteroid Belt objective complete! Ceres intelligence uploaded to SCOT.DOS.',
     guardMonsterIds: [
-      { id: 41, count: 2 },
-      { id: 32, count: 1 },
+      { id: 12, count: 2 }, // PIRATE WARRIOR
+      { id: 13, count: 1 }, // PIRATE LEADER
+      { id: 14, count: 1 }, // P. COMBAT ROBOT
     ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_BUCK_INTRO.mp4',
     npcVideoTitle: 'CAPTAIN BUCK ROGERS // TACTICAL BRIEFING',
@@ -302,10 +310,13 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     eclKey: 'ECL3_B52',
     x: 4,
     y: 0,
-    label: 'Captured Cruiser Bridge',
+    label: 'Boarded Warship Command Deck',
     actionButtonLabel: 'UNDOCK TO SOLAR SYSTEM',
-    completionLog: 'Hostile cruiser neutralized and salvaged.',
-    guardMonsterIds: [{ id: 32, count: 2 }],
+    completionLog: 'Hostile warship neutralized and salvaged.',
+    guardMonsterIds: [
+      { id: 30, count: 2 }, // RAM WARRIOR
+      { id: 28, count: 1 }, // RAM H.S. ROBOT
+    ],
     nextDestination: { kind: 'hub', hub: 'solar_map' },
     rewardXp: 500,
     rewardCredits: 550,
@@ -317,7 +328,10 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     label: 'Desert Runner Camp Rendezvous',
     actionButtonLabel: 'MEET RUNNER LEADERS & RETURN TO MARS MAP',
     completionLog: 'Allied with the Martian Desert Runners and located the secret route to Gradivus Mons!',
-    guardMonsterIds: [{ id: 41, count: 3 }],
+    guardMonsterIds: [
+      { id: 20, count: 2 }, // RAM MAR CGENNIE
+      { id: 30, count: 2 }, // RAM WARRIOR
+    ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_TUSKON_INTRO.mp4',
     npcVideoTitle: 'TUSKON // MARTIAN DESERT RUNNERS',
     npcStillKey: 'PIC4.DAX#59',
@@ -333,8 +347,9 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     actionButtonLabel: 'EXTRACT MARS INTEL & RETURN TO ORBIT',
     completionLog: 'Mars Base infiltrated! Tactical schematics uploaded to Salvation Station.',
     guardMonsterIds: [
-      { id: 41, count: 2 },
-      { id: 32, count: 2 },
+      { id: 20, count: 2 }, // RAM MAR CGENNIE
+      { id: 23, count: 1 }, // RAM ASSAULT BOT
+      { id: 16, count: 1 }, // RAM G.D. GENNIE
     ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_ATHA_INTRO.mp4',
     npcVideoTitle: 'ATHA // GRADIVUS MONS CONTACT',
@@ -348,13 +363,17 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     eclKey: 'ECL4_B67',
     x: 14,
     y: 0,
-    label: 'Asteroid Detention Block',
-    actionButtonLabel: 'COMPLETE RESCUE & RETURN TO ORBIT',
-    completionLog: 'Detention block cleared! Returning to orbital helm.',
-    guardMonsterIds: [{ id: 32, count: 2 }],
+    label: 'Belt Outpost Detention Block',
+    actionButtonLabel: 'COMPLETE OUTPOST OP & RETURN TO ORBIT',
+    completionLog: 'Outpost garrison cleared! Returning to orbital helm.',
+    guardMonsterIds: [
+      { id: 20, count: 2 }, // RAM MAR CGENNIE
+      { id: 24, count: 1 }, // RAM COMBAT BOT
+      { id: 30, count: 2 }, // RAM WARRIOR
+    ],
     nextDestination: { kind: 'hub', hub: 'solar_map' },
-    rewardXp: 550,
-    rewardCredits: 500,
+    rewardXp: 650,
+    rewardCredits: 550,
   },
   ECL5_B81: {
     eclKey: 'ECL5_B81',
@@ -363,12 +382,16 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     label: 'Lowlands Inner Facility Access',
     actionButtonLabel: 'DESCEND TO INNER PLANT (SECTOR 5-82)',
     completionLog: 'Cleared the Venusian perimeter complex; descending to the manufacturing level.',
-    guardMonsterIds: [{ id: 41, count: 3 }],
+    guardMonsterIds: [
+      { id: 22, count: 2 }, // RAM VEN CGENNIE
+      { id: 15, count: 1 }, // RAM ASSASSIN
+      { id: 30, count: 1 }, // RAM WARRIOR
+    ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_LEANDER_INTRO.mp4',
     npcVideoTitle: 'LEANDER // VENUSIAN LOWLANDS',
     npcStillKey: 'PIC5.DAX#60',
     nextDestination: { kind: 'sector', eclKey: 'ECL5_B82' },
-    rewardXp: 450,
+    rewardXp: 500,
     rewardCredits: 400,
   },
   ECL5_B82: {
@@ -379,13 +402,30 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     actionButtonLabel: 'SABOTAGE PLANT & RETURN TO ORBIT',
     completionLog: 'Venusian manufacturing core neutralized! Final coordinates decoded.',
     guardMonsterIds: [
-      { id: 32, count: 2 },
-      { id: 41, count: 2 },
+      { id: 22, count: 2 }, // RAM VEN CGENNIE
+      { id: 28, count: 1 }, // RAM H.S. ROBOT
+      { id: 15, count: 1 }, // RAM ASSASSIN
     ],
     nextDestination: { kind: 'hub', hub: 'solar_map' },
     setsFlag: 'act5VenusCleared',
     rewardXp: 850,
     rewardCredits: 800,
+  },
+  ECL5_B83: {
+    eclKey: 'ECL5_B83',
+    x: 0,
+    y: 0,
+    label: 'Venus Perimeter Extraction Point',
+    actionButtonLabel: 'RETURN TO VENUS OVERLAND',
+    completionLog: 'Venus perimeter secured! Returning to overland map.',
+    guardMonsterIds: [
+      { id: 28, count: 1 }, // RAM H.S. ROBOT
+      { id: 30, count: 2 }, // RAM WARRIOR
+      { id: 34, count: 1 }, // URSADDER
+    ],
+    nextDestination: { kind: 'hub', hub: 'venus_overland' },
+    rewardXp: 550,
+    rewardCredits: 450,
   },
   ECL6_B99: {
     eclKey: 'ECL6_B99',
@@ -410,8 +450,9 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     actionButtonLabel: 'ASCEND TO CITADEL COURT (SECTOR 6-97)',
     completionLog: 'Cleared Mariposa Lower Promenade; ascending to the Citadel Court.',
     guardMonsterIds: [
-      { id: 32, count: 2 },
-      { id: 41, count: 2 },
+      { id: 45, count: 2 }, // MER. WARRIOR
+      { id: 7, count: 1 }, // MER. LEADER
+      { id: 9, count: 1 }, // MER. H.S. ROBOT
     ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_MARAT_GREETING.mp4',
     npcVideoTitle: 'LORD MARAT // MARIPOSA CITADEL',
@@ -427,7 +468,11 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     label: 'Core Reactor Security Bulkhead',
     actionButtonLabel: 'BREACH ZERO-G CORE (SECTOR 6-98)',
     completionLog: 'Passed the Citadel Court into the Zero-G Core Reactor!',
-    guardMonsterIds: [{ id: 32, count: 3 }],
+    guardMonsterIds: [
+      { id: 9, count: 2 }, // MER. H.S. ROBOT
+      { id: 23, count: 1 }, // RAM ASSAULT BOT
+      { id: 24, count: 1 }, // RAM COMBAT BOT
+    ],
     npcVideoUrl: '/hd_assets/cutscenes/CS_NPC_SUN_KING_INTRO.mp4',
     npcVideoTitle: 'MERCURY CITADEL // COURT AUDIENCE',
     npcStillKey: 'PIC6.DAX#97',
@@ -443,8 +488,10 @@ export const SECTOR_OBJECTIVES: Record<string, SectorObjective> = {
     actionButtonLabel: 'OVERLOAD CORE & LAUNCH ESCAPE POD',
     completionLog: 'CORE REACTOR DESTROYED! Escaping to Salvation Station for Hero’s Welcome!',
     guardMonsterIds: [
-      { id: 32, count: 3 },
-      { id: 41, count: 2 },
+      { id: 7, count: 1 }, // MER. LEADER
+      { id: 21, count: 2 }, // RAM MER CGENNIE
+      { id: 23, count: 1 }, // RAM ASSAULT BOT
+      { id: 45, count: 1 }, // MER. WARRIOR
     ],
     npcStillKey: 'BIGPIC6.DAX#119',
     postCutsceneId: 'CS_ECL6_B98_TOWER_DESTRUCTION',
