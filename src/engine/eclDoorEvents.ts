@@ -27,6 +27,9 @@ export interface EclDoorEventRule {
   targetFacing?: Direction;
   unlockMethod?: 'pick_or_bash' | 'combat_clear' | 'key_item';
   sealAfterCombat?: boolean;
+  oneShotPush?: boolean;
+  secondVisitLineIds?: string[];
+  secondVisitTriggersCombat?: boolean;
   logMessage: string;
 }
 

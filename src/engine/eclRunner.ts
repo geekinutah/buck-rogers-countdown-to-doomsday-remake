@@ -499,6 +499,7 @@ export function stepParty(
 
   if (cell.event > 0) {
     const zoneKey = `zone:${state.sector.eclKey}:${cell.event}`;
+    const secondVisitKey = `zone2:${state.sector.eclKey}:${cell.event}`;
     const secData = bundle.sectorEvents?.sectors?.[state.sector.eclKey];
     const zoneRec = secData?.events?.[String(cell.event)] ?? null;
     const matchedDoorRule = getEclDoorRule(bundle.doorEvents, state.sector.eclKey, cell.event, dir);
@@ -507,50 +508,87 @@ export function stepParty(
         matchedDoorRule.kind === 'step_back_locked' &&
         !unlockedDoorZones?.has(zoneKey)
     );
-    const isRepeatablePushOrTeleport = Boolean(
-      matchedDoorRule &&
-        (isLockedDoorActive ||
-          matchedDoorRule.kind === 'step_back_forced' ||
-          matchedDoorRule.kind === 'teleport')
-    );
+    const isOneShotPush = Boolean(matchedDoorRule?.kind === 'step_back_forced' && matchedDoorRule.oneShotPush);
+    const alreadyTriggeredFirst = state.triggeredEvents.has(zoneKey);
 
-    if ((zoneRec || matchedDoorRule) && (isRepeatablePushOrTeleport || !state.triggeredEvents.has(zoneKey))) {
-      if (!isRepeatablePushOrTeleport) {
-        state.triggeredEvents.add(zoneKey);
-      }
-      doorRule = isLockedDoorActive || matchedDoorRule?.kind !== 'step_back_locked' ? matchedDoorRule : null;
-
-      if (zoneRec) {
-        let spriteEncounter: NonNullable<StepResult['triggeredZoneEvent']>['spriteEncounter'] = null;
-        if (zoneRec.spriteEncId) {
-          const enc = bundle.dungeonEncounters.encounters.find(
-            (e) => e.id === zoneRec.spriteEncId && Boolean(e.canonical_sprite)
-          );
-          if (enc) {
-            const stepsAhead = countStepsAhead(state.geo, state.x, state.y, state.facing);
-            const maxDist = enc.max_dist ?? 0;
-            const startDistance = Math.min(2, Math.min(maxDist, stepsAhead));
-            spriteEncounter = {
-              record: enc,
-              startDistance,
-              advanceSteps: enc.advance_steps,
-            };
-          }
+    if (isOneShotPush && alreadyTriggeredFirst) {
+      // Authentic OG two-stage one-shot pushback (e.g., ECL1_B16 Zone 18 -> 0x9A6C second-visit aftermath,
+      // ECL6_B96 Zone 15 -> 0x935E ambush if re-entered). Do NOT push back again!
+      if (!state.triggeredEvents.has(secondVisitKey)) {
+        state.triggeredEvents.add(secondVisitKey);
+        const lineIds = (matchedDoorRule?.secondVisitLineIds ?? []).filter((id) =>
+          bundle.dialogueLineById.has(id)
+        );
+        const triggersCombat = Boolean(matchedDoorRule?.secondVisitTriggersCombat);
+        if (lineIds.length > 0 || triggersCombat) {
+          const maxMob = state.sector.eclKey === 'ECL1_B16' ? 3 : 4;
+          const monsters = triggersCombat && zoneRec ? resolveZoneMonsters(bundle, zoneRec, maxMob) : [];
+          triggeredZoneEvent = {
+            eventId: cell.event,
+            record: {
+              handlerAddr: zoneRec?.handlerAddr ?? '0x0000',
+              lineIds,
+              spriteEncId: null,
+              pictureKey: null,
+              monsters: triggersCombat ? zoneRec?.monsters ?? [] : [],
+              hasCombat: triggersCombat,
+              hasTreasure: false,
+              eclTransition: null,
+            },
+            spriteEncounter: null,
+            monsters,
+          };
+          message = triggersCombat
+            ? `ZONE ${cell.event}: Ambush triggered upon re-entry!`
+            : `ZONE ${cell.event}: Aftermath discovered at (${state.x}, ${state.y}).`;
         }
+      }
+    } else {
+      const isRepeatablePushOrTeleport = Boolean(
+        matchedDoorRule &&
+          (isLockedDoorActive ||
+            (matchedDoorRule.kind === 'step_back_forced' && !isOneShotPush) ||
+            matchedDoorRule.kind === 'teleport')
+      );
 
-        const maxMob = state.sector.eclKey === 'ECL1_B16' ? 3 : 4;
-        const monsters = zoneRec.hasCombat ? resolveZoneMonsters(bundle, zoneRec, maxMob) : [];
-        triggeredZoneEvent = {
-          eventId: cell.event,
-          record: zoneRec,
-          spriteEncounter,
-          monsters,
-        };
-        message = zoneRec.hasCombat
-          ? `ZONE ${cell.event}: Hostile contact engaged (${monsters.length} targets)!`
-          : doorRule?.logMessage || `ZONE ${cell.event}: Sector event logged.`;
-      } else if (doorRule) {
-        message = doorRule.logMessage;
+      if ((zoneRec || matchedDoorRule) && (isRepeatablePushOrTeleport || !alreadyTriggeredFirst)) {
+        if (!isRepeatablePushOrTeleport) {
+          state.triggeredEvents.add(zoneKey);
+        }
+        doorRule = isLockedDoorActive || matchedDoorRule?.kind !== 'step_back_locked' ? matchedDoorRule : null;
+
+        if (zoneRec) {
+          let spriteEncounter: NonNullable<StepResult['triggeredZoneEvent']>['spriteEncounter'] = null;
+          if (zoneRec.spriteEncId) {
+            const enc = bundle.dungeonEncounters.encounters.find(
+              (e) => e.id === zoneRec.spriteEncId && Boolean(e.canonical_sprite)
+            );
+            if (enc) {
+              const stepsAhead = countStepsAhead(state.geo, state.x, state.y, state.facing);
+              const maxDist = enc.max_dist ?? 0;
+              const startDistance = Math.min(2, Math.min(maxDist, stepsAhead));
+              spriteEncounter = {
+                record: enc,
+                startDistance,
+                advanceSteps: enc.advance_steps,
+              };
+            }
+          }
+
+          const maxMob = state.sector.eclKey === 'ECL1_B16' ? 3 : 4;
+          const monsters = zoneRec.hasCombat ? resolveZoneMonsters(bundle, zoneRec, maxMob) : [];
+          triggeredZoneEvent = {
+            eventId: cell.event,
+            record: zoneRec,
+            spriteEncounter,
+            monsters,
+          };
+          message = zoneRec.hasCombat
+            ? `ZONE ${cell.event}: Hostile contact engaged (${monsters.length} targets)!`
+            : doorRule?.logMessage || `ZONE ${cell.event}: Sector event logged.`;
+        } else if (doorRule) {
+          message = doorRule.logMessage;
+        }
       }
     }
   }
