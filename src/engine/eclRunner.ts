@@ -556,10 +556,9 @@ export function stepParty(
     );
     const isOneShotPush = Boolean(matchedDoorRule?.kind === 'step_back_forced' && matchedDoorRule.oneShotPush);
     const alreadyTriggeredFirst = state.triggeredEvents.has(zoneKey);
-    // Multi-deck ship airshafts & ladders in ECL2_B32 (Zones 3, 5, 6, 7, 10) must always be reusable!
+    // In ECL2_B32 (Derelict Vessel), the dedicated 11-deck runtime manages its own persistent flags/ladders/airshafts!
     const isRepeatableDeckTransit =
-      state.sector.eclKey === 'ECL2_B32' &&
-      (cell.event === 3 || cell.event === 5 || cell.event === 6 || cell.event === 7 || cell.event === 10);
+      state.sector.eclKey === 'ECL2_B32' && cell.event >= 2 && cell.event <= 37;
 
     if (isOneShotPush && alreadyTriggeredFirst) {
       // Authentic OG two-stage one-shot pushback (e.g., ECL1_B16 Zone 18 -> 0x9A6C second-visit aftermath,

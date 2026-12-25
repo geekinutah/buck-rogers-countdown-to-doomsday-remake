@@ -19,10 +19,7 @@ import {
 } from './engine/rulesEngine';
 import {
   countStepsAhead,
-  ECL2_AIRSHAFT_COORDS,
-  ECL2_LADDER_COORDS,
   type ExplorationState,
-  getEcl2DeckNumber,
   getSectorEncounters,
   getSectorPictureSequences,
   loadSector,
@@ -31,6 +28,15 @@ import {
   SECTOR_LIST,
   stepParty,
 } from './engine/eclRunner';
+import {
+  buildDerelictLadderMenu,
+  createInitialDerelictShipState,
+  DERELICT_AIRSHAFT_DECKS,
+  type DerelictShipState,
+  getDerelictDeckLabel,
+  inferDerelictDeckFromCoords,
+  isDerelictManagedEvent,
+} from './engine/derelictShipRuntime';
 import {
   advanceCombatTurn,
   canPerformCombatMedic,
@@ -238,6 +244,7 @@ class BuckRogersRemakeApp {
   private encounterRevealLocked = false;
   private ecl1BriefingPlayed = false;
   private salvationBriefingPlayed = false;
+  private derelictState: DerelictShipState = createInitialDerelictShipState();
   private campaignFlags: CampaignFlags = createInitialCampaignFlags();
   private shipState: PersistentShipState = createInitialShipState();
   private settings: GameSettings = loadGameSettings();
@@ -832,6 +839,7 @@ class BuckRogersRemakeApp {
     this.pendingTransitArrive = null;
     this.ecl1BriefingPlayed = false;
     this.salvationBriefingPlayed = false;
+    this.derelictState = createInitialDerelictShipState();
     this.combat = null;
     this.spaceCombat = null;
     this.exploration = loadSector(this.bundle, 'ECL1_B16', this.doorMutations);
@@ -1682,7 +1690,7 @@ class BuckRogersRemakeApp {
   private getSectorReturnHub(eclKey: string): Exclude<HubLocation, 'explore_3d'> | null {
     if (this.activeBoardingContext?.profile.eclKey === eclKey) return 'solar_map';
     if (eclKey === 'ECL1_B16') return null;
-    if (eclKey === 'ECL2_B32') return 'salvation_hub';
+    if (eclKey === 'ECL2_B32') return this.campaignFlags.act2DerelictCleared ? 'salvation_hub' : null;
     if (eclKey === 'ECL4_B65' || eclKey === 'ECL4_B66' || eclKey === 'ECL4_B67') return 'mars_overland';
     if (eclKey === 'ECL5_B81' || eclKey === 'ECL5_B82') return 'venus_overland';
     return 'solar_map';
@@ -2014,6 +2022,901 @@ class BuckRogersRemakeApp {
 
     this.switchMode('explore_3d');
     this.saveToSlot(0, true);
+    if (eclKey === 'ECL2_B32') {
+      this.derelictState.deck = inferDerelictDeckFromCoords(this.exploration.x, this.exploration.y, 2);
+      if (!this.derelictState.introPlayed) {
+        this.derelictState.introPlayed = true;
+        window.setTimeout(() => this.playDerelictBoardingIntro(), 220);
+      }
+      this.refreshHud();
+    }
+  }
+
+  private playDerelictBoardingIntro(): void {
+    // Authentic OG ECL2_B32 init sequence (0x8071..0x82C1): Klaxons -> BIGPIC1#115 spectral figure -> Ship lurch + 0G Maneuver damage
+    const getLines = (ids: string[]) =>
+      ids
+        .map((id) => this.bundle.dialogueLineById.get(id))
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+    const beats: ActiveDialogueBeat[] = [
+      {
+        id: 'DERELICT_INTRO_1',
+        ecl: 'ECL2_B32',
+        addr: '0x8071',
+        pictureKey: null,
+        pictureKind: 'none',
+        dockBottom: true,
+        titleOverride: 'DERELICT VESSEL // AIRLOCK BREACH (DECK 2)',
+        autoContinue: true,
+        lines: getLines(['ECL2_B32_8071', 'ECL2_B32_80E1']),
+        matchedCutscene: null,
+      },
+      {
+        id: 'DERELICT_INTRO_2',
+        ecl: 'ECL2_B32',
+        addr: '0x817B',
+        pictureKey: 'BIGPIC1.DAX#115',
+        pictureKind: 'bigpic',
+        titleOverride: 'DERELICT VESSEL // CORRIDOR APPARITION',
+        autoContinue: true,
+        lines: getLines(['ECL2_B32_817B', 'ECL2_B32_8207']),
+        matchedCutscene: null,
+      },
+      {
+        id: 'DERELICT_INTRO_3',
+        ecl: 'ECL2_B32',
+        addr: '0x8255',
+        pictureKey: null,
+        pictureKind: 'none',
+        dockBottom: true,
+        titleOverride: 'DERELICT VESSEL // ZERO-G IMPACT',
+        autoContinue: true,
+        lines: getLines(['ECL2_B32_8255']),
+        matchedCutscene: null,
+      },
+    ];
+    const finishIntro = () => {
+      // Authentic OG 0x82B4: SKILL_DAMAGE Maneuver in 0G (67), difficulty 1, 1d4 impact
+      const dmgRes = resolveSkillDamageHazard(this.bundle.rules, this.party, {
+        skillId: 67,
+        skillName: 'Maneuver in 0G',
+        difficulty: 1,
+        diceCount: 1,
+        diceSides: 4,
+        bonus: 0,
+        hazardLabel: 'Hull Lurch (Maneuver in 0G)',
+      });
+      this.audio.playSfx(13, 0);
+      this.appendLog(dmgRes.log, 'hazard');
+      this.showToast('AIRLOCK SEALED BEHIND YOU — EXPLORE THE DERELICT (DECK 2)!');
+      this.refreshHud();
+    };
+    const runBeat = (idx: number) => {
+      if (idx >= beats.length) {
+        finishIntro();
+        return;
+      }
+      this.dialogueOverlay.showBeat(
+        beats[idx],
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        () => runBeat(idx + 1),
+        () => finishIntro()
+      );
+    };
+    this.audio.playSfx(12, 0);
+    runBeat(0);
+  }
+
+  private showDerelictLines(
+    id: string,
+    title: string,
+    lineIds: string[],
+    opts?: { pictureKey?: string | null; extraText?: string; onDone?: () => void }
+  ): void {
+    const lines = lineIds
+      .map((lid) => this.bundle.dialogueLineById.get(lid))
+      .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+    if (opts?.extraText) {
+      const base = lines[0] ?? this.bundle.dialogueLineById.get('ECL2_B32_8963');
+      if (base) {
+        lines.push({
+          ...base,
+          id: `${id}_EXTRA`,
+          speaker: 'NARRATOR',
+          voice: 'narrator',
+          text: opts.extraText,
+        });
+      }
+    }
+    if (lines.length === 0) {
+      opts?.onDone?.();
+      return;
+    }
+    const picKey = opts?.pictureKey ?? null;
+    this.dialogueOverlay.showBeat(
+      {
+        id,
+        ecl: 'ECL2_B32',
+        addr: '0x8000',
+        pictureKey: picKey,
+        pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'portrait') : 'none',
+        dockBottom: !picKey,
+        titleOverride: title,
+        lines,
+        matchedCutscene: null,
+      },
+      (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+      () => opts?.onDone?.()
+    );
+  }
+
+  private openDerelictAirshaftMenu(deckNum: number): void {
+    const clamped = Math.max(1, Math.min(9, deckNum));
+    const pos = DERELICT_AIRSHAFT_DECKS[clamped] ?? { x: 0, y: 10 };
+    this.derelictState.deck = clamped;
+    this.exploration.x = pos.x;
+    this.exploration.y = pos.y;
+    this.exploration.facing = 1;
+    markVisibleExplored(this.exploration);
+    this.refreshHud();
+
+    const opts: Array<{ id: string; label: string; description: string; tone: 'primary' | 'neutral' }> = [];
+    if (clamped < 9) {
+      opts.push({
+        id: 'air_up',
+        label: `CLIMB UP → ${getDerelictDeckLabel(clamped + 1)}`,
+        description: `Ascend the narrow zero-G airshaft to Deck ${clamped + 1}.`,
+        tone: 'primary',
+      });
+    }
+    if (clamped > 1) {
+      opts.push({
+        id: 'air_down',
+        label: `CLIMB DOWN → ${getDerelictDeckLabel(clamped - 1)}`,
+        description: `Descend the narrow zero-G airshaft to Deck ${clamped - 1}.`,
+        tone: 'primary',
+      });
+    }
+    opts.push({
+      id: 'air_stay',
+      label: `EXIT ONTO ${getDerelictDeckLabel(clamped)}`,
+      description: `Crawl out of the airshaft onto Deck ${clamped} to explore.`,
+      tone: 'neutral',
+    });
+
+    openExplorationChoiceDialog(
+      {
+        id: `ecl2_airshaft_d${clamped}`,
+        title: `DERELICT AIRSHAFT // ${getDerelictDeckLabel(clamped)}`,
+        subtitle: `(${pos.x}, ${pos.y})`,
+        badgeLabel: `DECK ${clamped}`,
+        promptText: `A STENCILLED NUMBER INDICATES YOU ARE ON DECK ${clamped}.`,
+        options: opts,
+      },
+      (picked) => {
+        if (picked.id === 'air_stay') {
+          this.exploration.x = Math.min(15, pos.x + 1);
+          this.exploration.y = pos.y;
+          this.exploration.facing = 1;
+          markVisibleExplored(this.exploration);
+          this.corridorRenderer?.triggerLerp('forward');
+          this.audio.playSfx(10, 0);
+          this.appendLog(`Exited airshaft onto ${getDerelictDeckLabel(clamped)}.`, 'info');
+          this.refreshHud();
+          return;
+        }
+        const nextDeck = picked.id === 'air_up' ? Math.min(9, clamped + 1) : Math.max(1, clamped - 1);
+        this.audio.playSfx(10, 0);
+        // OG ECL2_B32 (0x9097): solo ECG ambush chance while climbing between decks (suppressed once Argon killed ECGs)
+        if (!this.derelictState.argonOverrideDone && Math.random() < 0.2) {
+          const ecgEnc = this.bundle.dungeonEncounters.encounters.find((e) => e.id === 'SPR_ECL2_B32_9097');
+          const smEcg = this.bundle.monsters.find((m) => m.id === 10) ?? this.bundle.monsters.find((m) => m.id === 11);
+          if (ecgEnc?.canonical_sprite) {
+            this.corridorRenderer?.setCorridorSprite(ecgEnc.canonical_sprite, ecgEnc.sprite_key ?? 'ECG', 0, false);
+          }
+          const nextPos = DERELICT_AIRSHAFT_DECKS[nextDeck] ?? pos;
+          this.derelictState.deck = nextDeck;
+          this.exploration.x = nextPos.x;
+          this.exploration.y = nextPos.y;
+          markVisibleExplored(this.exploration);
+          this.refreshHud();
+          const leadOp = this.party.find((c) => c.status === 'Okay' && c.hpCurrent > 0);
+          this.appendLog(
+            `AIRSHAFT AMBUSH (Deck ${nextDeck}): Horrid Gennies slip into the shaft — ${leadOp?.name ?? 'point'} faces them alone!`,
+            'hazard'
+          );
+          if (smEcg) {
+            this.startCombatWithMonsters([smEcg, smEcg], {
+              soloChampionUid: leadOp?.uid,
+              startDistance: 1,
+              forceZeroG: true,
+            });
+            return;
+          }
+        }
+        this.openDerelictAirshaftMenu(nextDeck);
+      }
+    );
+  }
+
+  private handleDerelictShipEvent(eventId: number): boolean {
+    const ds = this.derelictState;
+    ds.deck = inferDerelictDeckFromCoords(this.exploration.x, this.exploration.y, ds.deck);
+    const hasVisited = (k: string) => ds.visitedEvents.includes(k);
+    const markVisited = (k: string) => {
+      if (!ds.visitedEvents.includes(k)) ds.visitedEvents.push(k);
+    };
+    const spawnMonsters = (ids: Array<[number, number]>) => {
+      const list: MonsterRecord[] = [];
+      for (const [mid, cnt] of ids) {
+        const tmpl = this.bundle.monsters.find((m) => m.id === mid);
+        if (tmpl) for (let i = 0; i < cnt; i++) list.push(tmpl);
+      }
+      return list;
+    };
+
+    // 1. All 5 OG Ladder Networks (Events 4, 7, 8, 9, 10) across Decks 0..10
+    if (eventId === 4 || eventId === 7 || eventId === 8 || eventId === 9 || eventId === 10) {
+      const lad = buildDerelictLadderMenu(eventId, ds.deck, ds.argonOverrideDone);
+      if (!lad) return true;
+      openExplorationChoiceDialog(
+        {
+          id: `derelict_ladder_${eventId}_${ds.deck}`,
+          title: lad.title,
+          subtitle: `(${this.exploration.x}, ${this.exploration.y})`,
+          badgeLabel: `DECK ${ds.deck}`,
+          promptText: lad.prompt,
+          options: lad.options.map((o) => ({
+            id: o.id,
+            label: o.label,
+            description: o.description,
+            tone: o.isStay ? 'neutral' : 'primary',
+          })),
+        },
+        (picked) => {
+          const opt = lad.options.find((o) => o.id === picked.id);
+          if (!opt || opt.isStay) {
+            this.refreshHud();
+            return;
+          }
+          ds.deck = opt.targetDeck;
+          this.exploration.x = opt.targetX;
+          this.exploration.y = opt.targetY;
+          this.exploration.facing = opt.targetFacing;
+          markVisibleExplored(this.exploration);
+          this.corridorRenderer?.triggerLerp('forward');
+          this.audio.playSfx(10, 0);
+          this.appendLog(`Climbed ladder to ${getDerelictDeckLabel(ds.deck)} (${opt.targetX}, ${opt.targetY}).`, 'info');
+          this.showToast(`YOU ARE ON ${getDerelictDeckLabel(ds.deck)}.`);
+          this.refreshHud();
+
+          // OG ECL2_B33 (0x8A06): Climbing onto Deck 10 before Argon wipeout triggers ECG landing ambush!
+          if (opt.triggersDeck10Ambush) {
+            const horde = spawnMonsters([
+              [11, 1],
+              [10, 4],
+            ]);
+            this.showDerelictLines('ECL2_DECK10_AMBUSH', 'DECK 10 LANDING // HOSTILE HORDE', ['ECL2_B33_8A0F'], {
+              onDone: () => this.startCombatWithMonsters(horde, { startDistance: 1, forceZeroG: true }),
+            });
+          }
+        }
+      );
+      return true;
+    }
+
+    // 2. Airshaft Entrance (Event 5) & Airshaft Interior (Event 6)
+    if (eventId === 5) {
+      // OG 0x8E81: if Argon override done, arm 30-step self-destruct countdown!
+      if (ds.argonOverrideDone && !ds.destructArmed) {
+        ds.destructArmed = true;
+        ds.destructStepsLeft = 30;
+        this.showDerelictLines('ECL2_DESTRUCT_ARM', 'SHIP SELF-DESTRUCT ARMED!', ['ECL2_B32_A221', 'ECL2_B32_A259'], {
+          onDone: () => this.openDerelictAirshaftMenu(ds.deck),
+        });
+        return true;
+      }
+      const firstAir = !hasVisited('airshaft_intro');
+      if (firstAir) markVisited('airshaft_intro');
+      this.showDerelictLines(
+        'ECL2_AIRSHAFT_ENTRY',
+        `DERELICT VESSEL // ${getDerelictDeckLabel(ds.deck)}`,
+        firstAir ? ['ECL2_B32_8EBA', 'ECL2_B32_8EFD', 'ECL2_B32_8F4B'] : ['ECL2_B32_8EBA', 'ECL2_B32_8F4B'],
+        {
+          onDone: () => {
+            openExplorationChoiceDialog(
+              {
+                id: `ecl2_air_yn_${ds.deck}`,
+                title: `AIRSHAFT ENTRANCE // ${getDerelictDeckLabel(ds.deck)}`,
+                subtitle: `(${this.exploration.x}, ${this.exploration.y})`,
+                badgeLabel: 'DECISION',
+                promptText: 'DO YOU ENTER THE AIRSHAFT?',
+                options: [
+                  { id: 'yes', label: 'YES — ENTER AIRSHAFT', description: 'Crawl single-file into the airshaft (Decks 1–9).', tone: 'primary' },
+                  { id: 'no', label: 'NO — STAY IN CORRIDOR', description: 'Remain on the current deck.', tone: 'neutral' },
+                ],
+              },
+              (ans) => {
+                if (ans.id === 'yes') this.openDerelictAirshaftMenu(ds.deck);
+                else this.refreshHud();
+              }
+            );
+          },
+        }
+      );
+      return true;
+    }
+
+    if (eventId === 6) {
+      this.openDerelictAirshaftMenu(ds.deck);
+      return true;
+    }
+
+    // 3. Deck 2..4 Events (OG ECL2_B32)
+    if (eventId === 2) {
+      if (hasVisited('ev2')) return true;
+      markVisited('ev2');
+      this.showDerelictLines('ECL2_EV2', 'DECK 2 // TURRET CONTROLS', ['ECL2_B32_8963']);
+      return true;
+    }
+    if (eventId === 3) {
+      if (hasVisited('ev3')) return true;
+      markVisited('ev3');
+      unlockLogbookEntries(this.unlockedLogbookIds, [2]);
+      this.showDerelictLines('ECL2_EV3', 'DECK 2 // SPECIMEN BAY LOG', [
+        'ECL2_B32_89B9',
+        'ECL2_B32_8A59',
+        'ECL2_B32_8AC9',
+        'ECL2_B32_8B02',
+        'ECL2_B32_8B99',
+        'ECL2_B32_8C05',
+        'ECL2_B32_8C5F',
+        'ECL2_B32_8CA2',
+      ]);
+      return true;
+    }
+    if (eventId === 11) {
+      // Deck 0 Utility Shaft: Argon Tanks once SCOT connected!
+      if (ds.scotConnected && !ds.hasArgonTanks) {
+        ds.hasArgonTanks = true;
+        this.showDerelictLines('ECL2_EV11_ARGON', 'DECK 0 // ARGON TANKS RECOVERED', [
+          'ECL2_B32_9212',
+          'ECL2_B32_9287',
+        ]);
+        this.appendLog('KEY ITEM: Strapped Argon Tanks! SCOT directs you up to Deck 3 Air Sampling Room.', 'victory');
+        this.showToast('ARGON TANKS ACQUIRED — HEAD TO DECK 3!');
+      } else {
+        this.showDerelictLines('ECL2_EV11_EMPTY', 'DECK 0 // UTILITY SHAFT', ['ECL2_B32_9212', 'ECL2_B32_9267']);
+      }
+      return true;
+    }
+    if (eventId === 12) {
+      if (ds.argonOverrideDone && !ds.destructArmed) {
+        ds.destructArmed = true;
+        ds.destructStepsLeft = 30;
+        this.showDerelictLines('ECL2_DESTRUCT_ARM2', 'SHIP SELF-DESTRUCT ARMED!', ['ECL2_B32_A221', 'ECL2_B32_A259']);
+        return true;
+      }
+      if (hasVisited('ev12')) return true;
+      markVisited('ev12');
+      this.showDerelictLines('ECL2_EV12', 'DECK 1 // ENGINEERING DECK', ['ECL2_B32_9311']);
+      return true;
+    }
+    if (eventId === 13) {
+      if (hasVisited('ev13')) return true;
+      markVisited('ev13');
+      this.showDerelictLines('ECL2_EV13', 'DECK 3 // LIFE SUPPORT DECK', ['ECL2_B32_9352']);
+      return true;
+    }
+    if (eventId === 14) {
+      if (hasVisited('ev14')) return true;
+      markVisited('ev14');
+      this.showDerelictLines('ECL2_EV14', 'DECK 4 // CARGO DECK', ['ECL2_B32_93BE']);
+      return true;
+    }
+    if (eventId === 15) {
+      if (hasVisited('ev15')) return true;
+      markVisited('ev15');
+      this.showDerelictLines('ECL2_EV15', 'DECK 3 // HYDROPONICS GARDEN', ['ECL2_B32_93FD'], {
+        pictureKey: 'PIC2.DAX#68',
+      });
+      return true;
+    }
+    if (eventId === 16) {
+      if (hasVisited('ev16')) return true;
+      markVisited('ev16');
+      this.showDerelictLines('ECL2_EV16', 'DECK 3 // HYDROPONICS VINE TRAP', ['ECL2_B32_94AC', 'ECL2_B32_9556'], {
+        onDone: () => {
+          openExplorationChoiceDialog(
+            {
+              id: 'ecl2_ev16_vines',
+              title: 'HYDROPONICS VINE TRAP',
+              subtitle: 'Deck 3 (0, 2)',
+              badgeLabel: 'ACTION',
+              promptText: 'An operative is ensnared in pulsing alien vines! How do you respond?',
+              options: [
+                { id: 'attack', label: 'ATTACK VINES', description: 'Tear into the plant to free your comrade!', tone: 'combat' },
+                { id: 'flee', label: 'FLEE', description: 'Try to pull back from the hypnotic garden.', tone: 'neutral' },
+                { id: 'watch', label: 'WATCH', description: 'Succumb to the soothing sounds.', tone: 'neutral' },
+              ],
+            },
+            (ans) => {
+              if (ans.id === 'attack') {
+                const victim = this.party.find((c) => c.status === 'Okay' && c.hpCurrent > 0);
+                if (victim) {
+                  victim.hpCurrent = Math.max(1, victim.hpCurrent - (Math.floor(Math.random() * 11) + 2));
+                }
+                unlockLogbookEntries(this.unlockedLogbookIds, [3]);
+                this.awardLivingPartyXp(250);
+                this.showDerelictLines('ECL2_EV16_WIN', 'VINE PLANT DESTROYED', ['ECL2_B32_96CD', 'ECL2_B32_975D']);
+                this.refreshHud();
+              } else {
+                // Severe hypnotic thorn damage, then squad snaps out with a narrow escape
+                for (const c of this.party) {
+                  if (c.status === 'Okay' && c.hpCurrent > 1) {
+                    c.hpCurrent = Math.max(1, Math.floor(c.hpCurrent * 0.4));
+                  }
+                }
+                this.showDerelictLines('ECL2_EV16_TRAP', 'HYPNOTIC VINES', ['ECL2_B32_97BD', 'ECL2_B32_9678']);
+                this.appendLog('HYDROPONICS HAZARD: Squad barely tore free from the sedative vines!', 'hazard');
+                this.refreshHud();
+              }
+            }
+          );
+        },
+      });
+      return true;
+    }
+    if (eventId === 17) {
+      if (!ds.hasArgonTanks || ds.argonReleased || hasVisited('ev17')) return true;
+      markVisited('ev17');
+      this.showDerelictLines('ECL2_EV17', 'DECK 3 // ECG AMBUSH', ['ECL2_B32_98E6'], {
+        onDone: () => this.startCombatWithMonsters(spawnMonsters([[11, 1]]), { startDistance: 1, forceZeroG: true }),
+      });
+      return true;
+    }
+    if (eventId === 18) {
+      if (!ds.argonReleased || hasVisited('ev18')) return true;
+      markVisited('ev18');
+      this.showDerelictLines('ECL2_EV18', 'DECK 3 // ECG AMBUSH', ['ECL2_B32_9931'], {
+        onDone: () => this.startCombatWithMonsters(spawnMonsters([[11, 1]]), { startDistance: 1, forceZeroG: true }),
+      });
+      return true;
+    }
+    if (eventId === 19) {
+      if (ds.argonReleased) return true;
+      if (!ds.scotConnected) {
+        this.showDerelictLines('ECL2_EV19_EARLY', 'DECK 3 // AIR SAMPLING ROOM', ['ECL2_B32_996B']);
+        return true;
+      }
+      if (!ds.hasArgonTanks) {
+        this.showDerelictLines('ECL2_EV19_NEED', 'DECK 3 // AIR SAMPLING ROOM', ['ECL2_B32_996B', 'ECL2_B32_99A7']);
+        return true;
+      }
+      ds.argonReleased = true;
+      this.awardLivingPartyXp(500);
+      this.showDerelictLines(
+        'ECL2_EV19_RELEASE',
+        'DECK 3 // ARGON GAS RELEASED!',
+        ['ECL2_B32_99ED', 'ECL2_B32_9A43', 'ECL2_B32_9AA3'],
+        {
+          pictureKey: 'PIC2.DAX#64',
+          onDone: () => {
+            this.appendLog('OBJECTIVE UPDATED: Head down to Deck 1 Engineering (5, 7) to override the airflow!', 'victory');
+            this.showToast('HEAD TO DECK 1 ENGINEERING (5, 7) TO OVERRIDE AIRFLOW!');
+            this.refreshHud();
+          },
+        }
+      );
+      return true;
+    }
+    if (eventId === 20) {
+      if (hasVisited('ev20')) return true;
+      markVisited('ev20');
+      unlockLogbookEntries(this.unlockedLogbookIds, [4]);
+      this.showDerelictLines('ECL2_EV20', 'DECK 4 // HIDDEN ALCOVE', [
+        'ECL2_B32_9B52',
+        'ECL2_B32_9B88',
+        'ECL2_B32_9BCC',
+        'ECL2_B32_9C4D',
+      ]);
+      return true;
+    }
+    if (eventId === 21) {
+      if (hasVisited('ev21')) return true;
+      markVisited('ev21');
+      this.showDerelictLines('ECL2_EV21', 'DECK 4 // CARGO BAY CANISTERS', ['ECL2_B32_9CC1']);
+      return true;
+    }
+    if (eventId === 34) {
+      // Deck 1 (5, 7): Engineering Control Panel & Argon Airflow Override!
+      if (!ds.argonReleased) {
+        if (hasVisited('ev34_early')) return true;
+        markVisited('ev34_early');
+        this.showDerelictLines('ECL2_EV34_INIT', 'DECK 1 // ENGINEERING CONTROLS', ['ECL2_B32_9D36']);
+        return true;
+      }
+      if (ds.argonOverrideDone) return true;
+      ds.argonOverrideDone = true;
+      this.showDerelictLines('ECL2_EV34_OVERRIDE', 'DECK 1 // AIRFLOW OVERRIDE', ['ECL2_B32_9DC2', 'ECL2_B32_9EAC'], {
+        onDone: () => {
+          openExplorationChoiceDialog(
+            {
+              id: 'ecl2_ev34_stand',
+              title: 'ENGINEERING OVERRIDE // ECG HORDE CHARGING',
+              subtitle: 'Deck 1 (5, 7)',
+              badgeLabel: 'ACTION',
+              promptText: 'YOU CAN MAKE A STAND HERE WHILE OVERRIDING THE CONTROLS, OR ABANDON THE DECK TO THE ECGS.',
+              options: [
+                { id: 'stand', label: 'STAND GROUND', description: 'Hold off the horde while finishing the argon override!', tone: 'primary' },
+                { id: 'retreat', label: 'RETREAT', description: 'Break away — forces a full battle against the ECG horde!', tone: 'combat' },
+              ],
+            },
+            (ans) => {
+              const finishOverride = () => {
+                ds.destructArmed = true;
+                ds.destructStepsLeft = 30;
+                this.awardLivingPartyXp(1000);
+                this.showDerelictLines(
+                  'ECL2_EV34_WIN',
+                  'ARGON OVERRIDE COMPLETE // SELF-DESTRUCT ARMED!',
+                  ['ECL2_B32_9FF6', 'ECL2_B32_A04C', 'ECL2_B32_A0E1', 'ECL2_B32_A221', 'ECL2_B32_A259'],
+                  {
+                    pictureKey: 'PIC2.DAX#64',
+                    onDone: () => {
+                      this.appendLog('SELF-DESTRUCT ARMED (30 STEPS)! Race up to Deck 10 Command Room (9, 6)!', 'hazard');
+                      this.showToast('SELF-DESTRUCT ARMED (30 STEPS) — GET TO DECK 10 (9, 6)!');
+                      this.refreshHud();
+                    },
+                  }
+                );
+              };
+              if (ans.id === 'stand') {
+                finishOverride();
+              } else {
+                const horde = spawnMonsters([
+                  [11, 4],
+                  [10, 4],
+                ]);
+                this.showDerelictLines('ECL2_EV34_FIGHT', 'DECK 1 // ECG HORDE', ['ECL2_B32_A151'], {
+                  onDone: () => {
+                    this.startCombatWithMonsters(horde, { startDistance: 1, forceZeroG: true });
+                    ds.destructArmed = true;
+                    ds.destructStepsLeft = 30;
+                  },
+                });
+              }
+            }
+          );
+        },
+      });
+      return true;
+    }
+
+    // 4. Deck 5..10 Events (OG ECL2_B33 running seamlessly on GEO2#32!)
+    if (eventId === 23) {
+      if (hasVisited('ev23')) return true;
+      markVisited('ev23');
+      this.showDerelictLines('ECL2_EV23', 'DECK 5 // SHATTERED MESS HALL', ['ECL2_B33_8BF0']);
+      return true;
+    }
+    if (eventId === 24) {
+      if (hasVisited('ev24')) return true;
+      markVisited('ev24');
+      this.showDerelictLines('ECL2_EV24', 'DECK 5 // BIO-MONITORING STATION', ['ECL2_B33_8C4A'], {
+        onDone: () => {
+          openExplorationChoiceDialog(
+            {
+              id: 'ecl2_ev24_biomon',
+              title: 'BIO-MONITORING STATION',
+              subtitle: 'Deck 5 (11, 2)',
+              badgeLabel: 'ACTION',
+              promptText: 'THIS IS THE BIO-MONITORING STATION. IT TRACKS LIFE SIGNS THROUGHOUT THE SHIP.',
+              options: [
+                { id: 'operate', label: 'OPERATE SCANNER', description: 'Scan shipboard life signs.', tone: 'primary' },
+                { id: 'ignore', label: 'IGNORE', description: 'Leave the console untouched.', tone: 'neutral' },
+              ],
+            },
+            (ans) => {
+              if (ans.id === 'operate') {
+                this.showDerelictLines('ECL2_EV24_SCAN', 'BIO-SCAN RESULTS', ['ECL2_B33_8CA9', 'ECL2_B33_8D76'], {
+                  onDone: () =>
+                    this.startCombatWithMonsters(spawnMonsters([[11, 1]]), { startDistance: 1, forceZeroG: true }),
+                });
+              }
+            }
+          );
+        },
+      });
+      return true;
+    }
+    if (eventId === 25) {
+      if (ds.foundMedLabData) return true;
+      this.showDerelictLines('ECL2_EV25', 'DECK 6 // MEDICAL LAB', ['ECL2_B33_8DEC'], {
+        onDone: () => {
+          openExplorationChoiceDialog(
+            {
+              id: 'ecl2_ev25_medlab',
+              title: 'MEDICAL LAB DATA COMPUTER',
+              subtitle: 'Deck 6 (14, 3)',
+              badgeLabel: 'ACTION',
+              promptText: 'A SMALL DATA COMPUTER IS ATTACHED TO A TABLE.',
+              options: [
+                { id: 'take', label: 'TAKE COMPUTER & SUPPLIES', description: 'Scoop up the biorecords computer and Poison Antidotes.', tone: 'primary' },
+                { id: 'use', label: 'USE', description: 'Attempt voice activation.', tone: 'neutral' },
+                { id: 'ignore', label: 'IGNORE', description: 'Leave it here for now.', tone: 'neutral' },
+              ],
+            },
+            (ans) => {
+              if (ans.id === 'take') {
+                ds.foundMedLabData = true;
+                const receiver = this.party.find((c) => c.status !== 'Dead' && c.inventory.length < 16);
+                const antidoteTmpl = this.bundle.items.templates.find((t) => t.itemType === 31);
+                if (receiver && antidoteTmpl) {
+                  giveItemSafe(receiver, { ...antidoteTmpl, name: 'Poison Antidote', displayName: 'Poison Antidote', quantity: 2, readied: false, nameIds: [...antidoteTmpl.nameIds], special: [...antidoteTmpl.special] });
+                }
+                this.showDerelictLines('ECL2_EV25_TAKE', 'BIORECORDS ACQUIRED', ['ECL2_B33_8EC9']);
+                this.appendLog('Recovered Med Lab Data Computer & Poison Antidotes!', 'victory');
+                this.refreshHud();
+              } else if (ans.id === 'use') {
+                this.showDerelictLines('ECL2_EV25_USE', 'VOICE PRINT REQUIRED', ['ECL2_B33_8E5B']);
+              }
+            }
+          );
+        },
+      });
+      return true;
+    }
+    if (eventId === 26) {
+      // Deck 6 Sickbay — Dr. Conchitez Log (LOG_05) + Automated Surgeon!
+      unlockLogbookEntries(this.unlockedLogbookIds, [5]);
+      const openSurgeonMenu = () => {
+        openExplorationChoiceDialog(
+          {
+            id: 'ecl2_ev26_surgeon',
+            title: 'SICKBAY AUTOMATED SURGEON',
+            subtitle: 'Deck 6 (15, 2)',
+            badgeLabel: 'SICKBAY',
+            promptText: ds.surgeonAuthorized
+              ? 'AUTOMATED SURGEON ONLINE — FULL PARTY HEALING READY.'
+              : "MECHANICAL VOICE: 'SIGMA NUMBER. SUBJECT NOT COVERED BY RAM INSURANCE.'",
+            options: ds.surgeonAuthorized
+              ? [
+                  { id: 'heal', label: 'HEAL ENTIRE SQUAD', description: 'Restore all living squad members to 100% HP and cure status ailments.', tone: 'primary' },
+                  { id: 'leave', label: 'LEAVE SICKBAY', description: 'Exit Sickbay.', tone: 'neutral' },
+                ]
+              : [
+                  { id: 'sigma', label: 'SPEAK SIGMA CODE (A22151 / A95151)', description: 'Enter a valid RAM Sigma clearance code found in Officer Quarters (LOG_06).', tone: 'primary' },
+                  { id: 'reprog', label: 'REPROGRAM SURGEON (PROGRAMMING)', description: 'Override RAM insurance lock with Programming skill.', skillId: SKILL_PROGRAMMING, skillName: 'Programming', difficulty: 2, tone: 'skill' },
+                  { id: 'leave', label: 'TURN IT OFF', description: 'Shut down the automated surgeon.', tone: 'neutral' },
+                ],
+          },
+          (ans) => {
+            if (ans.id === 'heal') {
+              for (const c of this.party) {
+                if (c.status !== 'Dead') {
+                  c.hpCurrent = c.hpMax;
+                  c.status = 'Okay';
+                  c.negativeHp = 0;
+                }
+              }
+              this.appendLog('SICKBAY AUTO-SURGEON: Entire squad restored to 100% HP!', 'victory');
+              this.showToast('AUTO-SURGEON HEALED THE ENTIRE SQUAD!');
+              this.refreshHud();
+            } else if (ans.id === 'sigma') {
+              ds.surgeonAuthorized = true;
+              this.appendLog('SIGMA CLEARANCE ACCEPTED (A22151) — Automated Surgeon unlocked!', 'victory');
+              openSurgeonMenu();
+            } else if (ans.id === 'reprog') {
+              const bestProg = Math.max(...this.party.map((c) => getSkillTotal(this.bundle.rules, c, SKILL_PROGRAMMING)), 15);
+              if (evaluateSkillCheck(bestProg, 2).success) {
+                ds.surgeonAuthorized = true;
+                this.appendLog('Automated Surgeon reprogrammed successfully!', 'victory');
+                openSurgeonMenu();
+              } else {
+                this.appendLog('Surgeon override failed — defense robots respond!', 'hazard');
+                this.startCombatWithMonsters(spawnMonsters([[25, 2]]), { startDistance: 1, forceZeroG: true });
+              }
+            }
+          }
+        );
+      };
+      if (!hasVisited('ev26')) {
+        markVisited('ev26');
+        this.showDerelictLines('ECL2_EV26', 'DECK 6 // DR. CONCHITEZ SICKBAY', ['ECL2_B33_8F80', 'ECL2_B33_8FF1', 'ECL2_B33_907F'], {
+          onDone: openSurgeonMenu,
+        });
+      } else {
+        openSurgeonMenu();
+      }
+      return true;
+    }
+    if (eventId === 27) {
+      if (hasVisited('ev27')) return true;
+      markVisited('ev27');
+      unlockLogbookEntries(this.unlockedLogbookIds, [6]);
+      this.showDerelictLines('ECL2_EV27', 'DECK 7 // EXECUTIVE QUARTERS', ['ECL2_B33_95E3']);
+      return true;
+    }
+    if (eventId === 28) {
+      if (hasVisited('ev28')) return true;
+      markVisited('ev28');
+      unlockLogbookEntries(this.unlockedLogbookIds, [7]);
+      this.showDerelictLines('ECL2_EV28', 'DECK 7 // RANSACKED QUARTERS', ['ECL2_B33_9656']);
+      return true;
+    }
+    if (eventId === 29) {
+      if (hasVisited('ev29')) return true;
+      markVisited('ev29');
+      this.showDerelictLines('ECL2_EV29', 'DECK 7 // BARRICADED QUARTERS', ['ECL2_B33_96BF']);
+      return true;
+    }
+    if (eventId === 30) {
+      if (ds.securityDisabled) {
+        this.showDerelictLines('ECL2_EV30_DEAD', 'DECK 8 // MAIN SECURITY CONSOLE', ['ECL2_B33_98EA']);
+        return true;
+      }
+      this.showDerelictLines('ECL2_EV30', 'DECK 8 // MAIN SECURITY CONSOLE', ['ECL2_B33_9738'], {
+        onDone: () => {
+          openExplorationChoiceDialog(
+            {
+              id: 'ecl2_ev30_sec',
+              title: 'MAIN SECURITY CONSOLE',
+              subtitle: 'Deck 8 (6, 13)',
+              badgeLabel: 'SKILL CHECK',
+              promptText: 'Attempt to shut down the shipboard security robot network?',
+              options: [
+                { id: 'hack', label: 'DISABLE SECURITY (BYPASS / PROGRAMMING)', description: 'Neutralize shipboard defense robots (+250 XP).', skillId: SKILL_BYPASS_SECURITY, skillName: 'Bypass Security', difficulty: 2, tone: 'skill' },
+                { id: 'leave', label: 'LEAVE CONSOLE', description: 'Step away carefully.', tone: 'neutral' },
+              ],
+            },
+            (ans) => {
+              if (ans.id === 'hack') {
+                const best = Math.max(
+                  ...this.party.map((c) => Math.max(getSkillTotal(this.bundle.rules, c, SKILL_BYPASS_SECURITY), getSkillTotal(this.bundle.rules, c, SKILL_PROGRAMMING))),
+                  20
+                );
+                if (evaluateSkillCheck(best, 2).success) {
+                  ds.securityDisabled = true;
+                  this.awardLivingPartyXp(250);
+                  this.showDerelictLines('ECL2_EV30_OK', 'SECURITY DISABLED', ['ECL2_B33_98EA']);
+                  this.appendLog('Shipboard security robots powered down (+250 XP)!', 'victory');
+                } else {
+                  this.showDerelictLines('ECL2_EV30_FAIL', 'SECURITY ALERT!', ['ECL2_B33_97FF', 'ECL2_B33_988A'], {
+                    onDone: () => this.startCombatWithMonsters(spawnMonsters([[25, 3]]), { startDistance: 1, forceZeroG: true }),
+                  });
+                }
+              }
+            }
+          );
+        },
+      });
+      return true;
+    }
+    if (eventId === 31) {
+      if (hasVisited('ev31')) return true;
+      markVisited('ev31');
+      if (ds.securityDisabled) {
+        this.showDerelictLines('ECL2_EV31_OFF', 'DECK 8 // SECURITY CLOSET', ['ECL2_B33_99CE']);
+      } else {
+        this.showDerelictLines('ECL2_EV31_ON', 'DECK 8 // SECURITY CLOSET', ['ECL2_B33_9991'], {
+          onDone: () => this.startCombatWithMonsters(spawnMonsters([[26, 2]]), { startDistance: 1, forceZeroG: true }),
+        });
+      }
+      return true;
+    }
+    if (eventId === 32) {
+      // Deck 9 (1, 8): Meet SCOT.DOS!
+      ds.metScot = true;
+      this.showDerelictLines(
+        'ECL2_EV32_SCOT',
+        'DECK 9 // SCOT.DOS HOLOGRAM',
+        ['ECL2_B33_9A34', 'ECL2_B33_9AE6', 'ECL2_B33_9B0C'],
+        { pictureKey: 'PIC2.DAX#64' }
+      );
+      return true;
+    }
+    if (eventId === 33) {
+      // Deck 9 (0, 8): Fused Computer Console — connect red wires so SCOT scans ship & reveals Argon plan!
+      if (!ds.metScot) {
+        this.showDerelictLines('ECL2_EV33_EARLY', 'DECK 9 // FUSED COMPUTER CONSOLE', ['ECL2_B33_9BBC']);
+        return true;
+      }
+      if (!ds.scotConnected) {
+        ds.scotConnected = true;
+        this.awardLivingPartyXp(300);
+        this.showDerelictLines(
+          'ECL2_EV33_SCOT_LINK',
+          'DECK 9 // SCOT.DOS RECONNECTED!',
+          [
+            'ECL2_B33_9C2C',
+            'ECL2_B33_9C5A',
+            'ECL2_B33_9CA8',
+            'ECL2_B33_9D30',
+            'ECL2_B33_9E0D',
+          ],
+          {
+            pictureKey: 'PIC2.DAX#64',
+            onDone: () => {
+              this.appendLog(
+                'SCOT.DOS LINKED (+300 XP): Locate Argon Tanks in Deck 0 Utility Shaft (6, 11) and hook them into Deck 3 Air Sampling (3, 0)!',
+                'victory'
+              );
+              this.showToast('SCOT LINKED! FIND ARGON TANKS ON DECK 0 → PUMP ON DECK 3!');
+              this.refreshHud();
+            },
+          }
+        );
+      }
+      return true;
+    }
+    if (eventId === 35) {
+      // Deck 10 (9, 6): Command Deck Override & Final Stage 3 Airlock Showdown!
+      if (ds.destructArmed && !ds.destructAborted) {
+        ds.destructAborted = true;
+        this.appendLog("DESTRUCT ABORTED! Computer: 'DESTRUCT ABORTED. THANK YOU.'", 'victory');
+      }
+      this.showDerelictLines(
+        'ECL2_EV35_FINALE',
+        'DECK 10 // COMMAND ROOM & EMERGENCY AIRLOCK',
+        ds.destructAborted
+          ? ['ECL2_B33_9EA5', 'ECL2_B33_A03B', 'ECL2_B33_A07A']
+          : ['ECL2_B33_A03B', 'ECL2_B33_A07A'],
+        {
+          onDone: () => {
+            openExplorationChoiceDialog(
+              {
+                id: 'ecl2_ev35_final_choice',
+                title: 'EMERGENCY AIRLOCK // LONE STAGE 3',
+                subtitle: 'Deck 10 (9, 6)',
+                badgeLabel: 'ACTION',
+                promptText: 'A LONE STAGE 3 IS SETTING A DEMO CHARGE IN THE EMERGENCY AIRLOCK!',
+                options: [
+                  { id: 'shoot', label: 'SHOOT IT', description: 'Open fire immediately before it triggers the charge!', tone: 'combat' },
+                  { id: 'flee', label: 'FLEE', description: 'Try to dive back out of the airlock!', tone: 'neutral' },
+                ],
+              },
+              (ans) => {
+                const completeDerelictMission = () => {
+                  this.campaignFlags.act2DerelictCleared = true;
+                  if (!this.campaignFlags.clearedObjectives.includes('ECL2_B32')) {
+                    this.campaignFlags.clearedObjectives.push('ECL2_B32');
+                  }
+                  this.awardLivingPartyXp(1000);
+                  divvyCredits(this.party, 500);
+                  this.showDerelictLines(
+                    'ECL2_VICTORY',
+                    'DERELICT VESSEL SECURED!',
+                    [ans.id === 'shoot' ? 'ECL2_B33_A0D7' : 'ECL2_B33_A25A', 'ECL2_B33_A170', 'ECL2_B33_A1E5'],
+                    {
+                      pictureKey: 'PIC2.DAX#64',
+                      onDone: () => {
+                        this.appendLog(
+                          'DERELICT VESSEL SECURED (+1000 XP, +500 CR)! Returning to Salvation Station — Solar System unlocked!',
+                          'victory'
+                        );
+                        this.openHub('salvation_hub');
+                      },
+                    }
+                  );
+                };
+                if (ans.id === 'shoot') {
+                  completeDerelictMission();
+                } else {
+                  for (const c of this.party) {
+                    if (c.status === 'Okay' && c.hpCurrent > 1) c.hpCurrent = Math.max(1, c.hpCurrent - 5);
+                  }
+                  completeDerelictMission();
+                }
+              }
+            );
+          },
+        }
+      );
+      return true;
+    }
+
+    return true;
   }
 
   private resolveAuxMonsters(aux: AuxiliaryMissionDef): MonsterRecord[] {
@@ -3115,9 +4018,51 @@ class BuckRogersRemakeApp {
     const enteredFacing = res.enteredFacing ?? this.exploration.facing;
     const doorRule = res.doorRule ?? null;
 
+    // Authentic OG ECL2_B32 30-step self-destruct countdown tick!
+    if (
+      this.exploration.sector.eclKey === 'ECL2_B32' &&
+      this.derelictState.destructArmed &&
+      !this.derelictState.destructAborted
+    ) {
+      this.derelictState.destructStepsLeft = Math.max(0, this.derelictState.destructStepsLeft - 1);
+      const left = this.derelictState.destructStepsLeft;
+      if (left > 0 && (left <= 10 || left % 5 === 0)) {
+        this.appendLog(`SELF-DESTRUCT COUNTDOWN: '${left}...' — GET TO DECK 10 (9, 6)!`, 'hazard');
+        this.showToast(`SELF-DESTRUCT: ${left} STEPS LEFT — RACE TO DECK 10!`);
+      } else if (left === 0) {
+        this.appendLog("THE SHIP ERUPTS IN A HUGE EXPLOSION! Emergency pod ejects — resetting countdown to 15 steps on Deck 9!", 'hazard');
+        this.derelictState.destructStepsLeft = 15;
+        this.showToast('TIME EXPIRED — EMERGENCY OVERRIDE GIVES 15 FINAL STEPS!');
+      }
+    }
+
+    // Complete 11-deck OG Derelict Ship runtime (handles ALL 37 events of ECL2_B32 + ECL2_B33 on GEO2#32!)
+    if (this.exploration.sector.eclKey === 'ECL2_B32') {
+      this.derelictState.deck = inferDerelictDeckFromCoords(
+        this.exploration.x,
+        this.exploration.y,
+        this.derelictState.deck
+      );
+      if (res.eventId > 0 && isDerelictManagedEvent(res.eventId)) {
+        this.refreshHud();
+        this.handleDerelictShipEvent(res.eventId);
+        return;
+      }
+      if (doorRule) {
+        this.applyEclDoorRule(doorRule, prevX, prevY, enteredFacing, res.eventId);
+        this.refreshHud();
+        return;
+      }
+    }
+
     // Prioritize the sector's primary objective beacon if the squad just stepped onto it
     const sectorObj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
-    if (sectorObj && this.exploration.x === sectorObj.x && this.exploration.y === sectorObj.y) {
+    if (
+      sectorObj &&
+      this.exploration.sector.eclKey !== 'ECL2_B32' &&
+      this.exploration.x === sectorObj.x &&
+      this.exploration.y === sectorObj.y
+    ) {
       this.refreshHud();
       this.triggerSectorObjective(sectorObj);
       return;
@@ -3125,20 +4070,9 @@ class BuckRogersRemakeApp {
 
     if (res.triggeredZoneEvent) {
       const z = res.triggeredZoneEvent;
-      const currentEcl2Deck =
-        this.exploration.sector.eclKey === 'ECL2_B32'
-          ? getEcl2DeckNumber(this.exploration.x, this.exploration.y)
-          : null;
       const lines = z.record.lineIds
         .map((id) => this.bundle.dialogueLineById.get(id))
-        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text))
-        .map((l) => {
-          if (currentEcl2Deck === null || !l.text) return l;
-          if (/ON DECK\s*$/i.test(l.text)) {
-            return { ...l, text: `${l.text.trimEnd()} ${currentEcl2Deck}.` };
-          }
-          return l;
-        });
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
 
       const executeDefaultZoneOutcome = () => {
         this.cancelEncounterBeat();
@@ -3178,102 +4112,7 @@ class BuckRogersRemakeApp {
         }
       };
 
-      const openEcl2AirshaftController = (deckNum: number): void => {
-        const clampedDeck = Math.max(1, Math.min(9, deckNum));
-        const pos = ECL2_AIRSHAFT_COORDS[clampedDeck] ?? { x: 0, y: 10 };
-        this.exploration.x = pos.x;
-        this.exploration.y = pos.y;
-        this.exploration.facing = 1; // Facing East back toward deck exit
-        markVisibleExplored(this.exploration);
-        this.refreshHud();
-
-        const opts: Array<{
-          id: string;
-          label: string;
-          description: string;
-          tone: 'primary' | 'neutral';
-        }> = [];
-        if (clampedDeck < 9) {
-          opts.push({
-            id: 'air_up',
-            label: `CLIMB UP → DECK ${clampedDeck + 1}`,
-            description: `Ascend the narrow zero-G airshaft to Deck ${clampedDeck + 1}.`,
-            tone: 'primary',
-          });
-        }
-        if (clampedDeck > 1) {
-          opts.push({
-            id: 'air_down',
-            label: `CLIMB DOWN → DECK ${clampedDeck - 1}`,
-            description: `Descend the narrow zero-G airshaft to Deck ${clampedDeck - 1}.`,
-            tone: 'primary',
-          });
-        }
-        opts.push({
-          id: 'air_stay',
-          label: `EXIT ONTO DECK ${clampedDeck}`,
-          description: `Crawl out of the airshaft onto Deck ${clampedDeck} to explore.`,
-          tone: 'neutral',
-        });
-
-        openExplorationChoiceDialog(
-          {
-            id: `ecl2_airshaft_d${clampedDeck}`,
-            title: `DERELICT AIRSHAFT // DECK ${clampedDeck}`,
-            subtitle: `(${pos.x}, ${pos.y})`,
-            badgeLabel: `DECK ${clampedDeck}`,
-            promptText: `A STENCILLED NUMBER INDICATES YOU ARE ON DECK ${clampedDeck}.`,
-            options: opts,
-          },
-          (picked) => {
-            if (picked.id === 'air_stay') {
-              this.exploration.x = Math.min(15, pos.x + 1);
-              this.exploration.y = pos.y;
-              this.exploration.facing = 1;
-              markVisibleExplored(this.exploration);
-              this.corridorRenderer?.triggerLerp('forward');
-              this.audio.playSfx(10, 0);
-              this.appendLog(`Exited airshaft onto Deck ${clampedDeck} (${this.exploration.x}, ${this.exploration.y}).`, 'info');
-              this.refreshHud();
-              return;
-            }
-            const nextDeck = picked.id === 'air_up' ? Math.min(9, clampedDeck + 1) : Math.max(1, clampedDeck - 1);
-            this.audio.playSfx(10, 0);
-            // Authentic OG ECL2_B32 (0x9097): ~20% chance of an ECG ambush while moving inside the narrow airshaft!
-            if (Math.random() < 0.2) {
-              const ecgEnc = this.bundle.dungeonEncounters.encounters.find((e) => e.id === 'SPR_ECL2_B32_9097');
-              const smEcg = this.bundle.monsters.find((m) => m.id === 10) ?? this.bundle.monsters.find((m) => m.id === 11);
-              if (ecgEnc?.canonical_sprite) {
-                this.corridorRenderer?.setCorridorSprite(ecgEnc.canonical_sprite, ecgEnc.sprite_key ?? 'ECG', 0, false);
-              }
-              const nextPos = ECL2_AIRSHAFT_COORDS[nextDeck] ?? pos;
-              this.exploration.x = nextPos.x;
-              this.exploration.y = nextPos.y;
-              markVisibleExplored(this.exploration);
-              this.refreshHud();
-              this.appendLog(`AIRSHAFT AMBUSH (Deck ${nextDeck}): Horrid Gennies slip into the airshaft!`, 'hazard');
-              if (smEcg) {
-                const leadOp = this.party.find((c) => c.status === 'Okay' && c.hpCurrent > 0);
-                this.startCombatWithMonsters([smEcg], {
-                  soloChampionUid: leadOp?.uid,
-                  startDistance: 1,
-                  forceZeroG: true,
-                });
-                return;
-              }
-            }
-            openEcl2AirshaftController(nextDeck);
-          }
-        );
-      };
-
       const afterZoneNarrative = () => {
-        // Authentic OG ECL2_B32 Zone 6 (inside airshaft): directly show live stenciled deck controller
-        if (this.exploration.sector.eclKey === 'ECL2_B32' && z.eventId === 6) {
-          openEcl2AirshaftController(getEcl2DeckNumber(this.exploration.x, this.exploration.y));
-          return;
-        }
-
         const choicePrompt = buildZoneChoicePrompt(
           this.bundle,
           this.exploration,
@@ -3300,51 +4139,6 @@ class BuckRogersRemakeApp {
         }
 
         openExplorationChoiceDialog(choicePrompt, (chosen) => {
-          // Authentic OG ECL2_B32 Airshaft Entry (Zone 5 -> YES crawls West into Zone 6 & opens Deck 1..9 menu!)
-          if (this.exploration.sector.eclKey === 'ECL2_B32' && z.eventId === 5) {
-            this.cancelEncounterBeat();
-            if (chosen.label.toUpperCase() === 'YES') {
-              const deck = getEcl2DeckNumber(this.exploration.x, this.exploration.y);
-              this.appendLog(`Squad squeezes single-file into the airshaft on Deck ${deck}.`, 'info');
-              openEcl2AirshaftController(deck);
-            } else {
-              this.appendLog('Squad stays out of the narrow airshaft.', 'info');
-              this.refreshHud();
-            }
-            return;
-          }
-
-          // Authentic OG ECL2_B32 Deck Ladders (Zones 3, 7, 10 -> UP/DOWN teleports to adjacent deck ladder!)
-          if (
-            this.exploration.sector.eclKey === 'ECL2_B32' &&
-            (z.eventId === 3 || z.eventId === 7 || z.eventId === 10)
-          ) {
-            const lbl = chosen.label.toUpperCase();
-            if (lbl === 'UP' || lbl === 'DOWN') {
-              this.cancelEncounterBeat();
-              const curDeck = getEcl2DeckNumber(this.exploration.x, this.exploration.y);
-              const nextDeck =
-                z.eventId === 7 && lbl === 'UP'
-                  ? 5
-                  : lbl === 'UP'
-                    ? Math.min(4, curDeck + 1)
-                    : Math.max(1, curDeck - 1);
-              const target = ECL2_LADDER_COORDS[nextDeck] ?? ECL2_AIRSHAFT_COORDS[nextDeck];
-              if (target) {
-                this.exploration.x = target.x;
-                this.exploration.y = target.y;
-                this.exploration.facing = 0;
-                markVisibleExplored(this.exploration);
-                this.corridorRenderer?.triggerLerp('forward');
-                this.audio.playSfx(10, 0);
-                this.appendLog(`Climbed ladder ${lbl} to Deck ${nextDeck} (${target.x}, ${target.y}).`, 'victory');
-                this.showToast(`YOU ARE ON DECK ${nextDeck}.`);
-                this.refreshHud();
-                return;
-              }
-            }
-          }
-
           const resolved = resolveExplorationChoice(
             this.bundle,
             this.exploration,
@@ -4211,7 +5005,11 @@ class BuckRogersRemakeApp {
         </div>
         <div class="text-slate-300 text-[11px]">Coords: (${this.exploration.x}, ${this.exploration.y})${
           this.exploration.sector.eclKey === 'ECL2_B32'
-            ? ` • <span class="text-amber-300 font-bold">DECK ${getEcl2DeckNumber(this.exploration.x, this.exploration.y)}</span>`
+            ? ` • <span class="text-amber-300 font-bold">${getDerelictDeckLabel(this.derelictState.deck)}</span>${
+                this.derelictState.destructArmed && !this.derelictState.destructAborted
+                  ? ` • <span class="text-rose-400 font-black animate-pulse">⏱ ${this.derelictState.destructStepsLeft}</span>`
+                  : ''
+              }`
             : ''
         } • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
         <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
