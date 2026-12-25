@@ -24,6 +24,7 @@ import {
   canCharacterLevelUp,
   xpNeededForNextLevel,
 } from '../engine/campaignState';
+import { getSkillInfo } from '../engine/skillDescriptions';
 import { renderCharacterPortraitSvg } from './portraitCanvas';
 
 export interface CampScreenContext {
@@ -1607,17 +1608,20 @@ export function openLevelUpSkillDialog(
       ? `No ${pool} skill points remaining`
       : 'Add +5 skill points';
 
+    const skInfo = getSkillInfo(sk.id);
+    const fullTip = prereqOk
+      ? `${sk.name} (${sk.ability}) — ${skInfo.description}`
+      : `${sk.name} (${sk.ability}) — ${prereqHint}. ${skInfo.description}`;
+
     return `
-      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border ${
+      <div title="${escapeHtml(fullTip)}" class="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border ${
         added > 0 ? 'border-emerald-400/60' : 'border-slate-800/90'
       } text-xs">
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5">
-            <span class="truncate font-bold ${
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-bold leading-snug ${
               prereqOk && !newGeneralLocked ? 'text-slate-100' : 'text-slate-500'
-            }" title="${escapeHtml(
-      prereqOk ? sk.name : `${sk.name} — ${prereqHint}`
-    )}">${escapeHtml(sk.name)}</span>
+            }">${escapeHtml(sk.name)}</span>
             <span class="text-[9px] text-slate-500 uppercase">${sk.ability}</span>
             ${
               isNewGeneral && added > 0
@@ -1634,6 +1638,7 @@ export function openLevelUpSkillDialog(
                 : ''
             }
           </div>
+          <div class="text-[10px] text-slate-400 leading-snug">${escapeHtml(skInfo.shortHint)}</div>
           <div class="text-[10px] text-slate-400">
             Pts: ${basePts}${
               added > 0

@@ -1,15 +1,37 @@
-import type { Character, ItemsData, RulesData } from '../engine/types';
+import type { Character, ItemsData, RulesData, SkillDef } from '../engine/types';
 import {
+  abilityLookup,
   checkSkillPrerequisites,
   createDefaultNeoSquad,
   createNewCharacter,
   getDefaultIconId,
   rollAbilityScores,
+  rollStartingHp,
   sanitizeCharacterName,
 } from '../engine/rulesEngine';
+import { computeDerivedAC } from '../engine/combatEngine';
+import { getSkillInfo, SKILL_TAG_STYLES } from '../engine/skillDescriptions';
 import { getIconUrl, renderCharacterPortraitSvg } from './portraitCanvas';
 
 const ABILITY_LABELS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA', 'TCH'];
+const ABILITY_FULL_NAMES = [
+  'Strength (melee hit/dmg & carry limit)',
+  'Dexterity (ranged hit, Armor Class & initiative)',
+  'Constitution (bonus Hit Points per level)',
+  'Intelligence (tech & science skill base)',
+  'Wisdom (medical, notice & survival skill base)',
+  'Charisma (social, bluff & leadership skill base)',
+  'Tech (repair, hacking & engineering skill base)',
+];
+const ABILITY_IDX: Record<string, number> = {
+  STR: 0,
+  DEX: 1,
+  CON: 2,
+  INT: 3,
+  WIS: 4,
+  CHA: 5,
+  TCH: 6,
+};
 
 function escapeHtmlAttr(raw: string): string {
   return raw
@@ -17,6 +39,10 @@ function escapeHtmlAttr(raw: string): string {
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function formatSigned(n: number): string {
+  return n >= 0 ? `+${n}` : String(n);
 }
 
 function formatSkillPrerequisiteHint(rules: RulesData, skillId: number, careerId: number): string {
@@ -61,11 +87,13 @@ export class PartyCreatorUI {
   private draftIconId = 33; // Default Female Rocket Jock from OG chargen.cpp
   private draftWeaponSpec = 7; // Default Bolt Gun for Warriors
   private draftAbilities: [number, number, number, number, number, number, number] = [14, 16, 14, 14, 13, 15, 13];
+  private draftHpMax = 12;
   private draftSkills: Record<number, number> = {};
   private careerPointsLeft = 80;
   private generalPointsLeft = 40;
   private generalSlotsUsed = 0; // T3-18 FIX: strictly tracks General skills only!
   private generalSkillFilter = '';
+  private inspectedSkillId: number | null = null;
 
   constructor(
     private container: HTMLElement,
@@ -130,12 +158,14 @@ export class PartyCreatorUI {
     }
     const career = this.rules.careers.find((c) => c.id === this.draftCareerId) ?? this.rules.careers[0];
     this.draftAbilities = rollAbilityScores(race, career);
+    this.draftHpMax = rollStartingHp(this.rules, career, this.draftAbilities[2], 2);
     this.draftIconId = getDefaultIconId(race.id, this.draftGender, career.id);
     this.draftSkills = {};
     this.careerPointsLeft = 80;
     this.generalPointsLeft = 40;
     this.generalSlotsUsed = 0;
     this.generalSkillFilter = '';
+    this.inspectedSkillId = career.careerSkills[0] ?? null;
   }
 
   private buildDraftPreview(): Character {
@@ -149,7 +179,72 @@ export class PartyCreatorUI {
       iconId: this.draftIconId,
       portraitIndex: this.draftIconId,
       weaponSpec: this.draftWeaponSpec,
+      hpMaxOverride: this.draftHpMax,
     });
+  }
+
+  private computeLiveSkillTotal(def: SkillDef, bonusSkillSet: Set<number>): number {
+    const pts = (this.draftSkills[def.id] ?? 0) + (bonusSkillSet.has(def.id) ? 10 : 0);
+    if (pts <= 0) return 0;
+    const statVal = this.draftAbilities[ABILITY_IDX[def.ability] ?? 3] ?? 10;
+    return Math.min(255, pts + statVal);
+  }
+
+  private renderSkillBriefingHtml(
+    skillId: number | null,
+    activeCareerId: number,
+    bonusSkillSet: Set<number>
+  ): string {
+    const def = skillId !== null ? this.rules.skills.find((s) => s.id === skillId) : null;
+    if (!def) {
+      return `
+        <div class="text-xs font-mono text-slate-400">
+          Hover or select any Career or General skill below to see what it does in combat, space flight, or exploration.
+        </div>
+      `;
+    }
+    const info = getSkillInfo(def.id);
+    const tagCls = SKILL_TAG_STYLES[info.tag];
+    const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, def.id, activeCareerId);
+    const prereqHint = formatSkillPrerequisiteHint(this.rules, def.id, activeCareerId);
+    const statVal = this.draftAbilities[ABILITY_IDX[def.ability] ?? 3] ?? 10;
+    const alloc = this.draftSkills[def.id] ?? 0;
+    const freeBonus = bonusSkillSet.has(def.id) ? 10 : 0;
+    const effTotal = alloc + freeBonus > 0 ? Math.min(255, alloc + freeBonus + statVal) : 0;
+
+    return `
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="space-y-1 min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-mono font-black text-amber-300">${escapeHtmlAttr(def.name)}</span>
+            <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${tagCls}">${info.tag}</span>
+            <span class="text-[10px] font-mono text-sky-300">Base Stat: ${def.ability} (${statVal})</span>
+            ${
+              freeBonus > 0
+                ? `<span class="text-[10px] font-mono text-emerald-400 font-bold">Career Bonus +10</span>`
+                : ''
+            }
+            ${
+              prereqHint
+                ? `<span class="text-[10px] font-mono ${prereqOk ? 'text-emerald-300' : 'text-amber-300 font-bold'}">${
+                    prereqOk ? '✓' : '⚠'
+                  } ${escapeHtmlAttr(prereqHint)}</span>`
+                : ''
+            }
+          </div>
+          <p class="text-xs text-slate-200 leading-relaxed">${escapeHtmlAttr(info.description)}</p>
+        </div>
+        <div class="shrink-0 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-right font-mono">
+          <div class="text-[9px] text-slate-400 uppercase">EFFECTIVE ROLL</div>
+          <div class="text-sm font-black ${effTotal > 0 ? 'text-emerald-300' : 'text-slate-500'}">
+            ${effTotal > 0 ? `${effTotal}%` : 'UNTRAINED'}
+          </div>
+          <div class="text-[9px] text-slate-400">
+            ${alloc + freeBonus > 0 ? `${alloc + freeBonus} pts + ${statVal} ${def.ability}` : `Add +5 to train`}
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   public render(): void {
@@ -161,6 +256,22 @@ export class PartyCreatorUI {
     const activeCareer = allowedCareers.find((c) => c.id === this.draftCareerId) ?? allowedCareers[0];
     const preview = this.buildDraftPreview();
 
+    // Classic Gold Box derived combat preview (matching OG Character Sheet)
+    const rawConBonus = abilityLookup(this.rules.abilityTables.conLevelBonus, this.draftAbilities[2]);
+    const conHpPerLevel = activeCareer.id === 3 ? rawConBonus : Math.min(2, rawConBonus);
+    const minStartingHp = Math.max(2, (1 + conHpPerLevel) * 2);
+    const maxStartingHp = Math.max(2, (activeCareer.hitDie + conHpPerLevel) * 2);
+    const dexAcAdj = abilityLookup(this.rules.abilityTables.dexArmorAdj, this.draftAbilities[1]);
+    const unarmoredAc = 10 - dexAcAdj;
+    const armoredAc = 60 - computeDerivedAC(this.rules, this.items, preview, false);
+    const readiedArmor = preview.inventory.find(
+      (it) => it.readied && this.items.itemTypes[it.itemType]?.slot === 1
+    );
+    const strHit = abilityLookup(this.rules.abilityTables.strToHitAdj, this.draftAbilities[0]);
+    const strDmg = abilityLookup(this.rules.abilityTables.strDamageAdj, this.draftAbilities[0]);
+    const dexHit = abilityLookup(this.rules.abilityTables.dexMissileAdj, this.draftAbilities[1]);
+    const thac0 = 60 - (activeCareer.baseCombatByLevel[2] ?? 41);
+
     const careerSkillIds = activeCareer.careerSkills;
     const bonusSkillSet = new Set<number>(activeCareer.bonusSkills ?? []);
     const allGeneralSkills = this.rules.skills
@@ -168,9 +279,15 @@ export class PartyCreatorUI {
       .sort((a, b) => a.name.localeCompare(b.name));
     const filterTerm = this.generalSkillFilter.trim().toLowerCase();
     const generalSkills = filterTerm
-      ? allGeneralSkills.filter(
-          (s) => s.name.toLowerCase().includes(filterTerm) || s.ability.toLowerCase().includes(filterTerm)
-        )
+      ? allGeneralSkills.filter((s) => {
+          const info = getSkillInfo(s.id);
+          return (
+            s.name.toLowerCase().includes(filterTerm) ||
+            s.ability.toLowerCase().includes(filterTerm) ||
+            info.tag.toLowerCase().includes(filterTerm) ||
+            info.shortHint.toLowerCase().includes(filterTerm)
+          );
+        })
       : allGeneralSkills;
 
     const iconMeta = this.iconCatalog[this.draftIconId];
@@ -216,14 +333,15 @@ export class PartyCreatorUI {
                 }
                 const rName = this.rules.races.find((r) => r.id === ch.raceId)?.name ?? '';
                 const cName = this.rules.careers.find((c) => c.id === ch.careerId)?.name ?? '';
+                const chAc = 60 - computeDerivedAC(this.rules, this.items, ch, false);
                 return `
                   <div class="flex items-center gap-2.5 rounded-lg bg-slate-950/80 border border-sky-400/30 p-2">
                     <div class="w-12 h-12 rounded overflow-hidden shrink-0 border border-amber-400/60">${renderCharacterPortraitSvg(ch)}</div>
                     <img src="${getIconUrl(ch.iconId ?? ch.portraitId, 'ready')}" alt="" class="w-9 h-9 shrink-0 bg-slate-900/80 rounded border border-slate-700 p-0.5" style="image-rendering:pixelated"/>
                     <div class="min-w-0 flex-1">
-                      <div class="font-bold text-sm text-amber-200 truncate">${ch.name}</div>
+                      <div class="font-bold text-sm text-amber-200 truncate">${escapeHtmlAttr(ch.name)}</div>
                       <div class="text-[11px] font-mono text-sky-300">${rName} ${cName} • L${ch.level}</div>
-                      <div class="text-[10px] font-mono text-emerald-400">HP ${ch.hpMax} • ${ch.credits} CR</div>
+                      <div class="text-[10px] font-mono text-emerald-400">HP ${ch.hpMax} • AC ${chAc} • ${ch.credits} CR</div>
                     </div>
                     <button data-remove-idx="${i}" type="button" class="px-2 py-1 rounded bg-rose-950/80 hover:bg-rose-800 text-rose-200 text-[10px] font-mono cursor-pointer">DROP</button>
                   </div>
@@ -248,7 +366,7 @@ export class PartyCreatorUI {
               <div class="flex-1 min-w-[230px] grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label class="block">
                   <span class="text-[11px] font-mono text-sky-300 uppercase">Callsign / Name</span>
-                  <input id="inp-name" type="text" maxlength="15" value="${this.draftName}" class="mt-1 w-full rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white outline-none"/>
+                  <input id="inp-name" type="text" maxlength="15" value="${escapeHtmlAttr(this.draftName)}" class="mt-1 w-full rounded bg-slate-950 border border-slate-700 focus:border-amber-400 px-2.5 py-1.5 text-sm text-white outline-none"/>
                 </label>
                 <label class="block">
                   <span class="text-[11px] font-mono text-sky-300 uppercase">Gender</span>
@@ -331,7 +449,7 @@ export class PartyCreatorUI {
                       <button
                         data-icon-id="${idx}"
                         type="button"
-                        title="#${idx}: ${label}"
+                        title="#${idx}: ${escapeHtmlAttr(label)}"
                         class="group relative aspect-square rounded p-1 flex items-center justify-center border transition cursor-pointer ${
                           selected
                             ? 'bg-amber-400/25 border-amber-300 ring-2 ring-amber-400 shadow-md shadow-amber-500/25'
@@ -340,7 +458,7 @@ export class PartyCreatorUI {
                       >
                         <img
                           src="${getIconUrl(idx, 'ready')}"
-                          alt="${label}"
+                          alt="${escapeHtmlAttr(label)}"
                           class="w-9 h-9 object-contain"
                           style="image-rendering:pixelated"
                         />
@@ -351,108 +469,168 @@ export class PartyCreatorUI {
               </div>
             </div>
 
-            <!-- Ability Scores (Best of six 3d6) -->
-            <div class="bg-slate-950/75 border border-slate-800 rounded-lg p-3">
-              <div class="flex items-center justify-between mb-2">
-                <span class="text-xs font-mono font-bold text-amber-300 uppercase">Attributes (Best of Six 3d6 + Race Adj)</span>
+            <!-- Ability Scores + Live Combat Sheet Preview (HP, AC, THAC0, Move) -->
+            <div class="bg-slate-950/75 border border-slate-800 rounded-lg p-3.5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-mono font-bold text-amber-300 uppercase">Attributes &amp; Live Combat Stats (Level 2 Starting Roll)</span>
                 <button id="btn-reroll" type="button" class="px-2.5 py-1 rounded bg-sky-900/70 hover:bg-sky-800 border border-sky-400/50 text-[11px] font-mono text-sky-200 cursor-pointer">
-                  REROLL STATS
+                  🎲 REROLL STATS &amp; HP
                 </button>
               </div>
               <div class="grid grid-cols-7 gap-2 text-center">
                 ${ABILITY_LABELS.map(
                   (lbl, i) => `
-                    <div class="rounded bg-slate-900 border border-slate-700/80 py-1.5">
+                    <div class="rounded bg-slate-900 border border-slate-700/80 py-1.5" title="${escapeHtmlAttr(ABILITY_FULL_NAMES[i])}">
                       <div class="text-[10px] font-mono text-slate-400">${lbl}</div>
                       <div class="text-lg font-black text-white">${this.draftAbilities[i]}</div>
                     </div>
                   `
                 ).join('')}
               </div>
+
+              <!-- Classic Gold Box Derived Vitals (HP, AC, THAC0, Move, Modifiers) -->
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 border-t border-slate-800/80 font-mono">
+                <div class="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2" title="Rolled from 2× best-of-two d${activeCareer.hitDie} rolls plus CON bonus (${formatSigned(conHpPerLevel)}/lvl). Reroll Stats re-rolls HP too.">
+                  <div class="text-[10px] text-emerald-300 uppercase tracking-wider">Starting HP</div>
+                  <div class="text-xl font-black text-emerald-200">${this.draftHpMax} <span class="text-[10px] font-normal text-emerald-400/90">(${minStartingHp}–${maxStartingHp})</span></div>
+                  <div class="text-[10px] text-slate-400">2×d${activeCareer.hitDie} ${formatSigned(conHpPerLevel * 2)} CON</div>
+                </div>
+                <div class="rounded-lg bg-sky-950/40 border border-sky-500/45 px-3 py-2" title="Classic Gold Box Armor Class (lower is better). Includes starting ${escapeHtmlAttr(readiedArmor?.name ?? 'Armor')} and DEX adjustment (${formatSigned(-dexAcAdj)} AC).">
+                  <div class="text-[10px] text-sky-300 uppercase tracking-wider">Armor Class</div>
+                  <div class="text-xl font-black text-sky-200">AC ${armoredAc} <span class="text-[10px] font-normal text-slate-400">(Unarm. ${unarmoredAc})</span></div>
+                  <div class="text-[10px] text-slate-400">Lower = harder to hit</div>
+                </div>
+                <div class="rounded-lg bg-amber-950/35 border border-amber-500/45 px-3 py-2" title="Classic THAC0 (roll needed on d20 to hit AC 0; lower is better). Shows melee (STR) and ranged (DEX) hit modifiers.">
+                  <div class="text-[10px] text-amber-300 uppercase tracking-wider">THAC0 / Hit</div>
+                  <div class="text-xl font-black text-amber-200">${thac0}</div>
+                  <div class="text-[10px] text-slate-400">Melee ${formatSigned(strHit)}/${formatSigned(strDmg)} • Rng ${formatSigned(dexHit)}</div>
+                </div>
+                <div class="rounded-lg bg-slate-900 border border-slate-700/80 px-3 py-2" title="Base combat movement rate per round and starting NEO credits.">
+                  <div class="text-[10px] text-slate-300 uppercase tracking-wider">Move / Gear</div>
+                  <div class="text-xl font-black text-white">MV ${activeRace.baseMove}</div>
+                  <div class="text-[10px] text-slate-400">1000 CR • ${escapeHtmlAttr(readiedArmor?.name ?? 'Std Armor')}</div>
+                </div>
+              </div>
             </div>
 
-            <!-- Skills Allocation (T3-18 & T3-19 verified) -->
-            <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <div class="md:col-span-5 bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-1.5">
-                <div class="flex justify-between text-xs font-mono">
+            <!-- Live Skill Briefing Inspector (updates on hover/focus of any skill) -->
+            <div id="skill-briefing-bar" class="rounded-lg bg-slate-950/90 border border-amber-400/45 px-3.5 py-2.5">
+              ${this.renderSkillBriefingHtml(this.inspectedSkillId, activeCareer.id, bonusSkillSet)}
+            </div>
+
+            <!-- Skills Allocation (Full non-truncated names + inline role hints + tooltips) -->
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-3">
+              <!-- Career Skills -->
+              <div class="xl:col-span-5 bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2 text-xs font-mono border-b border-slate-800 pb-1.5">
                   <span class="text-amber-300 font-bold">CAREER SKILLS</span>
-                  <span class="text-sky-300">${this.careerPointsLeft} PTS LEFT</span>
+                  <span class="text-sky-300 font-bold">${this.careerPointsLeft} PTS LEFT</span>
                 </div>
-                ${careerSkillIds
-                  .map((sid) => {
-                    const def = this.rules.skills.find((s) => s.id === sid);
-                    const val = this.draftSkills[sid] ?? 0;
-                    const freeBonus = bonusSkillSet.has(sid) ? 10 : 0;
-                    const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, sid, activeCareer.id);
-                    const prereqHint = prereqOk ? '' : formatSkillPrerequisiteHint(this.rules, sid, activeCareer.id);
-                    const canInc = prereqOk && val < 30 && this.careerPointsLeft >= 5;
-                    const canDec = val >= 5;
-                    const labelTitle = prereqOk
-                      ? def?.name ?? String(sid)
-                      : `${def?.name ?? sid} — ${prereqHint}`;
-                    const incTitle = prereqOk
-                      ? val >= 30
-                        ? 'Max starting allocation (30)'
-                        : this.careerPointsLeft < 5
-                        ? 'No career skill points remaining'
-                        : 'Add +5 skill points'
-                      : prereqHint;
-                    return `
-                      <div class="flex items-center justify-between gap-1 text-xs py-0.5 border-b border-slate-800/70">
-                        <div class="flex items-center gap-1 min-w-0">
-                          <span class="truncate ${prereqOk ? 'text-slate-200' : 'text-slate-500'}" title="${escapeHtmlAttr(labelTitle)}">
-                            ${def?.name ?? sid}${freeBonus > 0 ? ' <span class="text-[9px] font-mono text-emerald-400">+10</span>' : ''}
-                          </span>
-                          ${
-                            !prereqOk
-                              ? `<span class="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold shrink-0" title="${escapeHtmlAttr(prereqHint)}">REQ</span>`
-                              : ''
-                          }
+                <div class="space-y-1.5 max-h-80 overflow-y-auto pr-1">
+                  ${careerSkillIds
+                    .map((sid) => {
+                      const def = this.rules.skills.find((s) => s.id === sid);
+                      if (!def) return '';
+                      const info = getSkillInfo(sid);
+                      const tagCls = SKILL_TAG_STYLES[info.tag];
+                      const val = this.draftSkills[sid] ?? 0;
+                      const freeBonus = bonusSkillSet.has(sid) ? 10 : 0;
+                      const effTotal = this.computeLiveSkillTotal(def, bonusSkillSet);
+                      const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, sid, activeCareer.id);
+                      const prereqHint = prereqOk ? '' : formatSkillPrerequisiteHint(this.rules, sid, activeCareer.id);
+                      const canInc = prereqOk && val < 30 && this.careerPointsLeft >= 5;
+                      const canDec = val >= 5;
+                      const fullTooltip = prereqOk
+                        ? `${def.name} (${def.ability}) — ${info.description}`
+                        : `${def.name} (${def.ability}) — ${prereqHint}. ${info.description}`;
+                      const incTitle = prereqOk
+                        ? val >= 30
+                          ? 'Max starting allocation (30)'
+                          : this.careerPointsLeft < 5
+                          ? 'No career skill points remaining'
+                          : 'Add +5 skill points'
+                        : prereqHint;
+                      return `
+                        <div
+                          data-skill-inspect="${sid}"
+                          tabindex="0"
+                          title="${escapeHtmlAttr(fullTooltip)}"
+                          class="flex items-start justify-between gap-2 px-2 py-1.5 rounded-md border transition ${
+                            val > 0
+                              ? 'bg-amber-950/25 border-amber-400/45'
+                              : 'bg-slate-900/50 border-slate-800/80 hover:border-sky-400/50'
+                          }"
+                        >
+                          <div class="min-w-0 flex-1 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-1.5 leading-snug">
+                              <span class="text-xs font-semibold ${prereqOk ? 'text-slate-100' : 'text-slate-500'}">
+                                ${escapeHtmlAttr(def.name)}
+                              </span>
+                              <span class="text-[9px] font-mono text-slate-400">${def.ability}</span>
+                              <span class="px-1 py-0.2 rounded border text-[8px] font-mono font-bold ${tagCls}">${info.tag}</span>
+                              ${freeBonus > 0 ? '<span class="text-[9px] font-mono text-emerald-400 font-bold">+10</span>' : ''}
+                              ${
+                                !prereqOk
+                                  ? `<span class="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold" title="${escapeHtmlAttr(prereqHint)}">REQ</span>`
+                                  : ''
+                              }
+                            </div>
+                            <div class="text-[10px] text-slate-400 leading-snug">${escapeHtmlAttr(info.shortHint)}</div>
+                          </div>
+                          <div class="flex flex-col items-end gap-0.5 shrink-0 font-mono">
+                            <div class="flex items-center gap-1">
+                              <button data-sk-dec="${sid}" data-sk-pool="career" type="button" ${
+                                canDec ? '' : 'disabled'
+                              } class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer text-xs">-</button>
+                              <span class="w-6 text-center text-xs ${val > 0 ? 'text-amber-300 font-bold' : 'text-slate-400'}">${val}</span>
+                              <button data-sk-inc="${sid}" data-sk-pool="career" type="button" ${
+                                canInc ? '' : 'disabled'
+                              } title="${escapeHtmlAttr(incTitle)}" class="w-5 h-5 rounded bg-slate-800 hover:bg-sky-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer text-xs">+</button>
+                            </div>
+                            <div class="text-[9px] ${effTotal > 0 ? 'text-emerald-400' : 'text-slate-600'}">
+                              ${effTotal > 0 ? `${effTotal}%` : '—'}
+                            </div>
+                          </div>
                         </div>
-                        <div class="flex items-center gap-1.5 font-mono shrink-0">
-                          <button data-sk-dec="${sid}" data-sk-pool="career" type="button" ${
-                            canDec ? '' : 'disabled'
-                          } class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:hover:bg-slate-800 disabled:cursor-not-allowed cursor-pointer">-</button>
-                          <span class="w-6 text-center text-amber-200">${val}</span>
-                          <button data-sk-inc="${sid}" data-sk-pool="career" type="button" ${
-                            canInc ? '' : 'disabled'
-                          } title="${escapeHtmlAttr(incTitle)}" class="w-5 h-5 rounded bg-slate-800 hover:bg-sky-700 disabled:opacity-35 disabled:hover:bg-slate-800 disabled:cursor-not-allowed cursor-pointer">+</button>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')}
+                      `;
+                    })
+                    .join('')}
+                </div>
               </div>
 
-              <div class="md:col-span-7 bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-2">
-                <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                  <span class="text-sky-300 font-bold">GENERAL SKILLS (${this.generalSlotsUsed}/7 • ${generalSkills.length}/${allGeneralSkills.length})</span>
-                  <span class="text-amber-300">${this.generalPointsLeft} PTS LEFT</span>
+              <!-- General Skills (Full-width non-truncated rows with inline utility hints) -->
+              <div class="xl:col-span-7 bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono border-b border-slate-800 pb-1.5">
+                  <span class="text-sky-300 font-bold">GENERAL SKILLS (${this.generalSlotsUsed}/7 SLOTS • ${generalSkills.length}/${allGeneralSkills.length})</span>
+                  <span class="text-amber-300 font-bold">${this.generalPointsLeft} PTS LEFT</span>
                 </div>
                 <input
                   id="inp-general-skill-filter"
                   type="search"
-                  value="${this.generalSkillFilter.replace(/"/g, '&quot;')}"
-                  placeholder="Filter all ${allGeneralSkills.length} general skills (name or ability)..."
+                  value="${escapeHtmlAttr(this.generalSkillFilter)}"
+                  placeholder="Filter ${allGeneralSkills.length} general skills by name, stat (DEX/INT), or role (combat, space, explore)..."
                   aria-label="Filter general skills"
-                  class="w-full rounded bg-slate-900 border border-slate-700 focus:border-sky-400 px-2.5 py-1 text-[11px] font-mono text-slate-100 outline-none"
+                  class="w-full rounded bg-slate-900 border border-slate-700 focus:border-sky-400 px-2.5 py-1.5 text-xs font-mono text-slate-100 outline-none"
                 />
-                <div class="max-h-60 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-x-2 gap-y-1">
+                <div class="max-h-80 overflow-y-auto pr-1 space-y-1.5">
                   ${
                     generalSkills.length === 0
-                      ? `<div class="sm:col-span-2 text-center text-[11px] font-mono text-slate-500 py-4">No matching general skills.</div>`
+                      ? `<div class="text-center text-xs font-mono text-slate-500 py-6">No matching general skills.</div>`
                       : generalSkills
                           .map((def) => {
+                            const info = getSkillInfo(def.id);
+                            const tagCls = SKILL_TAG_STYLES[info.tag];
                             const val = this.draftSkills[def.id] ?? 0;
                             const freeBonus = bonusSkillSet.has(def.id) ? 10 : 0;
+                            const effTotal = this.computeLiveSkillTotal(def, bonusSkillSet);
                             const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, def.id, activeCareer.id);
                             const prereqHint = prereqOk ? '' : formatSkillPrerequisiteHint(this.rules, def.id, activeCareer.id);
                             const slotBlocked = val === 0 && this.generalSlotsUsed >= 7;
                             const canInc = prereqOk && !slotBlocked && val < 30 && this.generalPointsLeft >= 5;
                             const canDec = val >= 5;
-                            const labelTitle = prereqOk
-                              ? `${def.name} (${def.ability})`
-                              : `${def.name} (${def.ability}) — ${prereqHint}`;
+                            const fullTooltip = prereqOk
+                              ? `${def.name} (${def.ability}) — ${info.description}`
+                              : `${def.name} (${def.ability}) — ${prereqHint}. ${info.description}`;
                             const incTitle = prereqOk
                               ? slotBlocked
                                 ? 'All 7 general skill slots used'
@@ -463,29 +641,55 @@ export class PartyCreatorUI {
                                 : 'Add +5 skill points'
                               : prereqHint;
                             return `
-                              <div class="flex items-center justify-between gap-1 text-[11px] py-0.5 px-1.5 rounded border ${
-                                val > 0 ? 'bg-sky-950/40 border-sky-400/40' : 'border-slate-800/70'
-                              }">
-                                <div class="flex items-center gap-1 min-w-0">
-                                  <span class="truncate ${prereqOk ? 'text-slate-200' : 'text-slate-500'}" title="${escapeHtmlAttr(labelTitle)}">
-                                    ${def.name} <span class="text-[9px] text-slate-500">${def.ability}</span>${
-                                      freeBonus > 0 ? ' <span class="text-[9px] font-mono text-emerald-400">+10</span>' : ''
+                              <div
+                                data-skill-inspect="${def.id}"
+                                tabindex="0"
+                                title="${escapeHtmlAttr(fullTooltip)}"
+                                class="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-md border transition ${
+                                  val > 0
+                                    ? 'bg-sky-950/40 border-sky-400/50'
+                                    : 'bg-slate-900/45 border-slate-800/80 hover:border-sky-400/50'
+                                }"
+                              >
+                                <div class="min-w-0 flex-1 space-y-0.5">
+                                  <div class="flex flex-wrap items-center gap-1.5 leading-snug">
+                                    <span class="text-xs font-semibold ${prereqOk ? 'text-slate-100' : 'text-slate-500'}">
+                                      ${escapeHtmlAttr(def.name)}
+                                    </span>
+                                    <span class="text-[9px] font-mono text-slate-400">${def.ability}</span>
+                                    <span class="px-1 py-0.2 rounded border text-[8px] font-mono font-bold ${tagCls}">${info.tag}</span>
+                                    ${
+                                      freeBonus > 0
+                                        ? '<span class="text-[9px] font-mono text-emerald-400 font-bold">+10</span>'
+                                        : ''
                                     }
-                                  </span>
-                                  ${
-                                    !prereqOk
-                                      ? `<span class="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold shrink-0" title="${escapeHtmlAttr(prereqHint)}">REQ</span>`
-                                      : ''
-                                  }
+                                    ${
+                                      !prereqOk
+                                        ? `<span class="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold" title="${escapeHtmlAttr(prereqHint)}">REQ</span>`
+                                        : ''
+                                    }
+                                  </div>
+                                  <div class="text-[10px] text-slate-400 leading-snug">
+                                    ${escapeHtmlAttr(info.shortHint)}${
+                                      !prereqOk && prereqHint
+                                        ? ` <span class="text-amber-300/90">(${escapeHtmlAttr(prereqHint)})</span>`
+                                        : ''
+                                    }
+                                  </div>
                                 </div>
-                                <div class="flex items-center gap-1 font-mono shrink-0">
-                                  <button data-sk-dec="${def.id}" data-sk-pool="general" type="button" ${
-                                    canDec ? '' : 'disabled'
-                                  } class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:hover:bg-slate-800 disabled:cursor-not-allowed cursor-pointer">-</button>
-                                  <span class="w-5 text-center ${val > 0 ? 'text-amber-300 font-bold' : 'text-sky-200'}">${val}</span>
-                                  <button data-sk-inc="${def.id}" data-sk-pool="general" type="button" ${
-                                    canInc ? '' : 'disabled'
-                                  } title="${escapeHtmlAttr(incTitle)}" class="w-5 h-5 rounded bg-slate-800 hover:bg-sky-700 disabled:opacity-35 disabled:hover:bg-slate-800 disabled:cursor-not-allowed cursor-pointer">+</button>
+                                <div class="flex flex-col items-end gap-0.5 shrink-0 font-mono">
+                                  <div class="flex items-center gap-1">
+                                    <button data-sk-dec="${def.id}" data-sk-pool="general" type="button" ${
+                                      canDec ? '' : 'disabled'
+                                    } class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer text-xs">-</button>
+                                    <span class="w-6 text-center text-xs ${val > 0 ? 'text-amber-300 font-bold' : 'text-sky-200/80'}">${val}</span>
+                                    <button data-sk-inc="${def.id}" data-sk-pool="general" type="button" ${
+                                      canInc ? '' : 'disabled'
+                                    } title="${escapeHtmlAttr(incTitle)}" class="w-5 h-5 rounded bg-slate-800 hover:bg-sky-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer text-xs">+</button>
+                                  </div>
+                                  <div class="text-[9px] ${effTotal > 0 ? 'text-emerald-400' : 'text-slate-600'}">
+                                    ${effTotal > 0 ? `${effTotal}%` : '—'}
+                                  </div>
                                 </div>
                               </div>
                             `;
@@ -506,10 +710,10 @@ export class PartyCreatorUI {
       </div>
     `;
 
-    this.bindEvents();
+    this.bindEvents(activeCareer.id, bonusSkillSet);
   }
 
-  private bindEvents(): void {
+  private bindEvents(activeCareerId: number, bonusSkillSet: Set<number>): void {
     this.container.querySelector('#inp-name')?.addEventListener('input', (e) => {
       this.draftName = sanitizeCharacterName((e.target as HTMLInputElement).value);
     });
@@ -548,17 +752,36 @@ export class PartyCreatorUI {
       const race = this.rules.races.find((r) => r.id === this.draftRaceId) ?? this.rules.races[0];
       const career = this.rules.careers.find((c) => c.id === this.draftCareerId) ?? this.rules.careers[0];
       this.draftAbilities = rollAbilityScores(race, career);
+      this.draftHpMax = rollStartingHp(this.rules, career, this.draftAbilities[2], 2);
       this.render();
+    });
+
+    // Live Skill Briefing hover/focus update (no full re-render needed!)
+    const briefingEl = this.container.querySelector<HTMLElement>('#skill-briefing-bar');
+    const updateBriefing = (sid: number) => {
+      if (this.inspectedSkillId === sid) return;
+      this.inspectedSkillId = sid;
+      if (briefingEl) {
+        briefingEl.innerHTML = this.renderSkillBriefingHtml(sid, activeCareerId, bonusSkillSet);
+      }
+    };
+    this.container.querySelectorAll<HTMLElement>('[data-skill-inspect]').forEach((row) => {
+      const sid = Number(row.dataset.skillInspect);
+      row.addEventListener('mouseenter', () => updateBriefing(sid));
+      row.addEventListener('focus', () => updateBriefing(sid));
+      row.addEventListener('click', () => updateBriefing(sid));
     });
 
     // Skill point buttons (T3-18 FIX: generalSlotsUsed ONLY modified on general pool!)
     this.container.querySelectorAll<HTMLButtonElement>('[data-sk-inc]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const sid = Number(btn.dataset.skInc);
         const pool = btn.dataset.skPool;
         const cur = this.draftSkills[sid] ?? 0;
         if (cur >= 30) return;
         if (!checkSkillPrerequisites(this.rules, this.draftSkills, sid, this.draftCareerId)) return;
+        this.inspectedSkillId = sid;
         if (pool === 'career') {
           if (this.careerPointsLeft < 5) return;
           this.careerPointsLeft -= 5;
@@ -590,11 +813,13 @@ export class PartyCreatorUI {
     });
 
     this.container.querySelectorAll<HTMLButtonElement>('[data-sk-dec]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const sid = Number(btn.dataset.skDec);
         const pool = btn.dataset.skPool;
         const cur = this.draftSkills[sid] ?? 0;
         if (cur < 5) return;
+        this.inspectedSkillId = sid;
         const next = cur - 5;
         if (next === 0) {
           delete this.draftSkills[sid];

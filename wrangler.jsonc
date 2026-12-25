@@ -1,11 +1,20 @@
 {
   "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/schema.json",
   "name": "buck-rogers-remake",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-04-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/hd_assets/*"]
   },
+  "r2_buckets": [
+    {
+      "binding": "HD_ASSETS",
+      "bucket_name": "buck-rogers-hd-assets"
+    }
+  ],
   "routes": [
     {
       "pattern": "buckrogers.smexagon.io",
@@ -13,6 +22,9 @@
     }
   ],
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
   }
 }

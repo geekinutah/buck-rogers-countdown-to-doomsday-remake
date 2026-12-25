@@ -537,12 +537,16 @@ export function createNewCharacter(
     iconId?: number;
     portraitIndex?: number;
     weaponSpec?: number;
+    hpMaxOverride?: number;
   }
 ): Character {
   const race = rules.races.find((r) => r.id === opts.raceId) ?? rules.races[0];
   const career = rules.careers.find((c) => c.id === opts.careerId) ?? rules.careers[0];
   const abilities = opts.abilities ?? rollAbilityScores(race, career);
-  const hpMax = rollStartingHp(rules, career, abilities[2], 2);
+  const hpMax =
+    typeof opts.hpMaxOverride === 'number' && opts.hpMaxOverride >= 1
+      ? Math.round(opts.hpMaxOverride)
+      : rollStartingHp(rules, career, abilities[2], 2);
 
   const startingSkills: Record<number, number> = { ...(opts.skills ?? {}) };
   if (Object.keys(startingSkills).length === 0) {

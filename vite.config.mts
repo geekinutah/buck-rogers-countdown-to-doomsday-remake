@@ -13,13 +13,15 @@ function stripRemoteHdAssetsPlugin(): Plugin {
     name: 'strip-remote-hd-assets',
     apply: 'build',
     closeBundle() {
-      const remoteBase = (process.env.VITE_ASSET_BASE_URL ?? '').trim();
-      if (!remoteBase) return;
+      const strip =
+        process.env.STRIP_HD_ASSETS === '1' ||
+        Boolean((process.env.VITE_ASSET_BASE_URL ?? '').trim());
+      if (!strip) return;
       const distHdAssets = path.resolve(__dirname, 'dist/hd_assets');
       if (fs.existsSync(distHdAssets)) {
         fs.rmSync(distHdAssets, { recursive: true, force: true });
         console.log(
-          `[strip-remote-hd-assets] Removed dist/hd_assets (served from ${remoteBase})`
+          `[strip-remote-hd-assets] Removed dist/hd_assets (served from private R2 binding / remote base)`
         );
       }
     },

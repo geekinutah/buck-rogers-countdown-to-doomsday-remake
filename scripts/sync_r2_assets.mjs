@@ -19,7 +19,10 @@ import { execFileSync, spawn } from 'node:child_process';
 const BUCKET = process.env.R2_BUCKET || 'buck-rogers-hd-assets';
 const ASSETS_DIR = path.resolve('public/hd_assets');
 const CACHE_PATH = path.resolve('.vault/r2-sync-cache.json');
-const CONCURRENCY = Number(process.env.R2_SYNC_CONCURRENCY || 8);
+const CONCURRENCY = Number(process.env.R2_SYNC_CONCURRENCY || 4);
+const PACING_MS = Number(process.env.R2_SYNC_PACING_MS || 220);
+const LOCAL_WRANGLER = path.resolve('node_modules/.bin/wrangler');
+const USE_LOCAL_WRANGLER = fs.existsSync(LOCAL_WRANGLER);
 
 const CONTENT_TYPES = {
   '.mp4': 'video/mp4',
@@ -54,8 +57,10 @@ function sha256File(filePath) {
 
 function runWrangler(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn('npx', ['--yes', 'wrangler', ...args], {
-      env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' },
+    const cmd = USE_LOCAL_WRANGLER ? LOCAL_WRANGLER : 'npx';
+    const fullArgs = USE_LOCAL_WRANGLER ? args : ['--yes', 'wrangler', ...args];
+    const child = spawn(cmd, fullArgs, {
+      env: { ...process.env, CI: 'true', WRANGLER_HIDE_BANNER: 'true' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -67,16 +72,35 @@ function runWrangler(args) {
   });
 }
 
+async function putWithRetry(args, maxAttempts = 6) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await runWrangler(args);
+      if (PACING_MS > 0) await new Promise((r) => setTimeout(r, PACING_MS));
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < maxAttempts) {
+        const is429 = String(e?.message || '').includes('429');
+        const waitMs = is429 ? Math.min(30000, attempt * 4000) : attempt * 1500;
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function main() {
   if (!fs.existsSync(ASSETS_DIR)) {
     console.error(`Missing ${ASSETS_DIR}`);
     process.exit(1);
   }
 
-  // Ensure bucket exists
+  // Ensure bucket exists (non-interactive via CI=true)
   try {
     execFileSync('npx', ['--yes', 'wrangler', 'r2', 'bucket', 'create', BUCKET], {
-      env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' },
+      env: { ...process.env, CI: 'true', WRANGLER_HIDE_BANNER: 'true' },
       stdio: 'pipe',
     });
     console.log(`[r2-sync] Created R2 bucket "${BUCKET}".`);
@@ -130,7 +154,7 @@ async function main() {
       const ext = path.extname(item.fullPath).toLowerCase();
       const ct = CONTENT_TYPES[ext] || 'application/octet-stream';
       try {
-        await runWrangler([
+        await putWithRetry([
           'r2',
           'object',
           'put',
@@ -140,12 +164,12 @@ async function main() {
           '--content-type',
           ct,
           '--cache-control',
-          'public, max-age=31536000, immutable',
+          'private, max-age=86400',
           '--remote',
         ]);
         cache[item.key] = item.hash;
         uploaded++;
-        if (uploaded % 25 === 0 || uploaded === queue.length) {
+        if (uploaded % 100 === 0 || uploaded === queue.length) {
           saveCache();
           console.log(`[r2-sync] Uploaded ${uploaded}/${queue.length} (${item.key})`);
         }
