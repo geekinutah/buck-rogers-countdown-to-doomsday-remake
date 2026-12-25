@@ -63,6 +63,8 @@ export interface Combatant {
   hasActed: boolean;
   hasMoved: boolean;
   isGuarding: boolean;
+  playerControlled?: boolean; // OG b(0xD7) === 0: true for party operatives & Leadership-led allies
+  ledByName?: string; // Name of party operative who led this allied NPC via Leadership (skill 73)
   jetpackBoostedRound?: number;
   iconDim?: number;
   footprint?: Array<[number, number]>;
@@ -130,6 +132,8 @@ export interface CombatState {
   tacticsSides: [boolean, boolean]; // T3-09: both cleared on CombatDoneCleanup
   enemyInitialHp: number;
   companionsPlayerControlled: boolean;
+  leadershipResults: Array<{ leaderName: string; allyName: string }>;
+  unledAllies: string[];
   stalemateReached?: boolean;
   lastGuardReactions?: GuardReactionResult[];
   log: CombatLogEntry[];
@@ -886,10 +890,15 @@ function buildEnemyCharacter(
   idx: number,
   difficulty: DifficultyLevel = 2
 ): Character {
+  const isAlly: boolean = m.side === 0;
+  const side: 0 | 1 = isAlly ? 0 : 1;
   const baseHpMax = Math.max(8, m.hpMax);
   const baseHpCur = Math.max(8, m.hpCurrent || m.hpMax);
-  const scaledHpMax = Math.max(1, Math.floor(((difficulty + 2) * baseHpMax) / 4));
-  const scaledHpCur = Math.min(scaledHpMax, Math.max(1, Math.floor(((difficulty + 2) * baseHpCur) / 4)));
+  // OG interp.cpp:402: only side==1 (hostile) monsters scale HP by difficulty; side==0 allies keep full HP
+  const scaledHpMax = isAlly ? baseHpMax : Math.max(1, Math.floor(((difficulty + 2) * baseHpMax) / 4));
+  const scaledHpCur = isAlly
+    ? Math.min(scaledHpMax, baseHpCur)
+    : Math.min(scaledHpMax, Math.max(1, Math.floor(((difficulty + 2) * baseHpCur) / 4)));
 
   const skills: Record<number, number> = {};
   if (m.skills) {
@@ -902,7 +911,7 @@ function buildEnemyCharacter(
   }
 
   return {
-    uid: `mon_${m.id}_${idx}_${Date.now()}`,
+    uid: `mon_${m.id}_${idx}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     name: `${m.name} #${idx + 1}`,
     gender: 'male',
     raceId: m.race,
@@ -922,29 +931,40 @@ function buildEnemyCharacter(
     hpCurrent: scaledHpCur,
     negativeHp: 0,
     xp: 0,
-    credits: m.credits,
+    credits: isAlly ? 0 : m.credits,
     baseMove: m.baseMove || 12,
     baseAC: 60 - (m.baseAC || 10),
     iconId: m.iconId % 36,
     portraitId: m.iconId % 36,
-    portraitTheme: {
-      suitPrimary: '#7f1d1d',
-      suitTrim: '#f59e0b',
-      hairColor: '#111827',
-      skinTone: '#cbd5e1',
-      visorAccent: '#ef4444',
-      callsign: `HOSTILE-${idx + 1}`,
-      hairStyle: 0,
-    },
+    portraitTheme: isAlly
+      ? {
+          suitPrimary: '#0c4a6e',
+          suitTrim: '#38bdf8',
+          hairColor: '#1e293b',
+          skinTone: '#e2e8f0',
+          visorAccent: '#34d399',
+          callsign: `ALLY-${idx + 1}`,
+          hairStyle: 0,
+        }
+      : {
+          suitPrimary: '#7f1d1d',
+          suitTrim: '#f59e0b',
+          hairColor: '#111827',
+          skinTone: '#cbd5e1',
+          visorAccent: '#ef4444',
+          callsign: `HOSTILE-${idx + 1}`,
+          hairStyle: 0,
+        },
     skills,
     weaponSpecializations: [],
     inventory: m.gear.map((g) => ({ ...g })),
     stash: [],
     effects: m.effects.map((e) => ({ ...e })),
     status: 'Okay',
-    side: 1,
-    isCompanion: Boolean(m.isCompanion),
-    xpAward: m.xpAward || 150,
+    side,
+    isNpc: isAlly,
+    isCompanion: isAlly ? true : Boolean(m.isCompanion),
+    xpAward: isAlly ? 0 : m.xpAward || 150,
   };
 }
 
@@ -1231,8 +1251,36 @@ export function createCombatEncounter(
     };
 
     const baseDist = clamp(context.startDistance ?? 1, 1, 2);
+    const alliedMonsters = monsterTemplates.filter((m) => m.side === 0);
+    const enemyMonsters = monsterTemplates.filter((m) => m.side !== 0);
 
-    monsterTemplates.forEach((m, idx) => {
+    // Spawn side==0 combat-attached allies (e.g., NEO Warriors, Desert Runners, Lowlanders, Acid Frogs) on party flank!
+    alliedMonsters.forEach((m, idx) => {
+      const allyChar = buildEnemyCharacter(rules, m, idx, difficulty);
+      const iconDim = m.iconDim || 1;
+      const footprint = getFootprintForIconDim(iconDim);
+      const slot = claimSlot(partyCandidates, footprint) ?? claimSlot(partyCandidates) ?? { x: cx0 + 1, y: cy0 + 1 };
+      partyPositions.push(slot);
+      const dexInit = abilityLookup(rules.abilityTables.dexMissileAdj, allyChar.abilities[1]);
+      combatants.push({
+        character: allyChar,
+        x: slot.x,
+        y: slot.y,
+        facing: partyFacing8,
+        initiative: Math.max(2, dexInit + rollDice(1, 10) + 1),
+        tiebreak: rollDice(1, 127),
+        mpRemaining: recalcMovement(rules, allyChar, items) * 2,
+        attacksRemaining: 1,
+        hasActed: false,
+        hasMoved: false,
+        isGuarding: false,
+        iconDim: footprint.length > 1 ? iconDim : 1,
+        footprint,
+        unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
+      });
+    });
+
+    enemyMonsters.forEach((m, idx) => {
       const enemyChar = buildEnemyCharacter(rules, m, idx, difficulty);
       const iconDim = m.iconDim || 1;
       let footprint = getFootprintForIconDim(iconDim);
@@ -1413,8 +1461,39 @@ export function createCombatEncounter(
     }
     if (approachDirs.length === 0) approachDirs.push(partyFacing);
     const engDist = clamp((context?.startDistance ?? 1) * 4 + 4, 5, 10);
+    const wildAllies = monsterTemplates.filter((m) => m.side === 0);
+    const wildEnemies = monsterTemplates.filter((m) => m.side !== 0);
 
-    monsterTemplates.forEach((m, idx) => {
+    wildAllies.forEach((m, idx) => {
+      const allyChar = buildEnemyCharacter(rules, m, idx, difficulty);
+      const iconDim = m.iconDim || 1;
+      const footprint = getFootprintForIconDim(iconDim);
+      const slotIdx = livingParty.length + idx;
+      const rank = Math.floor(slotIdx / 3);
+      const col = (slotIdx % 3) - 1;
+      const tx = partyAnchorX - fdx * rank * 2 + rdx * col * 2;
+      const ty = partyAnchorY - fdy * rank * 2 + rdy * col * 2;
+      const slot = pickWildSlot(tx, ty, 0, footprint);
+      const dexInit = abilityLookup(rules.abilityTables.dexMissileAdj, allyChar.abilities[1]);
+      combatants.push({
+        character: allyChar,
+        x: slot.x,
+        y: slot.y,
+        facing: partyFacing8,
+        initiative: Math.max(2, dexInit + rollDice(1, 10) + 1),
+        tiebreak: rollDice(1, 127),
+        mpRemaining: recalcMovement(rules, allyChar, items) * 2,
+        attacksRemaining: 1,
+        hasActed: false,
+        hasMoved: false,
+        isGuarding: false,
+        iconDim,
+        footprint,
+        unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
+      });
+    });
+
+    wildEnemies.forEach((m, idx) => {
       const enemyChar = buildEnemyCharacter(rules, m, idx, difficulty);
       const iconDim = m.iconDim || 1;
       const footprint = getFootprintForIconDim(iconDim);
@@ -1498,7 +1577,48 @@ export function createCombatEncounter(
       });
     });
 
-    monsterTemplates.forEach((m, idx) => {
+    const legAllies = monsterTemplates.filter((m) => m.side === 0);
+    const legEnemies = monsterTemplates.filter((m) => m.side !== 0);
+
+    legAllies.forEach((m, idx) => {
+      const allyChar = buildEnemyCharacter(rules, m, idx, difficulty);
+      const iconDim = m.iconDim || 1;
+      const footprint = getFootprintForIconDim(iconDim);
+      let ax = 4 + (idx % 2);
+      let ay = 2 + Math.floor(idx / 2) * 3;
+      if (!fitsLegacy(ax, ay, footprint)) {
+        let found = false;
+        for (let sx = 1; sx <= 7 && !found; sx++) {
+          for (let sy = 1; sy < ARENA_H - 1 && !found; sy++) {
+            if (fitsLegacy(sx, sy, footprint)) {
+              ax = sx;
+              ay = sy;
+              found = true;
+            }
+          }
+        }
+      }
+      for (const [fx, fy] of footprint) legacyOccupied.add(`${ax + fx},${ay + fy}`);
+      const dexInit = abilityLookup(rules.abilityTables.dexMissileAdj, allyChar.abilities[1]);
+      combatants.push({
+        character: allyChar,
+        x: ax,
+        y: ay,
+        facing: 2, // East
+        initiative: Math.max(2, dexInit + rollDice(1, 10) + 1),
+        tiebreak: rollDice(1, 127),
+        mpRemaining: recalcMovement(rules, allyChar, items) * 2,
+        attacksRemaining: 1,
+        hasActed: false,
+        hasMoved: false,
+        isGuarding: false,
+        iconDim,
+        footprint,
+        unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
+      });
+    });
+
+    legEnemies.forEach((m, idx) => {
       const enemyChar = buildEnemyCharacter(rules, m, idx, difficulty);
       const iconDim = m.iconDim || 1;
       const footprint = getFootprintForIconDim(iconDim);
@@ -1539,35 +1659,88 @@ export function createCombatEncounter(
 
   const { tacticsSides, logs: tacticsLogs } = rollRoundInitiativeAndTactics(rules, combatants, 1);
 
-  // Pre-combat Leadership (skill 73) check for direct tactical control of allied companions (combat_rules.cpp:198-212)
-  let companionsPlayerControlled = true;
+  // Exact OG Game::leadership() pre-combat roll (combat.cpp:93-127, combat_rules.cpp:198-212):
+  // - Party operatives (side==0, !isCompanion, !isNpc) start playerControlled=true (d7=0).
+  // - Allied NPCs / companions (side==0, isCompanion||isNpc) & enemies (side==1) start playerControlled=false (d7=1).
+  // - For each active party operative with Leadership skill points > 0 (skill 73 / 0x49),
+  //   roll Difficulty 2 against every active unled allied NPC with INT > 3 and without EFFECT_ALLY_COVER (3).
+  // - On success, set playerControlled=true and log "<leader> leads <NPC>."
+  for (const u of combatants) {
+    u.playerControlled = u.character.side === 0 && !u.character.isCompanion && !u.character.isNpc;
+  }
+
+  const leadershipResults: Array<{ leaderName: string; allyName: string }> = [];
+  const unledAllies: string[] = [];
   const companionControlLogs: CombatLogEntry[] = [];
-  if (livingParty.some((ch) => Boolean(ch.isCompanion))) {
+  const alliedUnits = combatants.filter(
+    (u) => u.character.side === 0 && (u.character.isCompanion || u.character.isNpc) && isUnitActive(u.character)
+  );
+
+  if (alliedUnits.length > 0) {
     const leadershipSkillId = rules.skills.find((s) => /leadership/i.test(s.name))?.id ?? 73;
-    const playerOperatives = livingParty.filter((ch) => !ch.isCompanion && isUnitActive(ch));
-    let bestLeadershipScore = 0;
-    for (const op of playerOperatives) {
-      const score = getSkillTotal(rules, op, leadershipSkillId);
-      if (score > bestLeadershipScore) {
-        bestLeadershipScore = score;
+    const leaders = combatants.filter(
+      (u) =>
+        u.character.side === 0 &&
+        !u.character.isCompanion &&
+        !u.character.isNpc &&
+        isUnitActive(u.character) &&
+        (u.character.skills[leadershipSkillId] ?? 0) > 0
+    );
+
+    for (const leader of leaders) {
+      const leaderTotal = getSkillTotal(rules, leader.character, leadershipSkillId);
+      for (const ally of alliedUnits) {
+        const n = ally.character;
+        if (
+          ally.playerControlled ||
+          (n.abilities[3] ?? 10) <= 3 || // OG combat.cpp:106: INT <= 3 (e.g. Acid Frog) cannot be led
+          hasEffect(n, EFFECT_ALLY_COVER) // OG combat.cpp:107: effect 3 (e.g. Buck Rogers) cannot be led
+        ) {
+          continue;
+        }
+        if (evaluateSkillCheck(leaderTotal, 2).success) {
+          ally.playerControlled = true;
+          ally.ledByName = leader.character.name;
+          leadershipResults.push({
+            leaderName: leader.character.name,
+            allyName: n.name,
+          });
+        }
       }
     }
-    const leadPassed =
-      playerOperatives.length > 0 && evaluateSkillCheck(bestLeadershipScore, 2).success;
-    if (leadPassed) {
-      companionsPlayerControlled = true;
+
+    if (leadershipResults.length > 0) {
       companionControlLogs.push({
-        text: 'Leadership check PASSED — allied companions follow your direct tactical orders!',
-        tone: 'info',
+        text: 'USING LEADERSHIP SKILL:',
+        tone: 'victory',
       });
-    } else {
-      companionsPlayerControlled = false;
-      companionControlLogs.push({
-        text: 'Allied companions act autonomously under AI control.',
-        tone: 'info',
-      });
+      for (const res of leadershipResults) {
+        companionControlLogs.push({
+          text: `${res.leaderName} leads ${res.allyName}.`,
+          tone: 'victory',
+        });
+      }
+    }
+
+    for (const ally of alliedUnits) {
+      if (!ally.playerControlled) {
+        unledAllies.push(ally.character.name);
+        const reason =
+          (ally.character.abilities[3] ?? 10) <= 3
+            ? 'instinctive ally (cannot be led)'
+            : hasEffect(ally.character, EFFECT_ALLY_COVER)
+              ? 'independent commander'
+              : leaders.length === 0
+                ? 'no operative trained in Leadership'
+                : 'Leadership roll missed';
+        companionControlLogs.push({
+          text: `${ally.character.name} fights alongside you under AI control (${reason}).`,
+          tone: 'info',
+        });
+      }
     }
   }
+  const companionsPlayerControlled = alliedUnits.some((u) => Boolean(u.playerControlled));
 
   const enemyInitialHp = combatants
     .filter((c) => c.character.side === 1)
@@ -1602,6 +1775,8 @@ export function createCombatEncounter(
     tacticsSides,
     enemyInitialHp,
     companionsPlayerControlled,
+    leadershipResults,
+    unledAllies,
     log: [
       {
         text: arenaLabel,
@@ -3219,7 +3394,7 @@ export function performCombatIntimidate(
   return { success: true, soundCmd: 10, log };
 }
 
-function classifyConsumable(
+export function classifyConsumable(
   item: ItemTemplate,
   def?: ItemTypeDef
 ): 'medkit' | 'antidote' | 'stim' | null {
@@ -3330,6 +3505,70 @@ export function useCombatConsumable(
       : `${actor.character.name} applies ${itemName} to ${recCh.name} (+${actual} HP).`;
   state.log.push({ text: log, tone: 'info' });
   return { used: true, soundCmd: 10, log };
+}
+
+export function useOutOfCombatConsumable(
+  items: ItemsData,
+  actor: Character,
+  invIndex: number,
+  target?: Character
+): { used: boolean; log: string } {
+  const inv = actor.inventory;
+  if (invIndex < 0 || invIndex >= inv.length) {
+    return { used: false, log: `${actor.name}: Invalid item slot.` };
+  }
+  const item = inv[invIndex];
+  const def = items.itemTypes[item.itemType];
+  const kind = classifyConsumable(item, def);
+  if (!kind) {
+    return { used: false, log: `${item.name} is not a usable consumable.` };
+  }
+  const recipient = target ?? actor;
+  if (recipient.status === 'Dead') {
+    return { used: false, log: `${recipient.name} is beyond field medical aid — visit a Clinic.` };
+  }
+  if (kind === 'stim') {
+    return { used: false, log: `${item.name} is a combat booster (+6 MP, +1 Attack) — use during tactical combat!` };
+  }
+
+  const itemName = item.displayName ?? item.name;
+  if (kind === 'antidote') {
+    if (recipient.status !== 'Poisoned') {
+      return { used: false, log: `${recipient.name} is not poisoned.` };
+    }
+    if (item.quantity <= 1) inv.splice(invIndex, 1);
+    else item.quantity -= 1;
+    recipient.status = recipient.hpCurrent > 0 ? 'Okay' : 'Unconscious';
+    return {
+      used: true,
+      log: `${actor.name} administered ${itemName} to ${recipient.name} — Poison cured!`,
+    };
+  }
+
+  // Med-kit / heal
+  const wasDown =
+    recipient.status === 'Dying' || recipient.status === 'Unconscious' || recipient.status === 'Comatose';
+  if (!wasDown && recipient.hpCurrent >= recipient.hpMax) {
+    return { used: false, log: `${recipient.name} is already at full HP (${recipient.hpCurrent}/${recipient.hpMax}).` };
+  }
+  if (item.quantity <= 1) inv.splice(invIndex, 1);
+  else item.quantity -= 1;
+  const healRoll = rollDice(2, 6) + 4;
+  if (wasDown) {
+    recipient.negativeHp = 0;
+    recipient.status = 'Okay';
+  }
+  const before = recipient.hpCurrent;
+  recipient.hpCurrent = Math.min(recipient.hpMax, recipient.hpCurrent + healRoll);
+  const actual = Math.max(0, recipient.hpCurrent - before);
+  return {
+    used: true,
+    log: wasDown
+      ? `${actor.name} applied ${itemName} to ${recipient.name} — stabilized (+${actual} HP)!`
+      : recipient === actor
+        ? `${actor.name} used ${itemName} (+${actual} HP).`
+        : `${actor.name} applied ${itemName} to ${recipient.name} (+${actual} HP).`,
+  };
 }
 
 export function performCombatSprint(

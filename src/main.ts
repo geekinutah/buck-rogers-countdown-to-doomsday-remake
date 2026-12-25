@@ -139,7 +139,6 @@ import {
 import {
   openPostCombatLootDialog,
   openSaveLoadDialog,
-  openSquadGearDialog,
 } from './ui/campaignHubs';
 import { createOverlandTrekState, type OverlandTrekState } from './engine/overlandTrek';
 import { renderOverlandTrekHub } from './ui/overlandTrekView';
@@ -195,7 +194,7 @@ import {
   openLogbookDialog,
   openPasscodeDialog,
 } from './ui/logbookAndPasscodeModals';
-import { openCampScreenDialog } from './ui/campScreen';
+import { openCampScreenDialog, openCharacterSheetDialog } from './ui/campScreen';
 import { openExplorationChoiceDialog } from './ui/choiceModal';
 import { openShipDrydockDialog, openTransitInterceptDialog } from './ui/shipDockModal';
 
@@ -544,7 +543,7 @@ class BuckRogersRemakeApp {
           return;
         }
         const active = this.combat.combatants[this.combat.turnIndex];
-        if (!active || active.character.side !== 0 || this.autoQuickCombat) return;
+        if (!active || active.character.side !== 0 || active.playerControlled === false || this.autoQuickCombat) return;
         if (keyLow === 't' || keyLow === 'f') {
           e.preventDefault();
           this.fireAtSelectedOrNearestEnemy();
@@ -1121,7 +1120,7 @@ class BuckRogersRemakeApp {
         <div class="flex flex-wrap items-center gap-3">
           <span class="font-black italic text-amber-300 tracking-wider">BUCK ROGERS XXV</span>
           <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-            <button id="btn-nav-gear" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-200 cursor-pointer">GEAR [I]</button>
+            <button id="btn-nav-gear" type="button" title="Open Full Character Stat Sheet, Skills & Equipment [I]" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-200 cursor-pointer">SHEET / GEAR [I]</button>
             <button id="btn-nav-camp" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-emerald-400/50 text-emerald-200 cursor-pointer">CAMP [R]</button>
             <button id="btn-nav-logbook" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-cyan-400/50 text-cyan-200 cursor-pointer">📖 LOGBOOK</button>
             <button id="btn-nav-saveload" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">SAVE / LOAD</button>
@@ -1175,7 +1174,10 @@ class BuckRogersRemakeApp {
 
           <!-- 6-Person Party Roster Strip -->
           <div class="space-y-1.5">
-            <div class="text-[11px] font-mono font-bold text-amber-300 uppercase tracking-wider">SQUAD STATUS</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-mono font-bold text-amber-300 uppercase tracking-wider">SQUAD STATUS</span>
+              <span class="text-[9px] font-mono text-sky-300/80 uppercase">CLICK OPERATIVE FOR STATS &amp; GEAR</span>
+            </div>
             <div id="hud-party-grid" class="grid grid-cols-2 gap-1.5"></div>
           </div>
 
@@ -2356,12 +2358,26 @@ class BuckRogersRemakeApp {
     );
   }
 
-  private openGearModal(): void {
+  private openGearModal(initialCharIdx = 0): void {
     if (this.party.length === 0) return;
-    openSquadGearDialog(this.bundle, this.party, () => {
-      this.refreshHud();
-      if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
-    });
+    openCharacterSheetDialog(
+      this.bundle,
+      this.party,
+      initialCharIdx,
+      {
+        locationLabel: this.getCurrentLocationLabel(),
+        isZeroG: this.hubLocation === 'explore_3d' && this.exploration?.sector.isZeroG,
+        readOnlyInventory: this.mode !== 'explore_3d',
+      },
+      {
+        onUpdated: () => {
+          this.refreshHud();
+          if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+        },
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+        onToast: (msg) => this.showToast(msg),
+      }
+    );
   }
 
   private openSaveLoadModal(): void {
@@ -2470,20 +2486,58 @@ class BuckRogersRemakeApp {
     this.appendLog(`Loaded campaign from ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}.`, 'victory');
   }
 
-  private getSectorDefaultMonsters(): MonsterRecord[] {
-    const secData = this.bundle.sectorEvents?.sectors?.[this.exploration.sector.eclKey];
+  private getSectorDefaultMonsters(includeAlliedReinforcements = false): MonsterRecord[] {
+    const eclKey = this.exploration.sector.eclKey;
+    const secData = this.bundle.sectorEvents?.sectors?.[eclKey];
+    let base: MonsterRecord[] = [];
     if (secData) {
       const firstCombatZone = Object.values(secData.events).find(
         (ev) => ev.hasCombat && ev.monsters.length > 0
       );
       if (firstCombatZone) {
-        return resolveZoneMonsters(this.bundle, firstCombatZone);
+        base = resolveZoneMonsters(this.bundle, firstCombatZone);
       }
     }
-    // Fallback to authentic Level 1 Terrine Troopers (#41) rather than mid-game Venus/Mars monsters
-    const terrine = this.bundle.monsters.find((m) => m.id === 41);
-    if (terrine) return [terrine, terrine, terrine];
-    return this.bundle.monsters.slice(0, 3);
+    if (base.length === 0) {
+      // Fallback to authentic Level 1 Terrine Troopers (#41) rather than mid-game Venus/Mars monsters
+      const terrine = this.bundle.monsters.find((m) => m.id === 41);
+      base = terrine ? [terrine, terrine, terrine] : this.bundle.monsters.filter((m) => m.side !== 0).slice(0, 3);
+    }
+
+    // Authentic OG side==0 allied battle reinforcements (e.g. ECL1_B16 0x8873 "NEO FORCES COME TO YOUR AID" -> #39 NEO WARRIOR,
+    // ECL4_B65 -> #43 D.R. WARRIOR, ECL5_B80 -> #3 LL. WARRIOR / #40 ACID FROG, ECL5_B81 -> #40 ACID FROG)
+    if (includeAlliedReinforcements && !base.some((m) => m.side === 0)) {
+      const allySpec: Record<string, { id: number; count: number; banner: string }> = {
+        ECL1_B16: {
+          id: 39,
+          count: 2,
+          banner: 'NEO FORCES COME TO YOUR AID! Allied NEO Warriors rush onto your flank.',
+        },
+        ECL4_B65: {
+          id: 43,
+          count: 2,
+          banner: 'DESERT RUNNER WARRIORS COME TO YOUR AID! Allied scouts join the firefight.',
+        },
+        ECL5_B80: {
+          id: 3,
+          count: 2,
+          banner: 'LOWLANDER WARRIORS COME TO YOUR AID! Allied fighters flank the enemy.',
+        },
+        ECL5_B81: {
+          id: 40,
+          count: 2,
+          banner: 'ACID FROGS COME TO YOUR AID! Allied creatures charge from the marsh.',
+        },
+      };
+      const spec = allySpec[eclKey];
+      const allyTmpl = spec ? this.bundle.monsters.find((m) => m.id === spec.id) : undefined;
+      if (spec && allyTmpl) {
+        this.appendLog(spec.banner, 'victory');
+        const allies = Array.from({ length: spec.count }, () => allyTmpl);
+        return [...base, ...allies];
+      }
+    }
+    return base;
   }
 
   private buildCombatContext(opts?: {
@@ -2552,6 +2606,20 @@ class BuckRogersRemakeApp {
     );
     this.isoRenderer?.resetCameraForEncounter(this.combat);
     this.switchMode('combat_iso');
+    // Surface OG pre-combat Leadership skill summary prominently so player sees led allies immediately
+    if (this.combat.leadershipResults.length > 0) {
+      const summary = this.combat.leadershipResults
+        .map((r) => `${r.leaderName} leads ${r.allyName}`)
+        .join(' • ');
+      this.appendLog(`USING LEADERSHIP SKILL: ${summary}.`, 'victory');
+      this.showToast(`LEADERSHIP: ${summary}!`);
+    } else if (this.combat.unledAllies.length > 0) {
+      this.appendLog(
+        `Allied forces fighting autonomously (${this.combat.unledAllies.join(', ')}). Train Leadership to issue direct tactical orders!`,
+        'info'
+      );
+      this.showToast(`ALLIED FORCES: ${this.combat.unledAllies.join(', ')} fighting on your side (AI)!`);
+    }
   }
 
   private clearCombatAiTimer(): void {
@@ -3058,7 +3126,8 @@ class BuckRogersRemakeApp {
     } else if (res.triggeredCutscene) {
       this.cutscenePlayer.playCutscene(res.triggeredCutscene, this.party, this.bundle.rules);
     } else if (res.triggerEncounter) {
-      this.startCombatWithMonsters();
+      // Roaming sector skirmish — includes OG allied reinforcements (e.g., NEO Warriors in ECL1_B16!)
+      this.startCombatWithMonsters(this.getSectorDefaultMonsters(true));
       return;
     } else if (this.searchMode) {
       this.runSearchCheck(false);
@@ -3089,7 +3158,12 @@ class BuckRogersRemakeApp {
     };
     if (!this.combat) return empty;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0 || this.combat.outcome !== 'ongoing') {
+    if (
+      !active ||
+      active.character.side !== 0 ||
+      active.playerControlled === false ||
+      this.combat.outcome !== 'ongoing'
+    ) {
       return empty;
     }
     const wpn = getReadiedWeapon(active.character, this.bundle.items);
@@ -3119,7 +3193,7 @@ class BuckRogersRemakeApp {
   private stepActiveCombatant(dx: number, dy: number): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     const oldX = active.x;
     const oldY = active.y;
     const res = tryStepOrBumpAttack(this.bundle.rules, this.bundle.items, this.combat, active, dx, dy);
@@ -3159,7 +3233,7 @@ class BuckRogersRemakeApp {
   private fireAtSelectedOrNearestEnemy(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     if (active.attacksRemaining <= 0) {
       this.showToast(`${active.character.name} has no attacks left this turn — press [E] to End Turn.`);
       return;
@@ -3213,7 +3287,7 @@ class BuckRogersRemakeApp {
   private performPlayerStance(stance: 'dodge' | 'guard'): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     if (stance === 'dodge') {
       active.character.status = 'Dodging';
       this.combat.log.push({ text: `${active.character.name} takes evasive DODGE stance (+AC).`, tone: 'info' });
@@ -3228,7 +3302,7 @@ class BuckRogersRemakeApp {
   private triggerCombatMedic(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     if (!canPerformCombatMedic(this.bundle.rules, active)) {
       this.showToast(`${active.character.name} has no Medic / First Aid action ready.`);
       return;
@@ -3247,7 +3321,7 @@ class BuckRogersRemakeApp {
   private triggerCombatConsumable(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     const items = getUsableConsumables(this.bundle.items, active.character);
     if (items.length === 0) {
       this.showToast(`${active.character.name} has no Med-Kits, Antidotes, or Stimpacks.`);
@@ -3264,7 +3338,7 @@ class BuckRogersRemakeApp {
   private triggerCombatSprint(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     if (active.attacksRemaining <= 0) {
       this.showToast('Sprint requires an available action.');
       return;
@@ -3278,7 +3352,7 @@ class BuckRogersRemakeApp {
   private triggerCombatDelay(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     const res = performCombatDelay(this.combat, active);
     this.audio.playSfx(10, 0);
     this.showToast(res.log);
@@ -3292,7 +3366,7 @@ class BuckRogersRemakeApp {
   private triggerCombatJetpack(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
     const res = toggleCombatJetpack(this.bundle.rules, this.combat, active, this.bundle.items);
     this.audio.playSfx(10, 0);
     this.showToast(res.log);
@@ -3319,7 +3393,7 @@ class BuckRogersRemakeApp {
       return;
     }
     const active = this.combat.combatants[this.combat.turnIndex];
-    if (!active || active.character.side !== 0) return;
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
 
     if (this.grenadeMode) {
       const kind = this.grenadeMode;
@@ -3591,9 +3665,7 @@ class BuckRogersRemakeApp {
     const current = this.combat.combatants[this.combat.turnIndex];
     if (!current) return;
     const isAutoCompanion = Boolean(
-      current.character.side === 0 &&
-        current.character.isCompanion &&
-        !this.combat.companionsPlayerControlled
+      current.character.side === 0 && current.playerControlled === false
     );
     const isAiControlled = current.character.side === 1 || this.autoQuickCombat || isAutoCompanion;
     if (!isAiControlled) return;
@@ -3694,11 +3766,11 @@ class BuckRogersRemakeApp {
     const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
     if (mini) renderTacticalMinimap(mini, this.exploration, false, objCleared, devOn);
 
-    // 2. Update Party Grid (supports 6 player operatives + up to 2 ADD_NPC companions)
+    // 2. Update Party Grid (supports 6 player operatives + up to 2 ADD_NPC companions; click any card for full Character Sheet & Gear!)
     const pGrid = this.root.querySelector('#hud-party-grid');
     if (pGrid) {
       pGrid.innerHTML = this.party
-        .map((ch) => {
+        .map((ch, idx) => {
           const isTurn =
             this.mode === 'combat_iso' &&
             this.combat?.combatants[this.combat.turnIndex]?.character.uid === ch.uid;
@@ -3706,15 +3778,15 @@ class BuckRogersRemakeApp {
           const canLevel = !ch.isCompanion && canCharacterLevelUp(ch, this.bundle.rules);
           const acVal = 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, ch, false);
           return `
-            <div class="flex items-center gap-2 rounded bg-slate-950/90 border ${
+            <button data-inspect-char="${idx}" type="button" title="Click to open ${ch.name}'s full Stat Sheet, Skills & Equipment" class="text-left w-full flex items-center gap-2 rounded bg-slate-950/90 hover:bg-slate-900 border ${
               isTurn
                 ? 'border-sky-400 ring-1 ring-sky-400'
                 : canLevel
                 ? 'border-fuchsia-400 ring-1 ring-fuchsia-400/60'
                 : ch.isCompanion
-                ? 'border-cyan-500/60'
-                : 'border-slate-800'
-            } p-1.5">
+                ? 'border-cyan-500/60 hover:border-cyan-300'
+                : 'border-slate-800 hover:border-amber-400/80'
+            } p-1.5 transition cursor-pointer">
               <div class="w-9 h-9 rounded overflow-hidden shrink-0 border ${
                 canLevel ? 'border-fuchsia-400' : 'border-amber-400/40'
               }">
@@ -3733,10 +3805,15 @@ class BuckRogersRemakeApp {
                 </div>
                 <div class="text-slate-400">${ch.status}</div>
               </div>
-            </div>
+            </button>
           `;
         })
         .join('');
+      pGrid.querySelectorAll<HTMLButtonElement>('[data-inspect-char]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.openGearModal(Number(btn.dataset.inspectChar));
+        });
+      });
     }
 
     // 3. Mode-specific Controls & Telemetry
@@ -3976,7 +4053,9 @@ class BuckRogersRemakeApp {
       controls.querySelector('#ctl-space')?.addEventListener('click', () => this.switchMode('space_combat'));
     } else if (this.mode === 'combat_iso' && this.combat) {
       const act = this.combat.combatants[this.combat.turnIndex];
-      const isPlayerTurn = Boolean(act && act.character.side === 0 && this.combat.outcome === 'ongoing');
+      const isPlayerTurn = Boolean(
+        act && act.character.side === 0 && act.playerControlled !== false && this.combat.outcome === 'ongoing'
+      );
       const actWeapons = act
         ? act.character.inventory.filter((it) => this.bundle.items.itemTypes[it.itemType]?.slot === 0)
         : [];
@@ -3994,7 +4073,15 @@ class BuckRogersRemakeApp {
         : null;
       telem.innerHTML = `
         <div class="text-emerald-300 font-bold">MODE 3: TACTICAL COMBAT R${this.combat.round}</div>
-        <div class="text-amber-200 font-bold">Turn: ${act?.character.name ?? '-'} ${act?.character.side === 1 ? '<span class="text-rose-400">(HOSTILE)</span>' : '<span class="text-sky-300">(SQUAD)</span>'}</div>
+        <div class="text-amber-200 font-bold">Turn: ${act?.character.name ?? '-'} ${
+          act?.character.side === 1
+            ? '<span class="text-rose-400">(HOSTILE)</span>'
+            : act?.ledByName
+              ? `<span class="text-emerald-300">(ALLY • LED BY ${act.ledByName})</span>`
+              : act?.playerControlled === false
+                ? '<span class="text-cyan-300">(ALLIED AI)</span>'
+                : '<span class="text-sky-300">(SQUAD)</span>'
+        }</div>
         <div class="text-slate-300">Wpn: <span class="text-sky-300">${readiedWpn?.name ?? 'Unarmed'}</span> (RNG ${wpnRange}${readiedWpn?.ammoClip ? `, ${readiedWpn.quantity} rds` : ''})</div>
         <div class="text-slate-300">MP: ${act?.mpRemaining ?? 0} • ROF: ${act?.attacksRemaining ?? 0} • Hostiles: <span class="text-rose-300">${livingEnemies}</span></div>
         ${

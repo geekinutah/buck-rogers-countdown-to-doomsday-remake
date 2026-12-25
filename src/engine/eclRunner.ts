@@ -429,21 +429,24 @@ export function resolveZoneMonsters(
   zone: ZoneEventRecord,
   maxTotal = 4
 ): MonsterRecord[] {
-  const out: MonsterRecord[] = [];
+  const enemies: MonsterRecord[] = [];
+  const allies: MonsterRecord[] = [];
   for (const sp of zone.monsters) {
     const tmpl =
       bundle.monsters.find((m) => m.id === sp.monsterId) ??
       bundle.monsters[sp.monsterId % Math.max(1, bundle.monsters.length)];
     if (!tmpl) continue;
-    const count = Math.max(1, Math.min(maxTotal, sp.count));
+    const isAlly = tmpl.side === 0;
+    const count = Math.max(1, Math.min(isAlly ? 3 : maxTotal, sp.count));
     for (let i = 0; i < count; i++) {
-      out.push(tmpl);
+      if (isAlly) allies.push(tmpl);
+      else enemies.push(tmpl);
     }
   }
-  if (out.length === 0 && zone.hasCombat) {
-    return bundle.monsters.slice(0, 3);
+  if (enemies.length === 0 && zone.hasCombat) {
+    return bundle.monsters.filter((m) => m.side !== 0).slice(0, 3);
   }
-  return out.slice(0, maxTotal);
+  return [...enemies.slice(0, maxTotal), ...allies.slice(0, 3)];
 }
 
 export function stepParty(

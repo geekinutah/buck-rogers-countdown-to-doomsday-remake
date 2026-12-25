@@ -14,10 +14,12 @@ import {
   transferCredits,
 } from '../engine/rulesEngine';
 import {
+  classifyConsumable,
   computeAttackBonus,
   computeDerivedAC,
   getReadiedWeapon,
   runPostCombatMedicalPhase,
+  useOutOfCombatConsumable,
 } from '../engine/combatEngine';
 import {
   campRestSquad,
@@ -31,6 +33,10 @@ export interface CampScreenContext {
   locationLabel: string;
   isSafeZone: boolean;
   isZeroG: boolean;
+  initialTab?: CampTab;
+  initialCharIdx?: number;
+  dossierOnly?: boolean;
+  readOnlyInventory?: boolean;
 }
 
 export interface CampScreenCallbacks {
@@ -286,8 +292,10 @@ export function openCampScreenDialog(
   dlg.className = 'ova-dialog';
   dlg.setAttribute('aria-labelledby', 'camp-screen-title');
 
-  let activeTab: CampTab = 'rest';
-  let selectedCharIdx = 0;
+  let activeTab: CampTab = ctx.dossierOnly ? 'view' : (ctx.initialTab ?? 'rest');
+  let selectedCharIdx = Math.max(0, Math.min(party.length - 1, ctx.initialCharIdx ?? 0));
+  const isReadOnlyInv = Boolean(ctx.readOnlyInventory);
+  let showUntrainedSkills = false;
   let pendingDropIdx: number | null = null;
   let tradeTargetsByItem: Record<number, number> = {};
   let creditTransferTargetIdx: number | null = null;
@@ -494,9 +502,8 @@ export function openCampScreenDialog(
         total: getSkillTotal(bundle.rules, ch, sk.id),
         isCareer: careerSkillSet.has(sk.id),
       }))
-      .filter((entry) => entry.pts > 0)
-      .sort((a, b) => b.total - a.total || Number(b.isCareer) - Number(a.isCareer))
-      .slice(0, 12);
+      .filter((entry) => showUntrainedSkills || entry.pts > 0)
+      .sort((a, b) => b.total - a.total || Number(b.isCareer) - Number(a.isCareer));
 
     const otherRecipients = party
       .map((member, idx) => ({ member, idx }))
@@ -633,13 +640,22 @@ export function openCampScreenDialog(
             <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
               <div class="text-[10px] font-bold tracking-widest text-amber-300 uppercase">ATTRIBUTES (STR–TCH)</div>
               <div class="grid grid-cols-7 gap-1.5 text-center">
-                ${ABILITY_LABELS.map(
-                  (lbl, idx) => `
-                  <div class="rounded-lg bg-slate-950 border border-slate-800 py-1.5">
+                ${ABILITY_LABELS.map((lbl, idx) => {
+                  const abTips = [
+                    'Strength: Melee hit/damage bonus & max carried weight',
+                    'Dexterity: Ranged accuracy, initiative & Armor Class bonus',
+                    'Constitution: Bonus HP per level & poison/shock resilience',
+                    'Intelligence: Technical & command skills; mind-affecting saves',
+                    'Wisdom: Awareness, field judgment & medical/willpower checks',
+                    'Charisma: Leadership (command allies in combat), Bluff & Diplomacy',
+                    'Tech: Jury-Rig, Bypass Security, Programming & engineering systems',
+                  ];
+                  return `
+                  <div title="${abTips[idx]}" class="rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-400/50 py-1.5 cursor-help">
                     <div class="text-[9px] text-slate-400">${lbl}</div>
                     <div class="text-sm font-black text-white">${ch.abilities[idx] ?? 10}</div>
-                  </div>`
-                ).join('')}
+                  </div>`;
+                }).join('')}
               </div>
             </div>
 
@@ -664,42 +680,64 @@ export function openCampScreenDialog(
 
           <!-- Right: Top Trained Skills + Full Inventory (Equip / Trade / Drop) -->
           <div class="lg:col-span-7 space-y-3">
-            <!-- Top Trained Skills -->
+            <!-- Trained Skills (All, with Hover Tooltips) -->
             <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
-              <div class="flex items-center justify-between text-[10px]">
-                <span class="font-bold tracking-widest text-amber-300 uppercase">TOP TRAINED SKILLS (LIVE TOTALS)</span>
-                <span class="text-slate-400">Pts + Governing Stat</span>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span class="font-bold tracking-widest text-amber-300 uppercase">${
+                  showUntrainedSkills ? 'ALL SKILLS (LIVE TOTALS)' : `TRAINED SKILLS (${trainedSkills.length})`
+                }</span>
+                <div class="flex items-center gap-2">
+                  <span class="text-slate-400 hidden sm:inline">Hover skill for details</span>
+                  <button id="camp-toggle-untrained" type="button" class="px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[9px] font-bold text-sky-300 cursor-pointer">${
+                    showUntrainedSkills ? 'TRAINED ONLY' : 'SHOW ALL 84'
+                  }</button>
+                </div>
               </div>
               ${
                 trainedSkills.length === 0
                   ? `<div class="text-xs text-slate-500 py-2">No trained skills recorded.</div>`
-                  : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto dialogue-scrollbox pr-1">
+                  : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto dialogue-scrollbox pr-1">
                       ${trainedSkills
-                        .map(
-                          (sk) => `
-                        <div class="flex items-center justify-between gap-2 px-2.5 py-1 rounded bg-slate-950 border ${
-                          sk.isCareer ? 'border-amber-400/35' : 'border-slate-800'
-                        } text-[11px]">
+                        .map((sk) => {
+                          const skInfo = getSkillInfo(sk.def.id);
+                          const tip = `${sk.def.name} (${sk.def.ability}): ${skInfo.description} (${sk.pts} pts + stat = ${sk.total}%)`;
+                          return `
+                        <div title="${escapeHtml(tip)}" class="flex items-center justify-between gap-2 px-2.5 py-1 rounded bg-slate-950 border ${
+                            sk.isCareer
+                              ? 'border-amber-400/35'
+                              : sk.pts === 0
+                                ? 'border-slate-900 opacity-65'
+                                : 'border-slate-800'
+                          } hover:border-sky-400/50 text-[11px] cursor-help">
                           <span class="truncate text-slate-200">${escapeHtml(sk.def.name)} <span class="text-[9px] text-slate-500">${sk.def.ability}</span></span>
-                          <span class="font-black text-sky-300 shrink-0">${sk.total}%</span>
-                        </div>`
-                        )
+                          <span class="font-black ${sk.pts > 0 ? 'text-sky-300' : 'text-slate-500'} shrink-0">${sk.total}%</span>
+                        </div>`;
+                        })
                         .join('')}
                     </div>`
               }
             </div>
 
-            <!-- Full Inventory (X/16) with Equip / Halve / Join / Trade / Drop + Credit Transfer -->
+            <!-- Full Inventory (X/16) with Equip / Use / Halve / Join / Trade / Drop + Credit Transfer -->
             <div class="rounded-xl bg-slate-900/90 border border-sky-400/35 p-3 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span class="font-bold tracking-widest text-sky-300 uppercase">INVENTORY &amp; GEAR</span>
+                <span class="font-bold tracking-widest text-sky-300 uppercase">INVENTORY &amp; EQUIPMENT${
+                  isReadOnlyInv ? ' (IN-COMBAT VIEW)' : ''
+                }</span>
                 <span class="font-bold ${
                   ch.inventory.length >= MAX_INVENTORY_SLOTS ? 'text-rose-400' : 'text-amber-300'
                 }">${ch.inventory.length}/${MAX_INVENTORY_SLOTS} SLOTS • ${totalWeight}/${weightLimit} WT</span>
               </div>
+              ${
+                isReadOnlyInv
+                  ? `<div class="rounded-lg bg-amber-950/35 border border-amber-400/40 px-2.5 py-1.5 text-[10px] text-amber-200">
+                      Tactical combat in progress — inspecting loadout in read-only mode. Use Combat HUD controls on your turn to swap weapons or use med-kits.
+                    </div>`
+                  : ''
+              }
 
               ${
-                otherRecipients.length > 0
+                !isReadOnlyInv && otherRecipients.length > 0
                   ? (() => {
                       const validCreditTarget =
                         creditTransferTargetIdx !== null &&
@@ -751,10 +789,11 @@ export function openCampScreenDialog(
                         .map((it, itemIdx) => {
                           const def = bundle.items.itemTypes[it.itemType];
                           const isEquippable = def !== undefined && EQUIP_SLOT_SET.has(def.slot);
+                          const consumableKind = classifyConsumable(it, def);
                           const isStackable = isStackableCampItem(it);
-                          const showHalve = isStackable && (it.quantity || 0) >= 2;
+                          const showHalve = !isReadOnlyInv && isStackable && (it.quantity || 0) >= 2;
                           const canHalve = showHalve && ch.inventory.length < MAX_INVENTORY_SLOTS;
-                          const showJoin = hasDuplicateStackInInventory(ch, itemIdx);
+                          const showJoin = !isReadOnlyInv && hasDuplicateStackInInventory(ch, itemIdx);
                           const defaultRecipient =
                             otherRecipients.find(
                               ({ member }) => member.inventory.length < MAX_INVENTORY_SLOTS
@@ -793,7 +832,10 @@ export function openCampScreenDialog(
                                 </div>
                               </div>
 
-                              <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-900">
+                              ${
+                                isReadOnlyInv
+                                  ? ''
+                                  : `<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-900">
                                 <button data-item-ready="${itemIdx}" type="button" class="px-2.5 py-1 rounded text-[10px] font-bold border transition cursor-pointer ${
                             it.readied
                               ? 'bg-emerald-500/20 hover:bg-slate-800 border-emerald-400/70 text-emerald-200'
@@ -801,6 +843,12 @@ export function openCampScreenDialog(
                               ? 'bg-sky-500/20 hover:bg-sky-400 hover:text-slate-950 border-sky-400/60 text-sky-200'
                               : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                           }">${it.readied ? 'UNREADY' : 'EQUIP / READY'}</button>
+
+                                ${
+                                  consumableKind && consumableKind !== 'stim'
+                                    ? `<button data-item-use="${itemIdx}" type="button" class="px-2.5 py-1 rounded text-[10px] font-bold border transition cursor-pointer bg-emerald-500/20 hover:bg-emerald-400 hover:text-slate-950 border-emerald-400/70 text-emerald-200">USE</button>`
+                                    : ''
+                                }
 
                                 ${
                                   showHalve
@@ -859,7 +907,8 @@ export function openCampScreenDialog(
                                        <button data-item-drop-cancel type="button" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer">✕</button>`
                                     : `<button data-item-drop="${itemIdx}" type="button" class="px-2 py-1 rounded bg-rose-950/70 hover:bg-rose-700 border border-rose-500/40 text-rose-200 text-[10px] font-bold cursor-pointer">DROP</button>`
                                 }
-                              </div>
+                              </div>`
+                              }
                             </div>
                           `;
                         })
@@ -965,22 +1014,35 @@ export function openCampScreenDialog(
         <!-- Header -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 shrink-0">
           <div>
-            <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">GOLD BOX BIVOUAC // REST • FIX • VIEW • ORDER</div>
-            <h1 id="camp-screen-title" class="text-xl sm:text-2xl font-black italic text-amber-300">CAMP SCREEN</h1>
+            <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">${
+              ctx.dossierOnly
+                ? 'OPERATIVE DOSSIER // STATS • SKILLS • INVENTORY & EQUIPMENT'
+                : 'GOLD BOX BIVOUAC // REST • FIX • VIEW • ORDER'
+            }</div>
+            <h1 id="camp-screen-title" class="text-xl sm:text-2xl font-black italic text-amber-300">${
+              ctx.dossierOnly ? 'CHARACTER SHEET &amp; GEAR' : 'CAMP SCREEN'
+            }</h1>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button id="camp-save-load" type="button" class="px-3.5 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-200 text-xs font-bold cursor-pointer">
+            ${
+              ctx.dossierOnly
+                ? ''
+                : `<button id="camp-save-load" type="button" class="px-3.5 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-200 text-xs font-bold cursor-pointer">
               SAVE / LOAD
-            </button>
+            </button>`
+            }
             <button id="camp-exit" type="button" ${
               isFirstRender ? 'autofocus' : ''
             } class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-amber-400 hover:text-slate-950 border border-slate-600 text-slate-100 text-xs font-bold cursor-pointer">
-              EXIT CAMP [ESC]
+              ${ctx.dossierOnly ? 'CLOSE [ESC]' : 'EXIT CAMP [ESC]'}
             </button>
           </div>
         </div>
 
-        <!-- Tab Navigation -->
+        ${
+          ctx.dossierOnly
+            ? ''
+            : `<!-- Tab Navigation -->
         <div class="flex flex-wrap items-center gap-2 shrink-0">
           <button data-camp-tab="rest" type="button" class="px-3.5 py-2 rounded-lg text-xs font-bold border transition cursor-pointer ${
             activeTab === 'rest'
@@ -997,7 +1059,8 @@ export function openCampScreenDialog(
               ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-md shadow-emerald-500/20'
               : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-400/50'
           }">MARCHING ORDER</button>
-        </div>
+        </div>`
+        }
 
         <!-- Scrollable Tab Body -->
         <div class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1">
@@ -1164,7 +1227,11 @@ export function openCampScreenDialog(
       render();
     });
 
-    // Tab B: Operative selection
+    // Tab B: Operative selection & skill toggle
+    dlg.querySelector('#camp-toggle-untrained')?.addEventListener('click', () => {
+      showUntrainedSkills = !showUntrainedSkills;
+      render();
+    });
     dlg.querySelectorAll<HTMLButtonElement>('[data-view-char]').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedCharIdx = Number(btn.dataset.viewChar);
@@ -1173,6 +1240,22 @@ export function openCampScreenDialog(
         creditTransferTargetIdx = null;
         creditTransferAmount = '';
         render();
+      });
+    });
+
+    // Tab B: Use consumable (Med-Kit / Antidote) out of combat
+    dlg.querySelectorAll<HTMLButtonElement>('[data-item-use]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = party[selectedCharIdx];
+        const idx = Number(btn.dataset.itemUse);
+        if (!ch) return;
+        const res = useOutOfCombatConsumable(bundle.items, ch, idx, ch);
+        cb.onToast(res.log);
+        if (res.used) {
+          cb.onLog(res.log, 'victory');
+          cb.onUpdated();
+          render();
+        }
       });
     });
 
@@ -1382,6 +1465,43 @@ export function openCampScreenDialog(
   document.body.appendChild(dlg);
   render(true);
   dlg.showModal();
+}
+
+export function openCharacterSheetDialog(
+  bundle: GameDataBundle,
+  party: Character[],
+  initialCharIdx: number,
+  opts: {
+    locationLabel: string;
+    isZeroG?: boolean;
+    readOnlyInventory?: boolean;
+  },
+  cb: {
+    onUpdated: () => void;
+    onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
+    onToast: (msg: string) => void;
+  }
+): void {
+  openCampScreenDialog(
+    bundle,
+    party,
+    {
+      locationLabel: opts.locationLabel,
+      isSafeZone: true,
+      isZeroG: Boolean(opts.isZeroG),
+      initialTab: 'view',
+      initialCharIdx,
+      dossierOnly: true,
+      readOnlyInventory: opts.readOnlyInventory,
+    },
+    {
+      onUpdated: cb.onUpdated,
+      onOpenSaveLoad: () => {},
+      onTriggerAmbush: () => {},
+      onLog: cb.onLog,
+      onToast: cb.onToast,
+    }
+  );
 }
 
 export function openLevelUpSkillDialog(

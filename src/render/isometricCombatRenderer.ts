@@ -538,7 +538,9 @@ export class IsometricCombatRenderer {
     // Backdrop
     tg.rect(0, 0, W, H).fill(state.isZeroG ? pal.backdropZeroG : pal.backdrop);
 
-    const isPlayerTurn = Boolean(active && active.character.side === 0 && state.outcome === 'ongoing');
+    const isPlayerTurn = Boolean(
+      active && active.character.side === 0 && active.playerControlled !== false && state.outcome === 'ongoing'
+    );
     const hw = this.tileW * 0.5;
     const hh = this.tileH * 0.5;
     const hover = ctx.hoverCell;
@@ -803,6 +805,7 @@ export class IsometricCombatRenderer {
       const isActive = active?.character.uid === ch.uid;
       const isSelected = ctx.selectedTargetUid === ch.uid;
       const isEnemy = ch.side === 1;
+      const isAlliedNpc = ch.side === 0 && Boolean(ch.isCompanion || ch.isNpc);
       const preview = isEnemy && isPlayerTurn ? ctx.targetPreviews.get(ch.uid) : undefined;
       const isHoveredUnit = Boolean(
         hover && fp.some(([fx, fy]) => hover.gx === c.x + fx && hover.gy === c.y + fy)
@@ -844,6 +847,14 @@ export class IsometricCombatRenderer {
             .fill({ color: ch.side === 0 ? 0x38bdf8 : 0xf43f5e, alpha: 0.24 * pulse })
             .stroke({ color: ch.side === 0 ? 0xfef08a : 0xfb7185, width: 3 });
         }
+      }
+
+      if (isAlliedNpc && !isDown && !isActive) {
+        ug.ellipse(p.x, p.y + 1, hw * 0.72 * bossMult, hh * 0.72 * bossMult).stroke({
+          color: c.playerControlled ? 0x34d399 : 0x22d3ee,
+          width: 1.8,
+          alpha: 0.75,
+        });
       }
 
       if (c.isGuarding && !isDown) {
@@ -927,8 +938,18 @@ export class IsometricCombatRenderer {
         fg.poly([p.x, ay + 7, p.x - 6, ay, p.x + 6, ay]).fill(0xfacc15).stroke({ color: 0x090d16, width: 1.5 });
       }
 
-      let badgeLine = ch.name.slice(0, 11);
-      let badgeFill = isActive ? '#fde047' : ch.side === 0 ? '#f8fafc' : '#fca5a5';
+      let badgeLine = isAlliedNpc
+        ? `${c.playerControlled ? '★' : '◈'}${ch.name.slice(0, 10)}`
+        : ch.name.slice(0, 11);
+      let badgeFill = isActive
+        ? '#fde047'
+        : isAlliedNpc
+          ? c.playerControlled
+            ? '#6ee7b7'
+            : '#67e8f9'
+          : ch.side === 0
+            ? '#f8fafc'
+            : '#fca5a5';
       if (isEnemy && isPlayerTurn && (isHoveredUnit || isSelected) && preview) {
         if (preview.canAttack) {
           badgeLine = `🎯 ${preview.hitChancePct}% (D:${preview.distance})`;
@@ -1205,6 +1226,9 @@ export class IsometricCombatRenderer {
     } else if (active.character.side === 1) {
       bannerMsg = `ROUND ${state.round} • HOSTILE TURN: ${active.character.name.toUpperCase()}...`;
       borderCol = 0xf43f5e;
+    } else if (active.playerControlled === false) {
+      bannerMsg = `ROUND ${state.round} • ALLIED AI TURN: ${active.character.name.toUpperCase()}...`;
+      borderCol = 0x22d3ee;
     } else if (ctx.grenadeMode) {
       bannerMsg = `THROW ${ctx.grenadeMode.toUpperCase()} GRENADE — CLICK TARGET TILE (3×3 BLAST) OR [ESC] TO CANCEL`;
       borderCol = 0xfacc15;
@@ -1212,8 +1236,9 @@ export class IsometricCombatRenderer {
       bannerMsg = `ROUND ${state.round} • QUICK AUTO-COMBAT ACTIVE — PRESS [Q] TO TAKE MANUAL CONTROL`;
       borderCol = 0x38bdf8;
     } else {
-      bannerMsg = `R${state.round} • ${active.character.name.toUpperCase()} • ${ctx.weaponLabel} (RNG ${ctx.weaponRange}) • MP ${active.mpRemaining} — CLICK GREEN TILE / RED ENEMY OR [T] FIRE`;
-      borderCol = 0xfacc15;
+      const leadTag = active.ledByName ? ` [LED BY ${active.ledByName.toUpperCase()}]` : '';
+      bannerMsg = `R${state.round} • ${active.character.name.toUpperCase()}${leadTag} • ${ctx.weaponLabel} (RNG ${ctx.weaponRange}) • MP ${active.mpRemaining} — CLICK GREEN TILE / RED ENEMY OR [T] FIRE`;
+      borderCol = active.ledByName ? 0x34d399 : 0xfacc15;
     }
 
     this.bannerText.style.fontSize = 12;
