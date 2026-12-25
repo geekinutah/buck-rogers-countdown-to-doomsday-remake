@@ -4055,11 +4055,6 @@ class BuckRogersRemakeApp {
               : ''
           }
           ${
-            this.exploration.sector.eclKey === 'ECL1_B16'
-              ? `<button id="ctl-replay-briefing" type="button" class="px-2.5 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/70 text-amber-200 font-bold cursor-pointer">▶ BRIEFING</button>`
-              : ''
-          }
-          ${
             devOn && sectorEncs.length > 0
               ? `<select id="ctl-enc-sel" aria-label="Corridor Sprite Encounters" class="rounded bg-slate-950 border border-rose-400/60 px-2 py-1.5 text-rose-200 max-w-[200px]">
                   <option value="">SPRIT ENCOUNTERS (${sectorEncs.length})...</option>
@@ -4141,9 +4136,6 @@ class BuckRogersRemakeApp {
             this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules);
           });
         }
-      });
-      controls.querySelector('#ctl-replay-briefing')?.addEventListener('click', () => {
-        this.playEcl1OpeningBriefing();
       });
       controls.querySelector('#ctl-passcode')?.addEventListener('click', () => {
         if (!sectorPasscode) return;
