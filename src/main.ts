@@ -1168,7 +1168,7 @@ class BuckRogersRemakeApp {
                 <span>2D RADAR</span>
                 <button id="btn-full-map" type="button" class="text-amber-300 hover:underline cursor-pointer">[TAB]</button>
               </div>
-              <canvas id="hud-minimap" width="144" height="144" class="rounded border border-sky-400/50 bg-slate-950 block"></canvas>
+              <canvas id="hud-minimap" width="416" height="416" class="w-[208px] h-[208px] rounded border border-sky-400/50 bg-slate-950 block"></canvas>
             </div>
             <div id="mode-telemetry" class="flex-1 text-xs font-mono space-y-1.5"></div>
           </div>
@@ -1204,7 +1204,7 @@ class BuckRogersRemakeApp {
           </div>
           <canvas id="fullscreen-map-canvas" width="600" height="600" class="w-full h-auto rounded border border-sky-400/40 block"></canvas>
           <div class="mt-2 flex justify-between text-[11px] font-mono text-slate-400">
-            <span>CYAN = Airlock/Door • GOLD DOT = ECL Event Zone • YELLOW CHEVRON = Squad</span>
+            <span>CYAN = Open Door • AMBER = 1-Way • RED = Locked/Sealed • YELLOW ARROW = Facing</span>
             <span id="full-map-sector"></span>
           </div>
         </div>
@@ -2648,7 +2648,14 @@ class BuckRogersRemakeApp {
       this.fullMapDialog.close();
       return;
     }
-    renderTacticalMinimap(this.fullMapCanvas, this.exploration, true);
+    const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
+    renderTacticalMinimap(
+      this.fullMapCanvas,
+      this.exploration,
+      true,
+      objCleared,
+      this.dialogueOverlay.isDevDebug()
+    );
     const lbl = this.fullMapDialog.querySelector('#full-map-sector');
     if (lbl) lbl.textContent = this.exploration.sector.label;
     this.fullMapDialog.showModal();
@@ -3682,9 +3689,10 @@ class BuckRogersRemakeApp {
       pill.title = mission.guidance;
     }
 
-    // 1. Update 2D Minimap
+    // 1. Update 2D Minimap (trigger dots & objective diamond strictly gated to DEV mode)
     const mini = this.root.querySelector<HTMLCanvasElement>('#hud-minimap');
-    if (mini) renderTacticalMinimap(mini, this.exploration, false);
+    const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
+    if (mini) renderTacticalMinimap(mini, this.exploration, false, objCleared, devOn);
 
     // 2. Update Party Grid (supports 6 player operatives + up to 2 ADD_NPC companions)
     const pGrid = this.root.querySelector('#hud-party-grid');
@@ -3748,6 +3756,7 @@ class BuckRogersRemakeApp {
       `;
     } else if (this.mode === 'explore_3d') {
       const dirs = ['NORTH', 'EAST', 'SOUTH', 'WEST'];
+      const dirArrows = ['▲', '▶', '▼', '◀'];
       const sectorSeqs = getSectorPictureSequences(this.bundle, this.exploration.sector.eclKey);
       const sectorEncs = getSectorEncounters(this.bundle, this.exploration.sector.eclKey);
       const sectorObj = SECTOR_OBJECTIVES[this.exploration.sector.eclKey];
@@ -3761,14 +3770,19 @@ class BuckRogersRemakeApp {
         sectorPasscode && !this.solvedPasscodes.includes(sectorPasscode.id)
       );
       telem.innerHTML = `
-        <div class="text-amber-300 font-bold">${this.exploration.sector.label}</div>
-        <div class="text-slate-300">Coords: (${this.exploration.x}, ${this.exploration.y}) • ${dirs[this.exploration.facing]} • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
+        <div class="text-amber-300 font-bold leading-snug">${this.exploration.sector.label}</div>
+        <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/50 text-amber-200 font-bold text-[11px]">
+          <span class="text-amber-300">${dirArrows[this.exploration.facing]}</span>
+          <span>FACING ${dirs[this.exploration.facing]}</span>
+        </div>
+        <div class="text-slate-300 text-[11px]">Coords: (${this.exploration.x}, ${this.exploration.y}) • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
         <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
+        <div class="text-slate-400 text-[10px]">Explored: ${this.exploration.explored.size}/256</div>
         ${
-          sectorObj
-            ? `<div class="text-emerald-300 text-[11px] font-bold">◆ OBJ (${sectorObj.x},${sectorObj.y}) • ${objDist} tiles</div>
+          devOn && sectorObj
+            ? `<div class="text-emerald-300 text-[11px] font-bold">◆ DEV OBJ (${sectorObj.x},${sectorObj.y}) • ${objDist} tiles</div>
                <div class="text-slate-300 text-[10px] truncate">${sectorObj.label}</div>`
-            : `<div class="text-slate-400 text-[10px]">Explored: ${this.exploration.explored.size}/256</div>`
+            : ''
         }
       `;
       controls.innerHTML = `
