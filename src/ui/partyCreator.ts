@@ -164,6 +164,11 @@ export interface PartyCreatorCallbacks {
   onLaunchCampaign: (party: Character[]) => void;
 }
 
+type InspectedBriefingItem =
+  | { kind: 'skill'; id: number }
+  | { kind: 'ability'; index: number }
+  | { kind: 'vital'; id: 'hp' | 'ac' | 'thac0' | 'move' };
+
 export class PartyCreatorUI {
   private party: Character[] = [];
   private savedCustomRoster: Character[] = [];
@@ -181,7 +186,7 @@ export class PartyCreatorUI {
   private generalPointsLeft = 40;
   private generalSlotsUsed = 0; // T3-18 FIX: strictly tracks General skills only!
   private generalSkillFilter = '';
-  private inspectedSkillId: number | null = null;
+  private inspectedItem: InspectedBriefingItem | null = null;
 
   constructor(
     private container: HTMLElement,
@@ -260,7 +265,7 @@ export class PartyCreatorUI {
     this.generalPointsLeft = 40;
     this.generalSlotsUsed = 0;
     this.generalSkillFilter = '';
-    this.inspectedSkillId = career.careerSkills[0] ?? null;
+    this.inspectedItem = career.careerSkills[0] ? { kind: 'skill', id: career.careerSkills[0] } : null;
   }
 
   private buildDraftPreview(): Character {
@@ -285,26 +290,192 @@ export class PartyCreatorUI {
     return Math.min(255, pts + statVal);
   }
 
-  private renderSkillBriefingHtml(
-    skillId: number | null,
-    activeCareerId: number,
-    bonusSkillSet: Set<number>
+  private renderBriefingHtml(
+    item: InspectedBriefingItem | null,
+    ctx: {
+      activeRace: RulesData['races'][number];
+      activeCareer: RulesData['careers'][number];
+      bonusSkillSet: Set<number>;
+      conHpPerLevel: number;
+      minStartingHp: number;
+      maxStartingHp: number;
+      dexAcAdj: number;
+      unarmoredAc: number;
+      armoredAc: number;
+      armorName: string;
+      armorBonus: number;
+      strHit: number;
+      strDmg: number;
+      dexHit: number;
+      thac0: number;
+      weightAllowance: number;
+    }
   ): string {
-    const def = skillId !== null ? this.rules.skills.find((s) => s.id === skillId) : null;
-    if (!def) {
+    if (!item) {
       return `
         <div class="text-xs font-mono text-slate-400">
-          Hover or select any Career or General skill below to see what it does in combat, space flight, or exploration.
+          Hover or click any Attribute, Combat Stat (HP / AC / THAC0 / Move), or Skill to see how it works in combat, space flight, and exploration.
         </div>
       `;
     }
+
+    if (item.kind === 'ability') {
+      const i = item.index;
+      const val = this.draftAbilities[i] ?? 10;
+      const raceAdj = ctx.activeRace.statAdjust[i] ?? 0;
+      const careerMin = ctx.activeCareer.statMins[i] ?? 3;
+      const meta: Array<{ title: string; tag: string; desc: string; readoutLabel: string; readoutVal: string; readoutSub: string }> = [
+        {
+          title: 'STRENGTH (STR)',
+          tag: 'ATTRIBUTE',
+          desc: 'Determines melee attack accuracy, melee weapon & unarmed damage bonus, and maximum carried weight before encumbrance slows combat movement.',
+          readoutLabel: 'MELEE / CARRY',
+          readoutVal: `${formatSigned(ctx.strHit)} Hit / ${formatSigned(ctx.strDmg)} Dmg`,
+          readoutSub: `Carry cap: ${ctx.weightAllowance} wt`,
+        },
+        {
+          title: 'DEXTERITY (DEX)',
+          tag: 'ATTRIBUTE',
+          desc: 'Crucial for almost every operative: improves ranged weapon accuracy (pistols, rifles, grenades), lowers your Armor Class (harder to hit), and boosts Pilot Rocket, Zero-G, Stealth, and Lockpicking.',
+          readoutLabel: 'AC / RANGED',
+          readoutVal: `${formatSigned(-ctx.dexAcAdj)} AC • ${formatSigned(ctx.dexHit)} Rng`,
+          readoutSub: `Adds +${val}% to DEX skills`,
+        },
+        {
+          title: 'CONSTITUTION (CON)',
+          tag: 'ATTRIBUTE',
+          desc: 'Adds bonus Hit Points at every level (starting at Level 2 and on every promotion). Warriors get the full CON bonus; other careers cap at +2 HP per level.',
+          readoutLabel: 'HP BONUS',
+          readoutVal: `${formatSigned(ctx.conHpPerLevel)} HP / LVL`,
+          readoutSub: ctx.activeCareer.id === 3 ? 'Warrior uncapped' : 'Non-Warrior max +2',
+        },
+        {
+          title: 'INTELLIGENCE (INT)',
+          tag: 'ATTRIBUTE',
+          desc: 'Base attribute added directly to scientific, hacking, and tactical skills including Battle Tactics (combat initiative), Programming, Cryptography, Astrogation, and Ship Lore.',
+          readoutLabel: 'SKILL BASE',
+          readoutVal: `+${val}%`,
+          readoutSub: 'Added to trained INT skills',
+        },
+        {
+          title: 'WISDOM (WIS)',
+          tag: 'ATTRIBUTE',
+          desc: 'Base attribute added to perception, survival, and medical judgment skills including Notice (spotting traps & hidden caches), Diagnose, Tracking, and Planetary Survival.',
+          readoutLabel: 'SKILL BASE',
+          readoutVal: `+${val}%`,
+          readoutSub: 'Added to trained WIS skills',
+        },
+        {
+          title: 'CHARISMA (CHA)',
+          tag: 'ATTRIBUTE',
+          desc: 'Base attribute added to social and command skills including Fast Talk/Convince (bluffing space patrols & checkpoints), Intimidate (rattling enemies), and Leadership (controlling allied NPCs).',
+          readoutLabel: 'SKILL BASE',
+          readoutVal: `+${val}%`,
+          readoutSub: 'Added to trained CHA skills',
+        },
+        {
+          title: 'TECH (TCH)',
+          tag: 'ATTRIBUTE',
+          desc: '25th-century technical aptitude added directly to engineering, medical, and shipboard skills: Jury Rig, Repair Hull/Engines/Sensors, Bypass Security, Commo & Sensor Operation, and all Medic Treat skills.',
+          readoutLabel: 'SKILL BASE',
+          readoutVal: `+${val}%`,
+          readoutSub: 'Added to trained TCH skills',
+        },
+      ];
+      const m = meta[i] ?? meta[0];
+      return `
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="space-y-1 min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-mono font-black text-amber-300">${m.title}</span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold bg-sky-500/20 text-sky-300 border-sky-400/50">${m.tag}</span>
+              <span class="text-[10px] font-mono text-slate-300">Score: <strong class="text-white">${val}</strong></span>
+              <span class="text-[10px] font-mono text-sky-300">${escapeHtmlAttr(ctx.activeRace.name)} Adj: ${formatSigned(raceAdj)}</span>
+              <span class="text-[10px] font-mono text-slate-400">${escapeHtmlAttr(ctx.activeCareer.name)} Min: ${careerMin}</span>
+            </div>
+            <p class="text-xs text-slate-200 leading-relaxed">${m.desc}</p>
+          </div>
+          <div class="shrink-0 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-right font-mono">
+            <div class="text-[9px] text-slate-400 uppercase">${m.readoutLabel}</div>
+            <div class="text-sm font-black text-emerald-300">${m.readoutVal}</div>
+            <div class="text-[9px] text-slate-400">${m.readoutSub}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (item.kind === 'vital') {
+      const vitals: Record<
+        'hp' | 'ac' | 'thac0' | 'move',
+        { title: string; tag: string; tagCls: string; desc: string; label: string; val: string; sub: string }
+      > = {
+        hp: {
+          title: 'STARTING HIT POINTS (HP)',
+          tag: 'SURVIVABILITY',
+          tagCls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50',
+          desc: `All NEO recruits start at Level 2. HP is rolled using the classic Gold Box "best of two" d${ctx.activeCareer.hitDie} roll per level plus CON modifier (${formatSigned(ctx.conHpPerLevel)}/lvl). Clicking REROLL STATS & HP re-rolls both attributes and HP, and Enlist locks in this exact number.`,
+          label: 'HP RANGE',
+          val: `${this.draftHpMax} HP`,
+          sub: `Possible: ${ctx.minStartingHp}–${ctx.maxStartingHp}`,
+        },
+        ac: {
+          title: 'ARMOR CLASS (CLASSIC GOLD BOX AC)',
+          tag: 'DEFENSE',
+          tagCls: 'bg-sky-500/20 text-sky-300 border-sky-400/50',
+          desc: `Classic descending Armor Class — LOWER is harder to hit (AC 2 beats AC 6; AC 10 is unarmored baseline). Calculated from Base 10 minus worn ${ctx.armorName} (-${ctx.armorBonus}) and DEX defense bonus (${formatSigned(-ctx.dexAcAdj)}). Upgrading to Combat or Powered Armor lowers AC further.`,
+          label: 'ARMORED / BASE',
+          val: `AC ${ctx.armoredAc}`,
+          sub: `Unarmored: AC ${ctx.unarmoredAc}`,
+        },
+        thac0: {
+          title: 'THAC0 & ATTACK MODIFIERS',
+          tag: 'OFFENSE',
+          tagCls: 'bg-amber-500/20 text-amber-300 border-amber-400/50',
+          desc: `THAC0 ("To Hit Armor Class 0") is the d20 roll needed to hit AC 0 — LOWER is better (Warriors improve fastest). To hit a target, roll + hit bonuses must reach (THAC0 − target AC). Melee uses STR (${formatSigned(ctx.strHit)} Hit / ${formatSigned(ctx.strDmg)} Dmg); firearms use DEX (${formatSigned(ctx.dexHit)} Hit).${
+            ctx.activeCareer.id === 3 ? ' Warriors also get +1 Hit / +1 Dmg with their Specialized Weapon!' : ''
+          }`,
+          label: 'LEVEL 2 THAC0',
+          val: `${ctx.thac0}`,
+          sub: `Melee ${formatSigned(ctx.strHit)}/${formatSigned(ctx.strDmg)} • Rng ${formatSigned(ctx.dexHit)}`,
+        },
+        move: {
+          title: 'MOVEMENT RATE & STARTING KIT',
+          tag: 'MOBILITY & GEAR',
+          tagCls: 'bg-purple-500/20 text-purple-300 border-purple-400/50',
+          desc: `Tactical tiles this operative can move per combat round (${ctx.activeRace.name} base MV ${ctx.activeRace.baseMove}). Carrying more than half your STR weight allowance (${Math.floor(ctx.weightAllowance / 2)} wt) halves combat speed (worn armor does not count against carry weight). Every recruit starts with 1,000 CR, Rocket Pistol, Bolt Gun, Mono-Sword, ${ctx.armorName}, grenades, and 2× Field Med-Kits.`,
+          label: 'BASE SPEED',
+          val: `MV ${ctx.activeRace.baseMove}`,
+          sub: `Half MV > ${Math.floor(ctx.weightAllowance / 2)} wt`,
+        },
+      };
+      const v = vitals[item.id];
+      return `
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="space-y-1 min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-mono font-black text-amber-300">${v.title}</span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${v.tagCls}">${v.tag}</span>
+            </div>
+            <p class="text-xs text-slate-200 leading-relaxed">${escapeHtmlAttr(v.desc)}</p>
+          </div>
+          <div class="shrink-0 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-right font-mono">
+            <div class="text-[9px] text-slate-400 uppercase">${v.label}</div>
+            <div class="text-sm font-black text-amber-200">${v.val}</div>
+            <div class="text-[9px] text-slate-400">${v.sub}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    const def = this.rules.skills.find((s) => s.id === item.id);
+    if (!def) return '';
     const info = getSkillInfo(def.id);
     const tagCls = SKILL_TAG_STYLES[info.tag];
-    const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, def.id, activeCareerId);
-    const prereqHint = formatSkillPrerequisiteHint(this.rules, def.id, activeCareerId);
+    const prereqOk = checkSkillPrerequisites(this.rules, this.draftSkills, def.id, ctx.activeCareer.id);
+    const prereqHint = formatSkillPrerequisiteHint(this.rules, def.id, ctx.activeCareer.id);
     const statVal = this.draftAbilities[ABILITY_IDX[def.ability] ?? 3] ?? 10;
     const alloc = this.draftSkills[def.id] ?? 0;
-    const freeBonus = bonusSkillSet.has(def.id) ? 10 : 0;
+    const freeBonus = ctx.bonusSkillSet.has(def.id) ? 10 : 0;
     const effTotal = alloc + freeBonus > 0 ? Math.min(255, alloc + freeBonus + statVal) : 0;
 
     return `
@@ -362,13 +533,34 @@ export class PartyCreatorUI {
     const readiedArmor = preview.inventory.find(
       (it) => it.readied && this.items.itemTypes[it.itemType]?.slot === 1
     );
+    const armorDef = readiedArmor ? this.items.itemTypes[readiedArmor.itemType] : null;
+    const armorBonus = (armorDef?.armorBonus ?? 0) + (readiedArmor?.plus ?? 0);
     const strHit = abilityLookup(this.rules.abilityTables.strToHitAdj, this.draftAbilities[0]);
     const strDmg = abilityLookup(this.rules.abilityTables.strDamageAdj, this.draftAbilities[0]);
     const dexHit = abilityLookup(this.rules.abilityTables.dexMissileAdj, this.draftAbilities[1]);
+    const weightAllowance = abilityLookup(this.rules.abilityTables.weightAllowance, this.draftAbilities[0]);
     const thac0 = 60 - (activeCareer.baseCombatByLevel[2] ?? 41);
 
     const careerSkillIds = activeCareer.careerSkills;
     const bonusSkillSet = new Set<number>(activeCareer.bonusSkills ?? []);
+    const briefingCtx = {
+      activeRace,
+      activeCareer,
+      bonusSkillSet,
+      conHpPerLevel,
+      minStartingHp,
+      maxStartingHp,
+      dexAcAdj,
+      unarmoredAc,
+      armoredAc,
+      armorName: readiedArmor?.name ?? 'Standard Armor',
+      armorBonus,
+      strHit,
+      strDmg,
+      dexHit,
+      thac0,
+      weightAllowance,
+    };
     const allGeneralSkills = this.rules.skills
       .filter((s) => s.offered && !careerSkillIds.includes(s.id) && (s.id < 16 || s.id > 23 || activeCareer.id === 2))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -587,7 +779,7 @@ export class PartyCreatorUI {
               <div class="grid grid-cols-7 gap-2 text-center">
                 ${ABILITY_LABELS.map(
                   (lbl, i) => `
-                    <div class="rounded bg-slate-900 border border-slate-700/80 py-1.5" title="${escapeHtmlAttr(ABILITY_FULL_NAMES[i])}">
+                    <div data-ability-inspect="${i}" tabindex="0" class="rounded bg-slate-900 border border-slate-700/80 hover:border-amber-400/75 focus:border-amber-400 py-1.5 cursor-help transition" title="${escapeHtmlAttr(ABILITY_FULL_NAMES[i])}">
                       <div class="text-[10px] font-mono text-slate-400">${lbl}</div>
                       <div class="text-lg font-black text-white">${this.draftAbilities[i]}</div>
                     </div>
@@ -597,22 +789,22 @@ export class PartyCreatorUI {
 
               <!-- Classic Gold Box Derived Vitals (HP, AC, THAC0, Move, Modifiers) -->
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 border-t border-slate-800/80 font-mono">
-                <div class="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2" title="Rolled from 2× best-of-two d${activeCareer.hitDie} rolls plus CON bonus (${formatSigned(conHpPerLevel)}/lvl). Reroll Stats re-rolls HP too.">
+                <div data-vital-inspect="hp" tabindex="0" class="rounded-lg bg-emerald-950/40 border border-emerald-500/45 hover:border-emerald-300 focus:border-emerald-300 px-3 py-2 cursor-help transition" title="Rolled from 2× best-of-two d${activeCareer.hitDie} rolls plus CON bonus (${formatSigned(conHpPerLevel)}/lvl). Reroll Stats re-rolls HP too.">
                   <div class="text-[10px] text-emerald-300 uppercase tracking-wider">Starting HP</div>
                   <div class="text-xl font-black text-emerald-200">${this.draftHpMax} <span class="text-[10px] font-normal text-emerald-400/90">(${minStartingHp}–${maxStartingHp})</span></div>
                   <div class="text-[10px] text-slate-400">2×d${activeCareer.hitDie} ${formatSigned(conHpPerLevel * 2)} CON</div>
                 </div>
-                <div class="rounded-lg bg-sky-950/40 border border-sky-500/45 px-3 py-2" title="Classic Gold Box Armor Class (lower is better). Includes starting ${escapeHtmlAttr(readiedArmor?.name ?? 'Armor')} and DEX adjustment (${formatSigned(-dexAcAdj)} AC).">
+                <div data-vital-inspect="ac" tabindex="0" class="rounded-lg bg-sky-950/40 border border-sky-500/45 hover:border-sky-300 focus:border-sky-300 px-3 py-2 cursor-help transition" title="Classic Gold Box Armor Class (lower is better). Includes starting ${escapeHtmlAttr(readiedArmor?.name ?? 'Armor')} and DEX adjustment (${formatSigned(-dexAcAdj)} AC).">
                   <div class="text-[10px] text-sky-300 uppercase tracking-wider">Armor Class</div>
                   <div class="text-xl font-black text-sky-200">AC ${armoredAc} <span class="text-[10px] font-normal text-slate-400">(Unarm. ${unarmoredAc})</span></div>
                   <div class="text-[10px] text-slate-400">Lower = harder to hit</div>
                 </div>
-                <div class="rounded-lg bg-amber-950/35 border border-amber-500/45 px-3 py-2" title="Classic THAC0 (roll needed on d20 to hit AC 0; lower is better). Shows melee (STR) and ranged (DEX) hit modifiers.">
+                <div data-vital-inspect="thac0" tabindex="0" class="rounded-lg bg-amber-950/35 border border-amber-500/45 hover:border-amber-300 focus:border-amber-300 px-3 py-2 cursor-help transition" title="Classic THAC0 (roll needed on d20 to hit AC 0; lower is better). Shows melee (STR) and ranged (DEX) hit modifiers.">
                   <div class="text-[10px] text-amber-300 uppercase tracking-wider">THAC0 / Hit</div>
                   <div class="text-xl font-black text-amber-200">${thac0}</div>
                   <div class="text-[10px] text-slate-400">Melee ${formatSigned(strHit)}/${formatSigned(strDmg)} • Rng ${formatSigned(dexHit)}</div>
                 </div>
-                <div class="rounded-lg bg-slate-900 border border-slate-700/80 px-3 py-2" title="Base combat movement rate per round and starting NEO credits.">
+                <div data-vital-inspect="move" tabindex="0" class="rounded-lg bg-slate-900 border border-slate-700/80 hover:border-amber-400/75 focus:border-amber-400 px-3 py-2 cursor-help transition" title="Base combat movement rate per round and starting NEO credits.">
                   <div class="text-[10px] text-slate-300 uppercase tracking-wider">Move / Gear</div>
                   <div class="text-xl font-black text-white">MV ${activeRace.baseMove}</div>
                   <div class="text-[10px] text-slate-400">1000 CR • ${escapeHtmlAttr(readiedArmor?.name ?? 'Std Armor')}</div>
@@ -620,9 +812,9 @@ export class PartyCreatorUI {
               </div>
             </div>
 
-            <!-- Live Skill Briefing Inspector (updates on hover/focus of any skill) -->
+            <!-- Live Stat & Skill Briefing Inspector (updates on hover/focus of Attributes, Vitals & Skills) -->
             <div id="skill-briefing-bar" class="rounded-lg bg-slate-950/90 border border-amber-400/45 px-3.5 py-2.5">
-              ${this.renderSkillBriefingHtml(this.inspectedSkillId, activeCareer.id, bonusSkillSet)}
+              ${this.renderBriefingHtml(this.inspectedItem, briefingCtx)}
             </div>
 
             <!-- Skills Allocation (Full non-truncated names + inline role hints + tooltips) -->
@@ -817,10 +1009,10 @@ export class PartyCreatorUI {
       </div>
     `;
 
-    this.bindEvents(activeCareer.id, bonusSkillSet);
+    this.bindEvents(briefingCtx);
   }
 
-  private bindEvents(activeCareerId: number, bonusSkillSet: Set<number>): void {
+  private bindEvents(briefingCtx: Parameters<PartyCreatorUI['renderBriefingHtml']>[1]): void {
     this.container.querySelector('#inp-name')?.addEventListener('input', (e) => {
       this.draftName = sanitizeCharacterName((e.target as HTMLInputElement).value);
     });
@@ -878,20 +1070,43 @@ export class PartyCreatorUI {
       this.render();
     });
 
-    // Live Skill Briefing hover/focus update (no full re-render needed!)
+    // Live Stat, Vital & Skill Briefing hover/focus update (no full re-render needed!)
     const briefingEl = this.container.querySelector<HTMLElement>('#skill-briefing-bar');
-    const updateBriefing = (sid: number) => {
-      if (this.inspectedSkillId === sid) return;
-      this.inspectedSkillId = sid;
+    const updateBriefing = (next: InspectedBriefingItem) => {
+      if (
+        this.inspectedItem &&
+        this.inspectedItem.kind === next.kind &&
+        ((next.kind === 'ability' && this.inspectedItem.kind === 'ability' && this.inspectedItem.index === next.index) ||
+          (next.kind === 'vital' && this.inspectedItem.kind === 'vital' && this.inspectedItem.id === next.id) ||
+          (next.kind === 'skill' && this.inspectedItem.kind === 'skill' && this.inspectedItem.id === next.id))
+      ) {
+        return;
+      }
+      this.inspectedItem = next;
       if (briefingEl) {
-        briefingEl.innerHTML = this.renderSkillBriefingHtml(sid, activeCareerId, bonusSkillSet);
+        briefingEl.innerHTML = this.renderBriefingHtml(next, briefingCtx);
       }
     };
+    this.container.querySelectorAll<HTMLElement>('[data-ability-inspect]').forEach((el) => {
+      const idx = Number(el.dataset.abilityInspect);
+      const item: InspectedBriefingItem = { kind: 'ability', index: idx };
+      el.addEventListener('mouseenter', () => updateBriefing(item));
+      el.addEventListener('focus', () => updateBriefing(item));
+      el.addEventListener('click', () => updateBriefing(item));
+    });
+    this.container.querySelectorAll<HTMLElement>('[data-vital-inspect]').forEach((el) => {
+      const vid = el.dataset.vitalInspect as 'hp' | 'ac' | 'thac0' | 'move';
+      const item: InspectedBriefingItem = { kind: 'vital', id: vid };
+      el.addEventListener('mouseenter', () => updateBriefing(item));
+      el.addEventListener('focus', () => updateBriefing(item));
+      el.addEventListener('click', () => updateBriefing(item));
+    });
     this.container.querySelectorAll<HTMLElement>('[data-skill-inspect]').forEach((row) => {
       const sid = Number(row.dataset.skillInspect);
-      row.addEventListener('mouseenter', () => updateBriefing(sid));
-      row.addEventListener('focus', () => updateBriefing(sid));
-      row.addEventListener('click', () => updateBriefing(sid));
+      const item: InspectedBriefingItem = { kind: 'skill', id: sid };
+      row.addEventListener('mouseenter', () => updateBriefing(item));
+      row.addEventListener('focus', () => updateBriefing(item));
+      row.addEventListener('click', () => updateBriefing(item));
     });
 
     // Skill point buttons (T3-18 FIX: generalSlotsUsed ONLY modified on general pool!)
@@ -903,7 +1118,7 @@ export class PartyCreatorUI {
         const cur = this.draftSkills[sid] ?? 0;
         if (cur >= 30) return;
         if (!checkSkillPrerequisites(this.rules, this.draftSkills, sid, this.draftCareerId)) return;
-        this.inspectedSkillId = sid;
+        this.inspectedItem = { kind: 'skill', id: sid };
         if (pool === 'career') {
           if (this.careerPointsLeft < 5) return;
           this.careerPointsLeft -= 5;
@@ -941,7 +1156,7 @@ export class PartyCreatorUI {
         const pool = btn.dataset.skPool;
         const cur = this.draftSkills[sid] ?? 0;
         if (cur < 5) return;
-        this.inspectedSkillId = sid;
+        this.inspectedItem = { kind: 'skill', id: sid };
         const next = cur - 5;
         if (next === 0) {
           delete this.draftSkills[sid];
