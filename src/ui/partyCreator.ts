@@ -513,7 +513,17 @@ export class PartyCreatorUI {
     `;
   }
 
-  public render(): void {
+  public render(resetSkillScroll = false): void {
+    const prevCareerScroll = resetSkillScroll
+      ? 0
+      : this.container.querySelector<HTMLElement>('#career-skills-scroll')?.scrollTop ?? 0;
+    const prevGeneralScroll = resetSkillScroll
+      ? 0
+      : this.container.querySelector<HTMLElement>('#general-skills-scroll')?.scrollTop ?? 0;
+    const prevContainerScroll = this.container.scrollTop;
+    const prevWindowX = window.scrollX;
+    const prevWindowY = window.scrollY;
+
     const playableRaces = this.rules.races.filter((r) => r.playable);
     const activeRace = playableRaces.find((r) => r.id === this.draftRaceId) ?? playableRaces[0];
     const allowedCareers = this.rules.careers.filter(
@@ -825,7 +835,7 @@ export class PartyCreatorUI {
                   <span class="text-amber-300 font-bold">CAREER SKILLS</span>
                   <span class="text-sky-300 font-bold">${this.careerPointsLeft} PTS LEFT</span>
                 </div>
-                <div class="space-y-1.5 max-h-80 overflow-y-auto pr-1">
+                <div id="career-skills-scroll" class="space-y-1.5 max-h-80 overflow-y-auto pr-1">
                   ${careerSkillIds
                     .map((sid) => {
                       const def = this.rules.skills.find((s) => s.id === sid);
@@ -911,7 +921,7 @@ export class PartyCreatorUI {
                   aria-label="Filter general skills"
                   class="w-full rounded bg-slate-900 border border-slate-700 focus:border-sky-400 px-2.5 py-1.5 text-xs font-mono text-slate-100 outline-none"
                 />
-                <div class="max-h-80 overflow-y-auto pr-1 space-y-1.5">
+                <div id="general-skills-scroll" class="max-h-80 overflow-y-auto pr-1 space-y-1.5">
                   ${
                     generalSkills.length === 0
                       ? `<div class="text-center text-xs font-mono text-slate-500 py-6">No matching general skills.</div>`
@@ -1010,6 +1020,22 @@ export class PartyCreatorUI {
     `;
 
     this.bindEvents(briefingCtx);
+
+    // Preserve scroll positions across re-renders so clicking + / - on a scrolled skill never jumps back to top
+    const nextCareerScroll = this.container.querySelector<HTMLElement>('#career-skills-scroll');
+    if (nextCareerScroll && prevCareerScroll > 0) {
+      nextCareerScroll.scrollTop = prevCareerScroll;
+    }
+    const nextGeneralScroll = this.container.querySelector<HTMLElement>('#general-skills-scroll');
+    if (nextGeneralScroll && prevGeneralScroll > 0) {
+      nextGeneralScroll.scrollTop = prevGeneralScroll;
+    }
+    if (this.container.scrollTop !== prevContainerScroll) {
+      this.container.scrollTop = prevContainerScroll;
+    }
+    if (window.scrollY !== prevWindowY || window.scrollX !== prevWindowX) {
+      window.scrollTo(prevWindowX, prevWindowY);
+    }
   }
 
   private bindEvents(briefingCtx: Parameters<PartyCreatorUI['renderBriefingHtml']>[1]): void {
@@ -1039,12 +1065,12 @@ export class PartyCreatorUI {
     this.container.querySelector('#sel-race')?.addEventListener('change', (e) => {
       this.draftRaceId = Number((e.target as HTMLSelectElement).value);
       this.resetDraft();
-      this.render();
+      this.render(true);
     });
     this.container.querySelector('#sel-career')?.addEventListener('change', (e) => {
       this.draftCareerId = Number((e.target as HTMLSelectElement).value);
       this.resetDraft();
-      this.render();
+      this.render(true);
     });
     this.container.querySelector('#sel-wpn-spec')?.addEventListener('change', (e) => {
       this.draftWeaponSpec = Number((e.target as HTMLSelectElement).value);
@@ -1183,7 +1209,7 @@ export class PartyCreatorUI {
       this.saveRoster();
       this.draftName = '';
       this.resetDraft();
-      this.render();
+      this.render(true);
     });
 
     this.container.querySelectorAll<HTMLButtonElement>('[data-remove-idx]').forEach((btn) => {
