@@ -164,10 +164,111 @@ export interface PartyCreatorCallbacks {
   onLaunchCampaign: (party: Character[]) => void;
 }
 
+interface WeaponSpecGuide {
+  roleTag: string;
+  availability: 'Starts in Kit' | 'Shop / Loot';
+  strengths: string;
+  weaknesses: string;
+}
+
+const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
+  1: {
+    roleTag: 'LIGHT MELEE',
+    availability: 'Shop / Loot',
+    strengths: 'Ultra-cheap backup blade; uses STR hit/damage bonus and never needs ammo.',
+    weaknesses: 'Lowest damage (1d3) and strictly adjacent range; outclassed immediately by Mono Sword.',
+  },
+  2: {
+    roleTag: 'COMPACT MELEE',
+    availability: 'Shop / Loot',
+    strengths: 'Monofilament edge deals 1d6 × 2/rd with full STR bonus and zero ammo cost.',
+    weaknesses: 'Melee-only (range 1) and weaker per swing than Sword (1d8) or Mono Sword (1d10).',
+  },
+  3: {
+    roleTag: 'MELEE BLADE',
+    availability: 'Shop / Loot',
+    strengths: 'Reliable 1d6 × 2/rd boarding blade; scales with STR and ignores Zero-G recoil.',
+    weaknesses: 'Adjacent range only; outdamaged by Mono Sword which Warriors already start with.',
+  },
+  4: {
+    roleTag: 'HEAVY MELEE',
+    availability: 'Shop / Loot',
+    strengths: 'Solid 1d8 × 2/rd melee damage plus full STR bonus; never runs dry on long missions.',
+    weaknesses: 'Requires closing to adjacent tiles and still lags behind the starting Mono Sword (1d10).',
+  },
+  5: {
+    roleTag: 'HEAVY SLUG',
+    availability: 'Shop / Loot',
+    strengths: 'Respectable 1d8 single-bolt punch at short range (8 tiles); cheap ammunition.',
+    weaknesses: 'Slow 2/rd fire rate, short range, and scarce specialized bolts outside Mars.',
+  },
+  6: {
+    roleTag: 'RAPID SLUG',
+    availability: 'Shop / Loot',
+    strengths: 'Highest fire rate in the game (6/rd!) — multiplies +1 Spec damage 6× per round vs low-AC foes.',
+    weaknesses: 'Tiny 1d3 base damage struggles against heavy armor and burns through needle clips fast.',
+  },
+  7: {
+    roleTag: 'RAPID SLUG',
+    availability: 'Starts in Kit',
+    strengths: 'High 4/rd fire rate multiplies +1 Spec damage cleanly; medium range (16) and already in your starting kit.',
+    weaknesses: 'Modest 1d4 base damage per bolt falls off late-game against heavily armored RAM bots.',
+  },
+  8: {
+    roleTag: 'ELITE MELEE',
+    availability: 'Starts in Kit',
+    strengths: 'Best melee weapon in the game (1d10 × 2/rd + STR dmg + Spec bonus); zero ammo, great in Zero-G, starts in kit.',
+    weaknesses: 'Range 1 only — you must close distance while enemy gunners fire first.',
+  },
+  9: {
+    roleTag: 'ENERGY PISTOL',
+    availability: 'Shop / Loot',
+    strengths: 'Strong 3/rd fire rate, long 32-tile range, reliable 1d8 energy hits, and easy-to-find energy cells.',
+    weaknesses: 'Not in your starting kit (buy at Salvation) and lower burst than Rocket Pistol or Microwave Gun.',
+  },
+  10: {
+    roleTag: 'ASSAULT PISTOL',
+    availability: 'Starts in Kit',
+    strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!), range 16, and already in your starting kit.',
+    weaknesses: 'Medium range (16) compared to rifles and chews through rocket clips during long firefights.',
+  },
+  11: {
+    roleTag: 'HEAVY RIFLE',
+    availability: 'Shop / Loot',
+    strengths: 'Massive 2d8 per shot at extreme 80-tile range — dominates wide outdoor Mars & Venus battlefields.',
+    weaknesses: 'Slower 2/rd fire rate (less Spec bonus per round) and must be bought or salvaged after Act 1.',
+  },
+  12: {
+    roleTag: 'ENERGY BURST',
+    availability: 'Shop / Loot',
+    strengths: 'Devastating 1d10 × 4/rd rapid microwave fire — matches Rocket Pistol burst using energy cells.',
+    weaknesses: 'Not in starting kit; shorter 16-tile range than rifles and less effective vs shielded/robotic targets.',
+  },
+  13: {
+    roleTag: 'SNIPER RIFLE',
+    availability: 'Shop / Loot',
+    strengths: 'Longest reach in the game (120 tiles) with crisp 1d12 laser hits and zero ballistic drop.',
+    weaknesses: 'Only 2/rd fire rate, must be purchased later, and lower raw burst than Rocket Pistol up close.',
+  },
+  14: {
+    roleTag: 'CLOSE THERMAL',
+    availability: 'Shop / Loot',
+    strengths: 'Heavy 2d6 thermal blasts melt biological enemies in tight ship corridors and cramped bunkers.',
+    weaknesses: 'Very short 6-tile range, slow 2/rd fire rate, and weak in wide outdoor skirmishes.',
+  },
+  15: {
+    roleTag: 'NON-LETHAL',
+    availability: 'Shop / Loot',
+    strengths: 'Incapacitates organic targets without lethal damage (Spec adds +1 Hit).',
+    weaknesses: 'Deals 0 HP damage (no +1 Spec damage bonus), tiny 4-tile range, and useless against robots.',
+  },
+};
+
 type InspectedBriefingItem =
   | { kind: 'skill'; id: number }
   | { kind: 'ability'; index: number }
-  | { kind: 'vital'; id: 'hp' | 'ac' | 'thac0' | 'move' };
+  | { kind: 'vital'; id: 'hp' | 'ac' | 'thac0' | 'move' }
+  | { kind: 'weapon'; itemType: number };
 
 export class PartyCreatorUI {
   private party: Character[] = [];
@@ -178,7 +279,7 @@ export class PartyCreatorUI {
   private draftRaceId = 1;
   private draftCareerId = 1;
   private draftIconId = 33; // Default Female Rocket Jock from OG chargen.cpp
-  private draftWeaponSpec = 7; // Default Bolt Gun for Warriors
+  private draftWeaponSpec = 10; // Default Rocket Pistol (top-tier starting Warrior weapon)
   private draftAbilities: [number, number, number, number, number, number, number] = [14, 16, 14, 14, 13, 15, 13];
   private draftHpMax = 12;
   private draftSkills: Record<number, number> = {};
@@ -467,6 +568,39 @@ export class PartyCreatorUI {
       `;
     }
 
+    if (item.kind === 'weapon') {
+      const tmpl = this.items.templates.find((t) => t.itemType === item.itemType && t.id <= 15);
+      const def = this.items.itemTypes[item.itemType];
+      const guide = WEAPON_SPEC_GUIDES[item.itemType];
+      if (!tmpl || !def || !guide) return '';
+      const rof = Math.max(1, Math.round((def.attacksPerTwoRounds || 2) / 2));
+      const dmgStr = def.diceSides > 0 ? `${def.diceCount}d${def.diceSides}` : 'Stun (0 HP)';
+      const specBonusNote = item.itemType === 15 ? '+1 Hit (Stun only)' : `+1 Hit / +${rof} Dmg/rd`;
+      return `
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="space-y-1 min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-mono font-black text-amber-300">SPECIALIZATION: ${escapeHtmlAttr(tmpl.name.toUpperCase())}</span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold bg-amber-500/20 text-amber-200 border-amber-400/50">${guide.roleTag}</span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${
+                guide.availability === 'Starts in Kit'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                  : 'bg-slate-800 text-slate-300 border-slate-600'
+              }">${guide.availability}</span>
+              <span class="text-[10px] font-mono text-sky-300">${escapeHtmlAttr(def.weaponClassName || 'Weapon')} • Range ${def.range || 1}</span>
+            </div>
+            <p class="text-xs text-emerald-200 leading-snug"><strong class="text-emerald-400">Strengths:</strong> ${escapeHtmlAttr(guide.strengths)}</p>
+            <p class="text-xs text-rose-200/90 leading-snug"><strong class="text-rose-400">Weaknesses:</strong> ${escapeHtmlAttr(guide.weaknesses)}</p>
+          </div>
+          <div class="shrink-0 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-right font-mono">
+            <div class="text-[9px] text-slate-400 uppercase">DMG × ROF</div>
+            <div class="text-sm font-black text-amber-200">${dmgStr} × ${rof}/rd</div>
+            <div class="text-[9px] text-emerald-300">${specBonusNote}</div>
+          </div>
+        </div>
+      `;
+    }
+
     const def = this.rules.skills.find((s) => s.id === item.id);
     if (!def) return '';
     const info = getSkillInfo(def.id);
@@ -698,17 +832,57 @@ export class PartyCreatorUI {
                 </label>
                 ${
                   activeCareer.id === 3
-                    ? `<label class="block sm:col-span-2">
-                        <span class="text-[11px] font-mono text-amber-300 uppercase">Warrior Weapon Specialization (+1 Hit / +1 Dmg)</span>
-                        <select id="sel-wpn-spec" class="mt-1 w-full rounded bg-slate-950 border border-amber-400/50 px-2.5 py-1.5 text-xs font-mono text-amber-200">
+                    ? (() => {
+                        const selDef = this.items.itemTypes[this.draftWeaponSpec];
+                        const selGuide = WEAPON_SPEC_GUIDES[this.draftWeaponSpec];
+                        const selRof = Math.max(1, Math.round((selDef?.attacksPerTwoRounds || 2) / 2));
+                        const selDmg =
+                          selDef && selDef.diceSides > 0
+                            ? `${selDef.diceCount}d${selDef.diceSides}`
+                            : 'Stun (0 HP)';
+                        return `<div class="block sm:col-span-2 space-y-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <label for="sel-wpn-spec" class="text-[11px] font-mono text-amber-300 uppercase">Warrior Weapon Specialization (+1 Hit / +1 Dmg per Attack)</label>
+                          ${
+                            selGuide
+                              ? `<span class="px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${
+                                  selGuide.availability === 'Starts in Kit'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                                    : 'bg-slate-800 text-slate-300 border-slate-600'
+                                }">${selGuide.availability}</span>`
+                              : ''
+                          }
+                        </div>
+                        <select id="sel-wpn-spec" class="w-full rounded bg-slate-950 border border-amber-400/50 px-2.5 py-1.5 text-xs font-mono text-amber-200">
                           ${weaponChoices
-                            .map(
-                              (w) =>
-                                `<option value="${w.itemType}" ${w.itemType === this.draftWeaponSpec ? 'selected' : ''}>${w.name}</option>`
-                            )
+                            .map((w) => {
+                              const wd = this.items.itemTypes[w.itemType];
+                              const wg = WEAPON_SPEC_GUIDES[w.itemType];
+                              const rof = Math.max(1, Math.round((wd?.attacksPerTwoRounds || 2) / 2));
+                              const dmg = wd && wd.diceSides > 0 ? `${wd.diceCount}d${wd.diceSides}` : 'Stun';
+                              const rng = wd?.range === 1 ? 'Melee' : `Rng ${wd?.range ?? 1}`;
+                              const kitTag = wg?.availability === 'Starts in Kit' ? ' ★ Kit' : '';
+                              return `<option value="${w.itemType}" ${w.itemType === this.draftWeaponSpec ? 'selected' : ''}>${escapeHtmlAttr(w.name)} — ${dmg} × ${rof}/rd • ${rng} (${escapeHtmlAttr(wd?.weaponClassName ?? 'Weapon')})${kitTag}</option>`;
+                            })
                             .join('')}
                         </select>
-                      </label>`
+                        ${
+                          selDef && selGuide
+                            ? `<div id="wpn-spec-summary" class="rounded-md bg-slate-950/90 border border-amber-400/30 px-2.5 py-2 text-[11px] space-y-1">
+                                <div class="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                                  <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 font-bold">${selGuide.roleTag}</span>
+                                  <span class="text-sky-300">DMG <strong class="text-white">${selDmg}</strong></span>
+                                  <span class="text-sky-300">ROF <strong class="text-white">${selRof}/rd</strong></span>
+                                  <span class="text-sky-300">RNG <strong class="text-white">${selDef.range === 1 ? 'Melee (1)' : `${selDef.range} tiles`}</strong></span>
+                                  <span class="text-emerald-300">${this.draftWeaponSpec === 15 ? '+1 Hit' : `+1 Hit / +${selRof} Dmg/rd`}</span>
+                                </div>
+                                <div class="text-emerald-200/95 leading-snug"><span class="font-mono font-bold text-emerald-400">+ PRO:</span> ${escapeHtmlAttr(selGuide.strengths)}</div>
+                                <div class="text-rose-200/90 leading-snug"><span class="font-mono font-bold text-rose-400">− CON:</span> ${escapeHtmlAttr(selGuide.weaknesses)}</div>
+                              </div>`
+                            : ''
+                        }
+                      </div>`;
+                      })()
                     : ''
                 }
               </div>
@@ -1072,8 +1246,20 @@ export class PartyCreatorUI {
       this.resetDraft();
       this.render(true);
     });
-    this.container.querySelector('#sel-wpn-spec')?.addEventListener('change', (e) => {
+    const wpnSel = this.container.querySelector<HTMLSelectElement>('#sel-wpn-spec');
+    wpnSel?.addEventListener('change', (e) => {
       this.draftWeaponSpec = Number((e.target as HTMLSelectElement).value);
+      this.inspectedItem = { kind: 'weapon', itemType: this.draftWeaponSpec };
+      this.render();
+    });
+    wpnSel?.addEventListener('focus', () => {
+      updateBriefing({ kind: 'weapon', itemType: this.draftWeaponSpec });
+    });
+    wpnSel?.addEventListener('mouseenter', () => {
+      updateBriefing({ kind: 'weapon', itemType: this.draftWeaponSpec });
+    });
+    this.container.querySelector<HTMLElement>('#wpn-spec-summary')?.addEventListener('mouseenter', () => {
+      updateBriefing({ kind: 'weapon', itemType: this.draftWeaponSpec });
     });
 
     this.container.querySelectorAll<HTMLButtonElement>('[data-icon-id]').forEach((btn) => {
@@ -1104,7 +1290,8 @@ export class PartyCreatorUI {
         this.inspectedItem.kind === next.kind &&
         ((next.kind === 'ability' && this.inspectedItem.kind === 'ability' && this.inspectedItem.index === next.index) ||
           (next.kind === 'vital' && this.inspectedItem.kind === 'vital' && this.inspectedItem.id === next.id) ||
-          (next.kind === 'skill' && this.inspectedItem.kind === 'skill' && this.inspectedItem.id === next.id))
+          (next.kind === 'skill' && this.inspectedItem.kind === 'skill' && this.inspectedItem.id === next.id) ||
+          (next.kind === 'weapon' && this.inspectedItem.kind === 'weapon' && this.inspectedItem.itemType === next.itemType))
       ) {
         return;
       }
