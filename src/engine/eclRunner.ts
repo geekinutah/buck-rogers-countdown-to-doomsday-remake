@@ -424,6 +424,52 @@ export function getSectorPictureSequences(
   );
 }
 
+// Exact OG ECL2_B32 (Derelict Vessel) multi-deck coordinate tables from ECL2.DAX#32 (0xA3CD & 0xA3E1)
+export const ECL2_AIRSHAFT_COORDS: Record<number, { x: number; y: number }> = {
+  1: { x: 5, y: 5 },
+  2: { x: 0, y: 10 },
+  3: { x: 0, y: 0 },
+  4: { x: 10, y: 10 },
+  5: { x: 11, y: 5 },
+  6: { x: 11, y: 0 },
+  7: { x: 6, y: 0 },
+  8: { x: 6, y: 12 },
+  9: { x: 0, y: 6 },
+};
+
+export const ECL2_LADDER_COORDS: Record<number, { x: number; y: number }> = {
+  1: { x: 5, y: 10 },
+  2: { x: 0, y: 15 },
+  3: { x: 0, y: 5 },
+  4: { x: 10, y: 15 },
+};
+
+/**
+ * Resolves the exact OG deck number (1..9) on ECL2_B32 from the squad's current GEO2#32 tile.
+ * Deck regions match the exact ECL2.DAX#32 airshaft & ladder coordinate tables.
+ */
+export function getEcl2DeckNumber(x: number, y: number): number {
+  for (const [deckStr, pos] of Object.entries(ECL2_AIRSHAFT_COORDS)) {
+    if ((pos.x === x && pos.y === y) || (pos.x + 1 === x && pos.y === y)) {
+      return Number(deckStr);
+    }
+  }
+  for (const [deckStr, pos] of Object.entries(ECL2_LADDER_COORDS)) {
+    if (pos.x === x && pos.y === y) return Number(deckStr);
+  }
+  // Nearest airshaft region on the 16x16 multi-deck GEO2#32 map
+  let bestDeck = 2;
+  let bestDist = Infinity;
+  for (const [deckStr, pos] of Object.entries(ECL2_AIRSHAFT_COORDS)) {
+    const d = Math.abs(x - (pos.x + 1)) + Math.abs(y - pos.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestDeck = Number(deckStr);
+    }
+  }
+  return bestDeck;
+}
+
 export function resolveZoneMonsters(
   bundle: GameDataBundle,
   zone: ZoneEventRecord,
@@ -510,6 +556,10 @@ export function stepParty(
     );
     const isOneShotPush = Boolean(matchedDoorRule?.kind === 'step_back_forced' && matchedDoorRule.oneShotPush);
     const alreadyTriggeredFirst = state.triggeredEvents.has(zoneKey);
+    // Multi-deck ship airshafts & ladders in ECL2_B32 (Zones 3, 5, 6, 7, 10) must always be reusable!
+    const isRepeatableDeckTransit =
+      state.sector.eclKey === 'ECL2_B32' &&
+      (cell.event === 3 || cell.event === 5 || cell.event === 6 || cell.event === 7 || cell.event === 10);
 
     if (isOneShotPush && alreadyTriggeredFirst) {
       // Authentic OG two-stage one-shot pushback (e.g., ECL1_B16 Zone 18 -> 0x9A6C second-visit aftermath,
@@ -545,10 +595,11 @@ export function stepParty(
       }
     } else {
       const isRepeatablePushOrTeleport = Boolean(
-        matchedDoorRule &&
-          (isLockedDoorActive ||
-            (matchedDoorRule.kind === 'step_back_forced' && !isOneShotPush) ||
-            matchedDoorRule.kind === 'teleport')
+        isRepeatableDeckTransit ||
+          (matchedDoorRule &&
+            (isLockedDoorActive ||
+              (matchedDoorRule.kind === 'step_back_forced' && !isOneShotPush) ||
+              matchedDoorRule.kind === 'teleport'))
       );
 
       if ((zoneRec || matchedDoorRule) && (isRepeatablePushOrTeleport || !alreadyTriggeredFirst)) {

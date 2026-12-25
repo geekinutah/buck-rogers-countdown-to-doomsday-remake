@@ -19,7 +19,10 @@ import {
 } from './engine/rulesEngine';
 import {
   countStepsAhead,
+  ECL2_AIRSHAFT_COORDS,
+  ECL2_LADDER_COORDS,
   type ExplorationState,
+  getEcl2DeckNumber,
   getSectorEncounters,
   getSectorPictureSequences,
   loadSector,
@@ -234,6 +237,7 @@ class BuckRogersRemakeApp {
   private encounterTimers: number[] = [];
   private encounterRevealLocked = false;
   private ecl1BriefingPlayed = false;
+  private salvationBriefingPlayed = false;
   private campaignFlags: CampaignFlags = createInitialCampaignFlags();
   private shipState: PersistentShipState = createInitialShipState();
   private settings: GameSettings = loadGameSettings();
@@ -827,6 +831,7 @@ class BuckRogersRemakeApp {
     this.pendingAuxAfterSpaceCombat = null;
     this.pendingTransitArrive = null;
     this.ecl1BriefingPlayed = false;
+    this.salvationBriefingPlayed = false;
     this.combat = null;
     this.spaceCombat = null;
     this.exploration = loadSector(this.bundle, 'ECL1_B16', this.doorMutations);
@@ -1720,6 +1725,59 @@ class BuckRogersRemakeApp {
     this.renderActiveHub();
     this.saveToSlot(0, true);
     this.refreshHud();
+    if (hub === 'salvation_hub' && !this.salvationBriefingPlayed && !this.campaignFlags.act2DerelictCleared) {
+      this.salvationBriefingPlayed = true;
+      this.playSalvationArrivalBriefing();
+    }
+  }
+
+  private playSalvationArrivalBriefing(): void {
+    // Authentic OG ECL1_B17 (0x8069..0x80E2): Commander Turabian greets you at Salvation Station,
+    // delivers LOGBOOK entry #41 ("HIS SPEECH" -> LOG_01), and assigns your tug to the Derelict Vessel (Sector 2-32).
+    unlockLogbookEntries(this.unlockedLogbookIds, [1]);
+    const getLine = (id: string) => this.bundle.dialogueLineById.get(id);
+    const baseLine = getLine('ECL1_B17_80B3') ?? getLine('ECL1_B17_8069');
+    const logLine = baseLine
+      ? {
+          ...baseLine,
+          id: 'ECL1_B17_LOG01_SUMMARY',
+          op: 'LOGBOOK' as const,
+          speaker: 'NARRATOR',
+          voice: 'narrator' as const,
+          text: 'LOGBOOK ENTRY [LOG_01]: Commander Turabian assigns your squad to take a NEO tug and investigate distress telemetry from a drifting derelict vessel in Earth orbit (Sector 2-32).',
+        }
+      : undefined;
+    const lines = [
+      getLine('ECL1_B17_8069'),
+      getLine('ECL1_B17_808C'),
+      logLine,
+      getLine('ECL1_B17_80C0'),
+    ].filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+
+    if (lines.length === 0) return;
+    window.setTimeout(() => {
+      this.dialogueOverlay.showBeat(
+        {
+          id: 'SALVATION_ARRIVAL_BRIEFING',
+          ecl: 'ECL1_B17',
+          addr: '0x8069',
+          pictureKey: 'PIC1.DAX#66',
+          pictureKind: 'portrait',
+          titleOverride: 'SALVATION STATION HQ // COMMANDER CARLTON TURABIAN',
+          autoContinue: true,
+          lines,
+          matchedCutscene: null,
+        },
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        () => {
+          this.appendLog(
+            'HQ BRIEFING COMPLETE: LOG_01 decrypted — proceed to PORT to launch for the Derelict Vessel (Sector 2-32)!',
+            'victory'
+          );
+          this.refreshHud();
+        }
+      );
+    }, 280);
   }
 
   private renderActiveHub(): void {
@@ -1792,6 +1850,7 @@ class BuckRogersRemakeApp {
         onOpenRoster: () => this.openRosterModal(),
         onOpenGear: () => this.openGearModal(),
         onOpenSaveLoad: () => this.openSaveLoadModal(),
+        onOpenLogbook: (entryId) => openLogbookDialog(this.unlockedLogbookIds, entryId),
         onPlayVoiceLineId: (lineId) => {
           const vEntry = this.bundle.voiceManifest?.lines?.[lineId];
           if (vEntry && vEntry.clips?.length > 0) {
@@ -3066,9 +3125,20 @@ class BuckRogersRemakeApp {
 
     if (res.triggeredZoneEvent) {
       const z = res.triggeredZoneEvent;
+      const currentEcl2Deck =
+        this.exploration.sector.eclKey === 'ECL2_B32'
+          ? getEcl2DeckNumber(this.exploration.x, this.exploration.y)
+          : null;
       const lines = z.record.lineIds
         .map((id) => this.bundle.dialogueLineById.get(id))
-        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text))
+        .map((l) => {
+          if (currentEcl2Deck === null || !l.text) return l;
+          if (/ON DECK\s*$/i.test(l.text)) {
+            return { ...l, text: `${l.text.trimEnd()} ${currentEcl2Deck}.` };
+          }
+          return l;
+        });
 
       const executeDefaultZoneOutcome = () => {
         this.cancelEncounterBeat();
@@ -3108,7 +3178,102 @@ class BuckRogersRemakeApp {
         }
       };
 
+      const openEcl2AirshaftController = (deckNum: number): void => {
+        const clampedDeck = Math.max(1, Math.min(9, deckNum));
+        const pos = ECL2_AIRSHAFT_COORDS[clampedDeck] ?? { x: 0, y: 10 };
+        this.exploration.x = pos.x;
+        this.exploration.y = pos.y;
+        this.exploration.facing = 1; // Facing East back toward deck exit
+        markVisibleExplored(this.exploration);
+        this.refreshHud();
+
+        const opts: Array<{
+          id: string;
+          label: string;
+          description: string;
+          tone: 'primary' | 'neutral';
+        }> = [];
+        if (clampedDeck < 9) {
+          opts.push({
+            id: 'air_up',
+            label: `CLIMB UP → DECK ${clampedDeck + 1}`,
+            description: `Ascend the narrow zero-G airshaft to Deck ${clampedDeck + 1}.`,
+            tone: 'primary',
+          });
+        }
+        if (clampedDeck > 1) {
+          opts.push({
+            id: 'air_down',
+            label: `CLIMB DOWN → DECK ${clampedDeck - 1}`,
+            description: `Descend the narrow zero-G airshaft to Deck ${clampedDeck - 1}.`,
+            tone: 'primary',
+          });
+        }
+        opts.push({
+          id: 'air_stay',
+          label: `EXIT ONTO DECK ${clampedDeck}`,
+          description: `Crawl out of the airshaft onto Deck ${clampedDeck} to explore.`,
+          tone: 'neutral',
+        });
+
+        openExplorationChoiceDialog(
+          {
+            id: `ecl2_airshaft_d${clampedDeck}`,
+            title: `DERELICT AIRSHAFT // DECK ${clampedDeck}`,
+            subtitle: `(${pos.x}, ${pos.y})`,
+            badgeLabel: `DECK ${clampedDeck}`,
+            promptText: `A STENCILLED NUMBER INDICATES YOU ARE ON DECK ${clampedDeck}.`,
+            options: opts,
+          },
+          (picked) => {
+            if (picked.id === 'air_stay') {
+              this.exploration.x = Math.min(15, pos.x + 1);
+              this.exploration.y = pos.y;
+              this.exploration.facing = 1;
+              markVisibleExplored(this.exploration);
+              this.corridorRenderer?.triggerLerp('forward');
+              this.audio.playSfx(10, 0);
+              this.appendLog(`Exited airshaft onto Deck ${clampedDeck} (${this.exploration.x}, ${this.exploration.y}).`, 'info');
+              this.refreshHud();
+              return;
+            }
+            const nextDeck = picked.id === 'air_up' ? Math.min(9, clampedDeck + 1) : Math.max(1, clampedDeck - 1);
+            this.audio.playSfx(10, 0);
+            // Authentic OG ECL2_B32 (0x9097): ~20% chance of an ECG ambush while moving inside the narrow airshaft!
+            if (Math.random() < 0.2) {
+              const ecgEnc = this.bundle.dungeonEncounters.encounters.find((e) => e.id === 'SPR_ECL2_B32_9097');
+              const smEcg = this.bundle.monsters.find((m) => m.id === 10) ?? this.bundle.monsters.find((m) => m.id === 11);
+              if (ecgEnc?.canonical_sprite) {
+                this.corridorRenderer?.setCorridorSprite(ecgEnc.canonical_sprite, ecgEnc.sprite_key ?? 'ECG', 0, false);
+              }
+              const nextPos = ECL2_AIRSHAFT_COORDS[nextDeck] ?? pos;
+              this.exploration.x = nextPos.x;
+              this.exploration.y = nextPos.y;
+              markVisibleExplored(this.exploration);
+              this.refreshHud();
+              this.appendLog(`AIRSHAFT AMBUSH (Deck ${nextDeck}): Horrid Gennies slip into the airshaft!`, 'hazard');
+              if (smEcg) {
+                const leadOp = this.party.find((c) => c.status === 'Okay' && c.hpCurrent > 0);
+                this.startCombatWithMonsters([smEcg], {
+                  soloChampionUid: leadOp?.uid,
+                  startDistance: 1,
+                  forceZeroG: true,
+                });
+                return;
+              }
+            }
+            openEcl2AirshaftController(nextDeck);
+          }
+        );
+      };
+
       const afterZoneNarrative = () => {
+        // Authentic OG ECL2_B32 Zone 6 (inside airshaft): directly show live stenciled deck controller
+        if (this.exploration.sector.eclKey === 'ECL2_B32' && z.eventId === 6) {
+          openEcl2AirshaftController(getEcl2DeckNumber(this.exploration.x, this.exploration.y));
+          return;
+        }
+
         const choicePrompt = buildZoneChoicePrompt(
           this.bundle,
           this.exploration,
@@ -3135,6 +3300,51 @@ class BuckRogersRemakeApp {
         }
 
         openExplorationChoiceDialog(choicePrompt, (chosen) => {
+          // Authentic OG ECL2_B32 Airshaft Entry (Zone 5 -> YES crawls West into Zone 6 & opens Deck 1..9 menu!)
+          if (this.exploration.sector.eclKey === 'ECL2_B32' && z.eventId === 5) {
+            this.cancelEncounterBeat();
+            if (chosen.label.toUpperCase() === 'YES') {
+              const deck = getEcl2DeckNumber(this.exploration.x, this.exploration.y);
+              this.appendLog(`Squad squeezes single-file into the airshaft on Deck ${deck}.`, 'info');
+              openEcl2AirshaftController(deck);
+            } else {
+              this.appendLog('Squad stays out of the narrow airshaft.', 'info');
+              this.refreshHud();
+            }
+            return;
+          }
+
+          // Authentic OG ECL2_B32 Deck Ladders (Zones 3, 7, 10 -> UP/DOWN teleports to adjacent deck ladder!)
+          if (
+            this.exploration.sector.eclKey === 'ECL2_B32' &&
+            (z.eventId === 3 || z.eventId === 7 || z.eventId === 10)
+          ) {
+            const lbl = chosen.label.toUpperCase();
+            if (lbl === 'UP' || lbl === 'DOWN') {
+              this.cancelEncounterBeat();
+              const curDeck = getEcl2DeckNumber(this.exploration.x, this.exploration.y);
+              const nextDeck =
+                z.eventId === 7 && lbl === 'UP'
+                  ? 5
+                  : lbl === 'UP'
+                    ? Math.min(4, curDeck + 1)
+                    : Math.max(1, curDeck - 1);
+              const target = ECL2_LADDER_COORDS[nextDeck] ?? ECL2_AIRSHAFT_COORDS[nextDeck];
+              if (target) {
+                this.exploration.x = target.x;
+                this.exploration.y = target.y;
+                this.exploration.facing = 0;
+                markVisibleExplored(this.exploration);
+                this.corridorRenderer?.triggerLerp('forward');
+                this.audio.playSfx(10, 0);
+                this.appendLog(`Climbed ladder ${lbl} to Deck ${nextDeck} (${target.x}, ${target.y}).`, 'victory');
+                this.showToast(`YOU ARE ON DECK ${nextDeck}.`);
+                this.refreshHud();
+                return;
+              }
+            }
+          }
+
           const resolved = resolveExplorationChoice(
             this.bundle,
             this.exploration,
@@ -3999,7 +4209,11 @@ class BuckRogersRemakeApp {
           <span class="text-amber-300">${dirArrows[this.exploration.facing]}</span>
           <span>FACING ${dirs[this.exploration.facing]}</span>
         </div>
-        <div class="text-slate-300 text-[11px]">Coords: (${this.exploration.x}, ${this.exploration.y}) • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
+        <div class="text-slate-300 text-[11px]">Coords: (${this.exploration.x}, ${this.exploration.y})${
+          this.exploration.sector.eclKey === 'ECL2_B32'
+            ? ` • <span class="text-amber-300 font-bold">DECK ${getEcl2DeckNumber(this.exploration.x, this.exploration.y)}</span>`
+            : ''
+        } • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
         <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
         <div class="text-slate-400 text-[10px]">Explored: ${this.exploration.explored.size}/256</div>
         ${

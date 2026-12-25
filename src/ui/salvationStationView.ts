@@ -36,6 +36,7 @@ export interface SalvationStationCallbacks {
   onOpenRoster: () => void;
   onOpenGear: () => void;
   onOpenSaveLoad: () => void;
+  onOpenLogbook?: (entryId?: number) => void;
   onPlayVoiceLineId?: (lineId: string) => void;
   onAdvanceWaitTime: (minutes: number) => void;
   onRefreshHud: () => void;
@@ -524,6 +525,9 @@ export function renderInteractiveSalvationStation(
               <div class="text-xs font-bold text-amber-300">COMMANDER CARLTON TURABIAN // NEO HQ</div>
               <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(mission.guidance)}</p>
               <div class="flex flex-wrap gap-2 pt-1">
+                <button id="hq-briefing-log" type="button" class="px-3 py-1.5 rounded bg-amber-400/20 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/70 text-amber-200 text-[11px] font-bold cursor-pointer">
+                  📋 ORDERS (LOG_01)
+                </button>
                 <button id="hq-roster" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-200 text-[11px] font-bold cursor-pointer">
                   👥 ROSTER / .WHO
                 </button>
@@ -766,6 +770,7 @@ export function renderInteractiveSalvationStation(
     });
 
     // HQ actions
+    mount.querySelector('#hq-briefing-log')?.addEventListener('click', () => cb.onOpenLogbook?.(1));
     mount.querySelector('#hq-roster')?.addEventListener('click', () => cb.onOpenRoster());
     mount.querySelector('#hq-gear')?.addEventListener('click', () => cb.onOpenGear());
     mount.querySelector('#hq-saveload')?.addEventListener('click', () => cb.onOpenSaveLoad());
