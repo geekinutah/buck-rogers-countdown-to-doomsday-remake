@@ -293,6 +293,8 @@ class BuckRogersRemakeApp {
   private shipBoardingState: ShipBoardingState | null = null;
   private eclVm: EclVm | null = null;
   private coreReactorCountdown: number | null = null;
+  private psycheCountdown: number | null = null;
+  private cancelActiveEscortMarch: (() => void) | null = null;
 
   private root = document.querySelector<HTMLElement>('#app')!;
 
@@ -863,7 +865,10 @@ class BuckRogersRemakeApp {
     this.derelictState = createInitialDerelictShipState();
     this.activeBoardingContext = null;
     this.shipBoardingState = null;
+    this.cancelActiveEscortMarch?.();
+    this.cancelActiveEscortMarch = null;
     this.coreReactorCountdown = null;
+    this.psycheCountdown = null;
     this.initOrSyncEclVm(1, 16);
     this.combat = null;
     this.spaceCombat = null;
@@ -1098,10 +1103,34 @@ class BuckRogersRemakeApp {
           if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
         },
         onOpenDrydock: () => this.openDrydockModal(),
+        onOpenBankOfLuna: (pn) => this.openSpaceportBankModal(pn ?? portName),
         onLog: (msg, tone) => this.appendLog(msg, tone),
         onToast: (msg) => this.showToast(msg),
       },
       portName || flavor ? { portName, flavor } : undefined
+    );
+  }
+
+  private openSpaceportBankModal(portName?: string): void {
+    openSpaceportBankDialog(
+      this.party,
+      this.campaignFlags,
+      {
+        onUpdated: () => {
+          this.refreshHud();
+          if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
+        },
+        onOpenDrydock: () => this.openDrydockModal(),
+        onOpenDistricts: () => this.openSpaceportDistrictsModal(portName),
+        onOpenRendezvous: () => {
+          const obj = SECTOR_OBJECTIVES['ECL6_B99'];
+          if (obj) this.triggerSectorObjective(obj);
+        },
+        onReturnSolar: () => this.openHub('solar_map'),
+        onLog: (msg, tone) => this.appendLog(msg, tone),
+        onToast: (msg) => this.showToast(msg),
+      },
+      portName ? { portName } : undefined
     );
   }
 
@@ -1554,6 +1583,11 @@ class BuckRogersRemakeApp {
 
     const runEscortMarch = (onMarchComplete: () => void) => {
       clearMarchTimers();
+      this.cancelActiveEscortMarch = () => {
+        clearMarchTimers();
+        this.encounterRevealLocked = false;
+        this.cancelActiveEscortMarch = null;
+      };
       this.encounterRevealLocked = true;
       this.exploration.x = 0;
       this.exploration.y = 10;
@@ -2019,6 +2053,7 @@ class BuckRogersRemakeApp {
   }
 
   private enterDungeonSector(eclKey: string, preserveBoarding = false): void {
+    this.cancelActiveEscortMarch?.();
     this.cancelEncounterBeat();
     if (!preserveBoarding) {
       this.activeBoardingContext = null;
@@ -2076,7 +2111,19 @@ class BuckRogersRemakeApp {
       if (this.coreReactorCountdown === null) {
         this.coreReactorCountdown = 42;
         this.appendLog('CORE REACTOR ALERT: 42-step stabilization countdown active (Sector 6-98)!', 'hazard');
+        this.showToast('CORE REACTOR COUNTDOWN: 42 STEPS!');
       }
+      this.refreshHud();
+    } else if (eclKey === 'ECL2_B35') {
+      if (this.campaignFlags.psycheAsteroidDestroyed) {
+        this.appendLog('PSYCHE BIO-ASTEROID: Interior nest already purged. Airlock (0, 6) open for departure.', 'info');
+      } else {
+        this.appendLog(
+          'PSYCHE BIO-ASTEROID (ZERO-G): Monitors show very low atmospheric pressure and flickering emergency lights. Locate the Explosives Cache at (9, 4) or retreat at Airlock (0, 6).',
+          'hazard'
+        );
+      }
+      this.refreshHud();
     }
     this.initOrSyncEclVm(this.exploration.sector.dataSet, this.exploration.sector.blockId);
   }
@@ -3638,10 +3685,16 @@ class BuckRogersRemakeApp {
     }
 
     // PARTY_HAS_ITEM / TAKE_ITEM bonus check for key items acquired in auxiliary ops
-    if (obj.eclKey === 'ECL6_B98' && partyHasKeyItem(this.party, 'Perimeter Clearance Cipher')) {
-      takePartyKeyItem(this.party, 'Perimeter Clearance Cipher');
-      divvyCredits(this.party, 500);
-      this.appendLog('KEY ITEM USED: Perimeter Clearance Cipher bypassed reactor fail-safes (+500 CR bonus)!', 'victory');
+    if (obj.eclKey === 'ECL6_B98') {
+      this.coreReactorCountdown = null;
+      if (partyHasKeyItem(this.party, 'Perimeter Clearance Cipher')) {
+        takePartyKeyItem(this.party, 'Perimeter Clearance Cipher');
+        divvyCredits(this.party, 500);
+        this.appendLog('KEY ITEM USED: Perimeter Clearance Cipher bypassed reactor fail-safes (+500 CR bonus)!', 'victory');
+      }
+    } else if (obj.eclKey === 'ECL2_B35') {
+      this.psycheCountdown = null;
+      this.campaignFlags.psycheAsteroidDestroyed = true;
     } else if (obj.eclKey === 'ECL5_B82' && partyHasKeyItem(this.party, 'Trench Override Key')) {
       takePartyKeyItem(this.party, 'Trench Override Key');
       divvyCredits(this.party, 350);
@@ -4028,6 +4081,8 @@ class BuckRogersRemakeApp {
       doorMutations: structuredClone(this.doorMutations),
       unlockedDoorZones: Array.from(this.unlockedDoorZones),
       eclVmSnapshot: this.eclVm?.serialize(),
+      coreReactorCountdown: this.coreReactorCountdown,
+      psycheCountdown: this.psycheCountdown,
     });
     if (!silent) {
       this.showToast(`Campaign saved to Slot ${slot}!`);
@@ -4054,6 +4109,8 @@ class BuckRogersRemakeApp {
     this.solvedPasscodes = Array.isArray(saved.solvedPasscodes) ? [...saved.solvedPasscodes] : [];
     this.doorMutations = Array.isArray(saved.doorMutations) ? structuredClone(saved.doorMutations) : [];
     this.unlockedDoorZones = new Set(Array.isArray(saved.unlockedDoorZones) ? saved.unlockedDoorZones : []);
+    this.coreReactorCountdown = typeof saved.coreReactorCountdown === 'number' ? saved.coreReactorCountdown : null;
+    this.psycheCountdown = typeof saved.psycheCountdown === 'number' ? saved.psycheCountdown : null;
     this.pendingDoorSealAfterCombat = null;
     this.hubLocation = saved.hubLocation;
     this.ecl1BriefingPlayed = true;
@@ -4542,13 +4599,59 @@ class BuckRogersRemakeApp {
     if (this.exploration.sector.eclKey === 'ECL6_B98' && this.coreReactorCountdown !== null) {
       this.coreReactorCountdown = Math.max(0, this.coreReactorCountdown - 1);
       const left = this.coreReactorCountdown;
-      if (left > 0 && (left <= 10 || left % 10 === 0)) {
+      if (left > 0 && left <= 10) {
+        this.audio.playSfx(10, 0);
+        this.appendLog(`CORE REACTOR COUNTDOWN: '${left}...' — REACH CORE CONSOLE (0, 9)!`, 'hazard');
+        this.showToast(`CORE COUNTDOWN: ${left} STEPS REMAINING!`);
+      } else if (left > 0 && left % 10 === 0) {
         this.appendLog(`CORE REACTOR COUNTDOWN: '${left}...' — REACH CORE CONSOLE (0, 9)!`, 'hazard');
         this.showToast(`CORE COUNTDOWN: ${left} STEPS REMAINING!`);
       } else if (left === 0) {
+        this.audio.playSfx(10, 0);
         this.coreReactorCountdown = 20;
         this.appendLog('CORE SURGE! Emergency containment bought 20 final steps — overload the Core Console now!', 'hazard');
         this.showToast('CORE SURGE — 20 FINAL STEPS!');
+      }
+    }
+
+    // Authentic OG ECL2_B35 Psyche Bio-Asteroid explosive charge countdown & Zone 1 / Zone 10 handlers!
+    if (this.exploration.sector.eclKey === 'ECL2_B35') {
+      if (this.psycheCountdown !== null) {
+        this.psycheCountdown = Math.max(0, this.psycheCountdown - 1);
+        const left = this.psycheCountdown;
+        if (left > 0 && (left <= 10 || left % 10 === 0)) {
+          if (left <= 10) this.audio.playSfx(10, 0);
+          this.appendLog(`PSYCHE EXPLOSIVES COUNTDOWN: '${left}.' — RETREAT TO AIRLOCK (0, 6)!`, 'hazard');
+          this.showToast(`ASTEROID DETONATION IN ${left} STEPS!`);
+        } else if (left === 0) {
+          this.audio.playSfx(10, 0);
+          this.psycheCountdown = null;
+          for (const ch of this.party) {
+            if (ch.status !== 'Dead') {
+              const dmg = Math.max(2, Math.floor(Math.random() * 6) + 2);
+              ch.hpCurrent = Math.max(1, ch.hpCurrent - dmg);
+            }
+          }
+          this.appendLog(
+            'THE ASTEROID ERUPTS IN A HUGE EXPLOSION! Emergency thrusters blast your squad clear to orbit (blast shockwave suffered)!',
+            'hazard'
+          );
+          this.showToast('THE ASTEROID ERUPTS — EMERGENCY EJECTION TO ORBIT!');
+          this.campaignFlags.psycheAsteroidDestroyed = true;
+          this.refreshHud();
+          this.openHub('solar_map');
+          return;
+        }
+      }
+      if (this.exploration.x === 9 && this.exploration.y === 4 && this.psycheCountdown === null && !this.campaignFlags.psycheAsteroidDestroyed) {
+        this.refreshHud();
+        this.promptPsycheExplosivesTimer();
+        return;
+      }
+      if (this.exploration.x === 0 && this.exploration.y === 6) {
+        this.refreshHud();
+        this.promptPsycheAirlockRetreat();
+        return;
       }
     }
 
@@ -5476,6 +5579,112 @@ class BuckRogersRemakeApp {
     logEl.prepend(row);
   }
 
+  private promptPsycheExplosivesTimer(): void {
+    openExplorationChoiceDialog(
+      {
+        id: 'psyche_explosives_timer',
+        title: 'SECTOR 2-35 // EXPLOSIVES CACHE',
+        subtitle: '(9, 4) ZERO-G STORAGE BAY',
+        badgeLabel: 'ECL2_B35',
+        promptText:
+          'You find a cache of explosives and several empty specimen cylinders. The other explosive could be set to detonate and destroy the asteroid. Do you wish to set a delay timer?',
+        options: [
+          {
+            id: 'delay_20',
+            label: 'SET 20-STEP DELAY TIMER',
+            description: 'Arm charge for 20 steps and race back to Airlock (0, 6).',
+            tone: 'combat',
+          },
+          {
+            id: 'delay_35',
+            label: 'SET 35-STEP DELAY TIMER',
+            description: 'Safer escape window (35 steps) to reach Airlock (0, 6).',
+            tone: 'primary',
+          },
+          {
+            id: 'delay_50',
+            label: 'SET 50-STEP DELAY TIMER',
+            description: 'Extended 50-step timer if expecting Zero-G hostiles on exit.',
+            tone: 'primary',
+          },
+          {
+            id: 'leave',
+            label: 'LEAVE EXPLOSIVES UNARMED',
+            description: 'Keep exploring Sector 2-35 without arming the charge.',
+            tone: 'neutral',
+          },
+        ],
+      },
+      (ans) => {
+        if (ans.id === 'leave') {
+          this.appendLog('PSYCHE CACHE: Left explosives unarmed for now.', 'info');
+          return;
+        }
+        const steps = ans.id === 'delay_20' ? 20 : ans.id === 'delay_50' ? 50 : 35;
+        this.psycheCountdown = steps;
+        this.audio.playSfx(10, 0);
+        this.appendLog(
+          `THE COUNTDOWN HAS BEEN ACTIVATED (${steps} steps)! Retreat immediately to Airlock (0, 6)!`,
+          'hazard'
+        );
+        this.showToast(`EXPLOSIVES ARMED — ${steps} STEPS TO REACH AIRLOCK (0, 6)!`);
+        this.refreshHud();
+      }
+    );
+  }
+
+  private promptPsycheAirlockRetreat(): void {
+    const armed = this.psycheCountdown !== null;
+    openExplorationChoiceDialog(
+      {
+        id: 'psyche_airlock_retreat',
+        title: 'SECTOR 2-35 // AIRLOCK (0, 6)',
+        subtitle: 'VESSEL BOARDING HATCH',
+        badgeLabel: 'ECL2_B35',
+        promptText: armed
+          ? `Explosives countdown active (${this.psycheCountdown} steps remaining)! Do you wish to retreat into your ship and clear the blast zone?`
+          : 'Do you wish to retreat into your ship and return to the Solar System Map?',
+        options: [
+          {
+            id: 'board_ship',
+            label: armed ? 'RETREAT TO SHIP & CLEAR BLAST ZONE' : 'RETREAT INTO SHIP',
+            description: armed
+              ? 'Undock before detonation and log Psyche Bio-Asteroid completion.'
+              : 'Undock and return to the Solar System helm.',
+            tone: 'primary',
+          },
+          {
+            id: 'stay',
+            label: 'STAY INSIDE ASTEROID',
+            description: 'Remain in Sector 2-35.',
+            tone: 'neutral',
+          },
+        ],
+      },
+      (ans) => {
+        if (ans.id !== 'board_ship') return;
+        if (this.psycheCountdown !== null) {
+          this.psycheCountdown = null;
+          this.campaignFlags.psycheAsteroidDestroyed = true;
+          if (!this.campaignFlags.clearedObjectives.includes('ECL2_B35')) {
+            this.campaignFlags.clearedObjectives.push('ECL2_B35');
+            this.awardLivingPartyXp(550);
+            divvyCredits(this.party, 600);
+          }
+          this.appendLog(
+            'YOUR SHIP IS BUFFETED BY THE EXPLOSION FROM THE ASTEROID! Psyche bio-asteroid purged (+550 XP, +600 CR)!',
+            'victory'
+          );
+          this.showToast('PSYCHE ASTEROID DESTROYED — +550 XP, +600 CR!');
+        } else {
+          this.appendLog('Retreated through Airlock (0, 6) back to vessel bridge.', 'info');
+        }
+        this.refreshHud();
+        this.openHub('solar_map');
+      }
+    );
+  }
+
   private refreshHud(): void {
     const devOn = this.dialogueOverlay.isDevDebug();
     const mission = getActiveMissionSummary(this.campaignFlags);
@@ -5483,6 +5692,34 @@ class BuckRogersRemakeApp {
     if (pill) {
       pill.textContent = `${mission.actLabel}: ${mission.title}`;
       pill.title = mission.guidance;
+    }
+
+    // 0. Sync live 3D Corridor Viewport Countdown Banner
+    const curEcl = this.exploration.sector.eclKey;
+    if (curEcl === 'ECL6_B98' && this.coreReactorCountdown !== null) {
+      this.corridorRenderer?.setCountdownBanner({
+        label: '☢ CORE COUNTDOWN',
+        steps: this.coreReactorCountdown,
+        urgent: this.coreReactorCountdown <= 10,
+      });
+    } else if (curEcl === 'ECL2_B35' && this.psycheCountdown !== null) {
+      this.corridorRenderer?.setCountdownBanner({
+        label: '💥 ASTEROID BLAST',
+        steps: this.psycheCountdown,
+        urgent: this.psycheCountdown <= 10,
+      });
+    } else if (
+      curEcl === 'ECL2_B32' &&
+      this.derelictState.destructArmed &&
+      !this.derelictState.destructAborted
+    ) {
+      this.corridorRenderer?.setCountdownBanner({
+        label: '⏱ SELF-DESTRUCT',
+        steps: this.derelictState.destructStepsLeft,
+        urgent: this.derelictState.destructStepsLeft <= 10,
+      });
+    } else {
+      this.corridorRenderer?.setCountdownBanner(null);
     }
 
     // 1. Update 2D Minimap (trigger dots & objective diamond strictly gated to DEV mode)
@@ -5583,6 +5820,10 @@ class BuckRogersRemakeApp {
                   ? ` • <span class="text-rose-400 font-black animate-pulse">⏱ ${this.derelictState.destructStepsLeft}</span>`
                   : ''
               }`
+            : this.exploration.sector.eclKey === 'ECL6_B98' && this.coreReactorCountdown !== null
+            ? ` • <span class="${this.coreReactorCountdown <= 10 ? 'text-rose-400 animate-pulse' : 'text-amber-300'} font-black">☢ CORE ${this.coreReactorCountdown}</span>`
+            : this.exploration.sector.eclKey === 'ECL2_B35' && this.psycheCountdown !== null
+            ? ` • <span class="${this.psycheCountdown <= 10 ? 'text-rose-400 animate-pulse' : 'text-amber-300'} font-black">💥 BLAST ${this.psycheCountdown}</span>`
             : ''
         } • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
         <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
@@ -5620,6 +5861,16 @@ class BuckRogersRemakeApp {
           ${
             hasUnsolvedPasscode && sectorPasscode
               ? `<button id="ctl-passcode" type="button" class="px-2.5 py-1.5 rounded bg-cyan-500/25 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">⌨ PASSCODE TERMINAL</button>`
+              : ''
+          }
+          ${
+            this.exploration.sector.eclKey === 'ECL2_B35' && this.exploration.x === 9 && this.exploration.y === 4 && this.psycheCountdown === null && !this.campaignFlags.psycheAsteroidDestroyed
+              ? `<button id="ctl-psyche-bomb" type="button" class="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer animate-pulse">💥 SET EXPLOSIVES TIMER</button>`
+              : ''
+          }
+          ${
+            this.exploration.sector.eclKey === 'ECL2_B35' && this.exploration.x === 0 && this.exploration.y === 6
+              ? `<button id="ctl-psyche-airlock" type="button" class="px-3 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">🚀 RETREAT TO SHIP</button>`
               : ''
           }
           ${
@@ -5691,18 +5942,14 @@ class BuckRogersRemakeApp {
       controls.querySelector('#ctl-return-hub')?.addEventListener('click', () => {
         if (returnHub) this.openHub(returnHub);
       });
+      controls.querySelector('#ctl-psyche-bomb')?.addEventListener('click', () => {
+        this.promptPsycheExplosivesTimer();
+      });
+      controls.querySelector('#ctl-psyche-airlock')?.addEventListener('click', () => {
+        this.promptPsycheAirlockRetreat();
+      });
       controls.querySelector('#ctl-bank-luna')?.addEventListener('click', () => {
-        openSpaceportBankDialog(this.party, this.campaignFlags, {
-          onUpdated: () => this.refreshHud(),
-          onOpenDrydock: () => this.openDrydockModal(),
-          onOpenRendezvous: () => {
-            const obj = SECTOR_OBJECTIVES['ECL6_B99'];
-            if (obj) this.triggerSectorObjective(obj);
-          },
-          onReturnSolar: () => this.openHub('solar_map'),
-          onLog: (msg, tone) => this.appendLog(msg, tone),
-          onToast: (msg) => this.showToast(msg),
-        });
+        this.openSpaceportBankModal('ORBITAL SPACEPORT (SECTOR 6-99)');
       });
       controls.querySelector('#ctl-enc-sel')?.addEventListener('change', (e) => {
         const sel = e.target as HTMLSelectElement;

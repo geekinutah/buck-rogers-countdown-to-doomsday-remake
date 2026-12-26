@@ -48,6 +48,14 @@ const CHICAGORG_SKYLINE: Array<{ u: number; w: number; h: number; windows: numbe
   { u: 0.945, w: 0.045, h: 0.54, windows: 6 },
 ];
 
+export interface CorridorCountdownBanner {
+  label: string;
+  steps: number;
+  urgent?: boolean;
+}
+
+export type CorridorLandmarkKind = 'none' | 'lift' | 'ladder' | 'airshaft' | 'console' | 'airlock';
+
 export class Corridor3DRenderer {
   private container = new Container();
   private gfx = new Graphics();
@@ -58,6 +66,8 @@ export class Corridor3DRenderer {
   private contactBadge: Text;
   private compassText: Text;
   private coordsText: Text;
+  private countdownText: Text;
+  private countdownBanner: CorridorCountdownBanner | null = null;
   private anim: LerpAnim | null = null;
   private activeSprite: CorridorSpriteOverlay | null = null;
   private spriteTextures = new Map<string, Texture>();
@@ -130,6 +140,21 @@ export class Corridor3DRenderer {
     this.coordsText.anchor.set(1, 0);
     this.container.addChild(this.coordsText);
 
+    this.countdownText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 12,
+        fontWeight: 'bold',
+        fill: '#fda4af',
+        letterSpacing: 1.4,
+        dropShadow: { color: '#000000', alpha: 0.95, distance: 2, blur: 3 },
+      }),
+    });
+    this.countdownText.anchor.set(0.5, 0);
+    this.countdownText.visible = false;
+    this.container.addChild(this.countdownText);
+
     for (let i = 0; i < 32; i++) {
       this.particles.push({
         x: Math.random(),
@@ -179,6 +204,158 @@ export class Corridor3DRenderer {
     this.encounterSprite.visible = false;
     this.spriteShadowGfx.clear();
     this.contactBadge.text = '';
+  }
+
+  public setCountdownBanner(banner: CorridorCountdownBanner | null): void {
+    this.countdownBanner = banner;
+  }
+
+  private resolveDoorBarrier(eclKey: string, wallId: number, rawBarrier: number): number {
+    if (rawBarrier > 0) return rawBarrier;
+    if ((eclKey === 'ECL3_B48' || eclKey === 'ECL3_B49') && (wallId === 7 || wallId === 13)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  private getCellLandmark(eclKey: string, cell: GeoCell, tx: number, ty: number): CorridorLandmarkKind {
+    const ev = (cell.event ?? 0) & 63;
+    if (eclKey === 'ECL6_B98') {
+      if (tx === 0 && ty === 9) return 'console';
+      if (ev === 1 || ev === 2) return 'lift';
+    } else if (eclKey === 'ECL2_B35') {
+      if (tx === 9 && ty === 4) return 'console';
+      if (tx === 0 && ty === 6) return 'airlock';
+    } else if (eclKey === 'ECL3_B52') {
+      if (ev === 1) return 'lift';
+      if (tx === 8 && ty === 3) return 'airlock';
+    } else if (
+      (eclKey === 'ECL3_B50' || eclKey === 'ECL5_B82' || eclKey === 'ECL6_B97') &&
+      ev === 1
+    ) {
+      return 'lift';
+    } else if (eclKey === 'ECL2_B32') {
+      if (ev === 5 || ev === 6) return 'airshaft';
+      if (ev === 4 || ev === 7 || ev === 8 || ev === 9 || ev === 10) return 'ladder';
+    }
+    return 'none';
+  }
+
+  private drawTileLandmark3D(
+    g: Graphics,
+    project: (wx: number, wy: number, wz: number) => Pt,
+    col: number,
+    zCenter: number,
+    wallTopY: number,
+    wallBotY: number,
+    landmark: CorridorLandmarkKind,
+    depthShade: number
+  ): void {
+    if (landmark === 'none' || depthShade < 0.28) return;
+    const pulse = 0.65 + 0.35 * Math.sin(this.time * 4.2);
+
+    if (landmark === 'lift') {
+      // Glowing Lift Deck Pad + twin vertical energy guide rails
+      const p0 = project(col - 0.32, wallBotY + 0.01, zCenter - 0.28);
+      const p1 = project(col + 0.32, wallBotY + 0.01, zCenter - 0.28);
+      const p2 = project(col + 0.32, wallBotY + 0.01, zCenter + 0.28);
+      const p3 = project(col - 0.32, wallBotY + 0.01, zCenter + 0.28);
+      g.poly([p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y])
+        .fill({ color: 0x0c4a6e, alpha: 0.55 * depthShade })
+        .stroke({ color: 0x38bdf8, width: Math.max(1.2, 2.2 * depthShade), alpha: 0.9 * pulse });
+
+      const c0 = project(col - 0.26, wallTopY - 0.02, zCenter);
+      const c1 = project(col + 0.26, wallTopY - 0.02, zCenter);
+      const b0 = project(col - 0.26, wallBotY + 0.01, zCenter);
+      const b1 = project(col + 0.26, wallBotY + 0.01, zCenter);
+      g.moveTo(b0.x, b0.y)
+        .lineTo(c0.x, c0.y)
+        .moveTo(b1.x, b1.y)
+        .lineTo(c1.x, c1.y)
+        .stroke({ color: 0xfbbf24, width: Math.max(1.2, 2.0 * depthShade), alpha: 0.65 * pulse });
+
+      // Overhead ▲▼ diamond beacon
+      const topMid = project(col, wallTopY - 0.08, zCenter);
+      const r = Math.max(3, 7 * depthShade);
+      g.poly([topMid.x, topMid.y - r, topMid.x + r, topMid.y, topMid.x, topMid.y + r, topMid.x - r, topMid.y])
+        .fill({ color: 0xfbbf24, alpha: 0.92 * pulse })
+        .stroke({ color: 0x38bdf8, width: 1.2 });
+    } else if (landmark === 'ladder') {
+      // Zero-G Vertical Deck Ladder Shaft (ceiling hatch + floor hatch + twin rails + rungs)
+      const f0 = project(col - 0.22, wallBotY + 0.01, zCenter - 0.18);
+      const f1 = project(col + 0.22, wallBotY + 0.01, zCenter - 0.18);
+      const f2 = project(col + 0.22, wallBotY + 0.01, zCenter + 0.18);
+      const f3 = project(col - 0.22, wallBotY + 0.01, zCenter + 0.18);
+      g.poly([f0.x, f0.y, f1.x, f1.y, f2.x, f2.y, f3.x, f3.y])
+        .fill({ color: 0x050811, alpha: 0.82 })
+        .stroke({ color: 0xfbbf24, width: Math.max(1.2, 2.0 * depthShade), alpha: 0.88 });
+
+      const lBot = project(col - 0.12, wallBotY + 0.01, zCenter);
+      const lTop = project(col - 0.12, wallTopY - 0.01, zCenter);
+      const rBot = project(col + 0.12, wallBotY + 0.01, zCenter);
+      const rTop = project(col + 0.12, wallTopY - 0.01, zCenter);
+      g.moveTo(lBot.x, lBot.y)
+        .lineTo(lTop.x, lTop.y)
+        .moveTo(rBot.x, rBot.y)
+        .lineTo(rTop.x, rTop.y)
+        .stroke({ color: 0xfbbf24, width: Math.max(1.5, 2.8 * depthShade), alpha: 0.9 });
+      for (let i = 1; i <= 5; i++) {
+        const wy = wallBotY + ((wallTopY - wallBotY) * i) / 6;
+        const pL = project(col - 0.12, wy, zCenter);
+        const pR = project(col + 0.12, wy, zCenter);
+        g.moveTo(pL.x, pL.y)
+          .lineTo(pR.x, pR.y)
+          .stroke({ color: 0xfde68a, width: Math.max(1.2, 2.2 * depthShade), alpha: 0.88 });
+      }
+    } else if (landmark === 'airshaft') {
+      // Recessed Cyan Ventilation Airshaft Grate on floor
+      const a0 = project(col - 0.28, wallBotY + 0.01, zCenter - 0.24);
+      const a1 = project(col + 0.28, wallBotY + 0.01, zCenter - 0.24);
+      const a2 = project(col + 0.28, wallBotY + 0.01, zCenter + 0.24);
+      const a3 = project(col - 0.28, wallBotY + 0.01, zCenter + 0.24);
+      g.poly([a0.x, a0.y, a1.x, a1.y, a2.x, a2.y, a3.x, a3.y])
+        .fill({ color: 0x050811, alpha: 0.9 })
+        .stroke({ color: 0x22d3ee, width: Math.max(1.3, 2.3 * depthShade), alpha: 0.92 });
+      for (let slat = -1; slat <= 1; slat++) {
+        const zs = zCenter + slat * 0.12;
+        const s0 = project(col - 0.24, wallBotY + 0.01, zs);
+        const s1 = project(col + 0.24, wallBotY + 0.01, zs);
+        g.moveTo(s0.x, s0.y)
+          .lineTo(s1.x, s1.y)
+          .stroke({ color: 0x38bdf8, width: Math.max(1.0, 1.8 * depthShade), alpha: 0.8 });
+      }
+    } else if (landmark === 'console') {
+      // Pulsing Crimson/Amber Core Reactor or Explosives Cache Pedestal
+      const base0 = project(col - 0.24, wallBotY + 0.01, zCenter - 0.16);
+      const base1 = project(col + 0.24, wallBotY + 0.01, zCenter - 0.16);
+      const base2 = project(col + 0.24, wallBotY + 0.01, zCenter + 0.16);
+      const base3 = project(col - 0.24, wallBotY + 0.01, zCenter + 0.16);
+      g.poly([base0.x, base0.y, base1.x, base1.y, base2.x, base2.y, base3.x, base3.y])
+        .fill({ color: 0x450a0a, alpha: 0.78 })
+        .stroke({ color: 0xf43f5e, width: Math.max(1.4, 2.4 * depthShade), alpha: 0.95 * pulse });
+
+      const cBotL = project(col - 0.16, wallBotY + 0.02, zCenter);
+      const cBotR = project(col + 0.16, wallBotY + 0.02, zCenter);
+      const cTopR = project(col + 0.12, wallBotY + 0.44, zCenter);
+      const cTopL = project(col - 0.12, wallBotY + 0.44, zCenter);
+      g.poly([cBotL.x, cBotL.y, cBotR.x, cBotR.y, cTopR.x, cTopR.y, cTopL.x, cTopL.y])
+        .fill({ color: 0x1e293b, alpha: 0.92 })
+        .stroke({ color: 0xfbbf24, width: Math.max(1.3, 2.2 * depthShade) });
+
+      const orb = project(col, wallBotY + 0.56, zCenter);
+      const r = Math.max(4, 11 * depthShade);
+      g.circle(orb.x, orb.y, r * 1.45).fill({ color: 0xf43f5e, alpha: 0.28 * pulse });
+      g.circle(orb.x, orb.y, r).fill({ color: 0xfbbf24, alpha: 0.92 * pulse });
+    } else if (landmark === 'airlock') {
+      // Boarding Airlock Deck Pad (amber/sky caution frame)
+      const k0 = project(col - 0.34, wallBotY + 0.01, zCenter - 0.28);
+      const k1 = project(col + 0.34, wallBotY + 0.01, zCenter - 0.28);
+      const k2 = project(col + 0.34, wallBotY + 0.01, zCenter + 0.28);
+      const k3 = project(col - 0.34, wallBotY + 0.01, zCenter + 0.28);
+      g.poly([k0.x, k0.y, k1.x, k1.y, k2.x, k2.y, k3.x, k3.y])
+        .fill({ color: 0x0f172a, alpha: 0.65 })
+        .stroke({ color: 0xf59e0b, width: Math.max(1.3, 2.2 * depthShade), alpha: 0.9 * pulse });
+    }
   }
 
   private ensureSpriteTexture(canonicalId: string): void {
@@ -313,7 +490,7 @@ export class Corridor3DRenderer {
     isOutdoor: boolean,
     depthShade: number,
     isSide: boolean,
-    landmark: 'none' | 'lift' | 'ladder' | 'airshaft' = 'none'
+    landmark: CorridorLandmarkKind = 'none'
   ): void {
     const isDoor = doorBarrier >= 1;
     const isLockedDoor = doorBarrier === 2;
@@ -476,8 +653,8 @@ export class Corridor3DRenderer {
       }
     }
 
-    // 3D Corridor Architectural Landmarks (Lifts, Ladders, Airshaft Grates)
-    if (landmark !== 'none' && !isSide && depthShade > 0.36) {
+    // 3D Corridor Architectural Landmarks (Lifts, Ladders, Airshaft Grates) on BOTH front & side walls
+    if (landmark !== 'none' && depthShade > 0.32) {
       if (landmark === 'lift') {
         // Glowing cyan/gold Lift transom bar + up/down chevrons
         const bar0 = bilerp(0.32, 0.06);
@@ -664,28 +841,10 @@ export class Corridor3DRenderer {
         if (!cell) continue;
 
         const wFront = cell.walls[dir];
+        const eclKey = state.sector.eclKey;
+        const landmark = this.getCellLandmark(eclKey, cell, tx, ty);
         if (wFront > 0) {
-          const eclKey = state.sector.eclKey;
-          const rawB = cell.barriers[dir];
-          const bFront =
-            rawB > 0
-              ? rawB
-              : (eclKey === 'ECL3_B48' || eclKey === 'ECL3_B49') && (wFront === 7 || wFront === 13)
-              ? 1
-              : 0;
-          const ev = (cell.event ?? 0) & 63;
-          let landmark: 'none' | 'lift' | 'ladder' | 'airshaft' = 'none';
-          if (
-            (eclKey === 'ECL3_B52' || eclKey === 'ECL3_B50' || eclKey === 'ECL5_B82' || eclKey === 'ECL6_B97') &&
-            ev === 1
-          ) {
-            landmark = 'lift';
-          } else if (eclKey === 'ECL6_B98' && (ev === 1 || ev === 2)) {
-            landmark = 'lift';
-          } else if (eclKey === 'ECL2_B32') {
-            if (ev === 5 || ev === 6) landmark = 'airshaft';
-            else if (ev === 4 || ev === 7 || ev === 8 || ev === 9 || ev === 10) landmark = 'ladder';
-          }
+          const bFront = this.resolveDoorBarrier(eclKey, wFront, cell.barriers[dir]);
           const tl = project(col - 0.5, wallTopY, zFar);
           const tr = project(col + 0.5, wallTopY, zFar);
           const br = project(col + 0.5, wallBotY, zFar);
@@ -709,6 +868,10 @@ export class Corridor3DRenderer {
             );
           }
         }
+        // Pass C: 3D Floor/Ceiling/Pedestal Landmarks inside the visible tile (Lifts, Ladders, Airshafts, Core Console, Airlock)
+        if (landmark !== 'none' && d > 0) {
+          this.drawTileLandmark3D(g, project, col, d + 0.5, wallTopY, wallBotY, landmark, depthShade);
+        }
       }
 
       // Pass B: Camera-facing side walls spanning z ∈ [zNear, zFar] (outermost -> innermost)
@@ -719,11 +882,13 @@ export class Corridor3DRenderer {
         const ty = state.y + DY[dir] * d + DY[rightDir] * col;
         const cell = this.getMapCell(state, tx, ty);
         if (!cell) continue;
+        const eclKey = state.sector.eclKey;
+        const sideLandmark = this.getCellLandmark(eclKey, cell, tx, ty);
 
         if (col <= 0) {
           const wLeft = cell.walls[leftDir];
           if (wLeft > 0) {
-            const bLeft = cell.barriers[leftDir];
+            const bLeft = this.resolveDoorBarrier(eclKey, wLeft, cell.barriers[leftDir]);
             const wx = col - 0.5;
             const tl = project(wx, wallTopY, zNear);
             const tr = project(wx, wallTopY, zFar);
@@ -743,7 +908,8 @@ export class Corridor3DRenderer {
                 bLeft,
                 isOutdoor,
                 depthShade,
-                true
+                true,
+                sideLandmark
               );
             }
           }
@@ -751,7 +917,7 @@ export class Corridor3DRenderer {
         if (col >= 0) {
           const wRight = cell.walls[rightDir];
           if (wRight > 0) {
-            const bRight = cell.barriers[rightDir];
+            const bRight = this.resolveDoorBarrier(eclKey, wRight, cell.barriers[rightDir]);
             const wx = col + 0.5;
             const tl = project(wx, wallTopY, zFar);
             const tr = project(wx, wallTopY, zNear);
@@ -771,7 +937,8 @@ export class Corridor3DRenderer {
                 bRight,
                 isOutdoor,
                 depthShade,
-                true
+                true,
+                sideLandmark
               );
             }
           }
@@ -853,6 +1020,30 @@ export class Corridor3DRenderer {
     this.coordsText.text = `(${state.x}, ${state.y}) ${dirNames[state.facing]}`;
     this.coordsText.x = W - 16;
     this.coordsText.y = 14;
+
+    // Active Sector Countdown HUD Banner (ECL6_B98 42-step Core / ECL2_B35 Asteroid Blast / ECL2_B32 Self-Destruct)
+    if (this.countdownBanner) {
+      const cb = this.countdownBanner;
+      const isUrgent = Boolean(cb.urgent || cb.steps <= 10);
+      const isWarn = !isUrgent && cb.steps <= 20;
+      const pulse = isUrgent ? 0.55 + 0.45 * Math.sin(this.time * 8.0) : 0.88;
+      const borderColor = isUrgent ? 0xf43f5e : isWarn ? 0xf59e0b : 0x38bdf8;
+      const bgColor = isUrgent ? 0x450a0a : isWarn ? 0x451a03 : 0x0c4a6e;
+      const cdW = Math.min(W - 40, 310);
+      const cdX = (W - cdW) * 0.5;
+      const cdY = 38;
+      this.hudOverlay
+        .roundRect(cdX, cdY, cdW, 24, 5)
+        .fill({ color: bgColor, alpha: 0.84 * pulse })
+        .stroke({ color: borderColor, width: isUrgent ? 2.0 : 1.4, alpha: pulse });
+      this.countdownText.text = `${cb.label}: ${cb.steps} STEPS`;
+      this.countdownText.style.fill = isUrgent ? '#fecdd3' : isWarn ? '#fde68a' : '#bae6fd';
+      this.countdownText.x = W * 0.5;
+      this.countdownText.y = cdY + 4;
+      this.countdownText.visible = true;
+    } else {
+      this.countdownText.visible = false;
+    }
 
     // Corner visor reticle brackets
     const b = 18;

@@ -343,6 +343,7 @@ export function openSpaceportDistrictsDialog(
   cb: {
     onUpdated: () => void;
     onOpenDrydock: () => void;
+    onOpenBankOfLuna?: (portName?: string) => void;
     onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
     onToast: (msg: string) => void;
   },
@@ -439,6 +440,11 @@ export function openSpaceportDistrictsDialog(
                 ? 'bg-sky-400 text-slate-950 border-sky-300 shadow-lg shadow-sky-500/20'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400/60'
             }">DRYDOCK &amp; HANGAR</button>
+            ${
+              cb.onOpenBankOfLuna
+                ? `<button id="sp-open-bank" type="button" class="px-3.5 py-2 rounded-lg border border-cyan-400/65 bg-cyan-950/70 hover:bg-cyan-400 hover:text-slate-950 text-cyan-200 text-xs font-bold cursor-pointer transition">🏦 BANK OF LUNA &amp; BAR</button>`
+                : ''
+            }
           </div>
           ${
             gearConfiscated
@@ -827,6 +833,11 @@ export function openSpaceportDistrictsDialog(
     dlg.querySelector('#sp-open-drydock')?.addEventListener('click', () => {
       closeDialog();
       cb.onOpenDrydock();
+    });
+
+    dlg.querySelector('#sp-open-bank')?.addEventListener('click', () => {
+      closeDialog();
+      cb.onOpenBankOfLuna?.(portMeta?.portName);
     });
   };
 

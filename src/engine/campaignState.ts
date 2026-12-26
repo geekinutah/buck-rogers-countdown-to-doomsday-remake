@@ -53,6 +53,7 @@ export interface CampaignFlags {
   totalCombatsWon: number;
   currentShipPlanet: 'earth' | 'derelict' | 'asteroid' | 'mars' | 'venus' | 'spaceport' | 'mercury';
   bankOfLunaCredits?: number;
+  psycheAsteroidDestroyed?: boolean;
 }
 
 export interface SectorObjective {
@@ -126,6 +127,8 @@ export interface SavedCampaignPayload {
   doorMutations?: DoorMutationRecord[];
   unlockedDoorZones?: string[];
   eclVmSnapshot?: EclVmSnapshot;
+  coreReactorCountdown?: number | null;
+  psycheCountdown?: number | null;
 }
 
 export function createInitialCampaignFlags(): CampaignFlags {
