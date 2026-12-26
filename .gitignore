@@ -11,14 +11,44 @@ dist/
 .wrangler/
 tmp/
 
-# Unpacked original DOS game data, upstream reference clones & intermediate parses
+# Unpacked original DOS game data, upstream reference clones & extracted copyrighted data
 game_data/
 reference/
-data/parsed/
-
-# Large generated HD media assets (hosted on Cloudflare R2 / Workers Static Assets, not in Git)
-public/hd_assets/
+data/
+public/data/
+public/ref/
+contrib/
+cutscenes/manifest.json
 cutscenes/review/
+
+# Large generated HD media assets (hosted on private Cloudflare R2, never committed to Git)
+public/hd_assets/
+
+# Blanket safety guards for copyrighted DOS archives & binary media files
+*.dax
+*.DAX
+*.exe
+*.EXE
+*.zip
+*.ZIP
+*.dat
+*.DAT
+*.mp4
+*.MP4
+*.mp3
+*.MP3
+*.wav
+*.WAV
+*.ogg
+*.webm
+*.png
+*.PNG
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.webp
+*.gif
 
 # Local agent/tool caches
 .grok/
