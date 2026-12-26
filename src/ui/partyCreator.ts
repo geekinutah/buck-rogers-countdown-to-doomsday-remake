@@ -199,14 +199,14 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
   5: {
     roleTag: 'HEAVY SLUG',
     availability: 'Shop / Loot',
-    strengths: 'Respectable 1d8 single-bolt punch at short range (8 tiles); cheap ammunition.',
-    weaknesses: 'Slow 2/rd fire rate, short range, and scarce specialized bolts outside Mars.',
+    strengths: 'Respectable 1d8 single-bolt punch at short range (8 tiles); slow 2/rd shot burn lasts between camps.',
+    weaknesses: 'Slow 2/rd fire rate, short 8-tile range, and outclassed by Rocket Pistol & Laser Pistol.',
   },
   6: {
     roleTag: 'RAPID SLUG',
     availability: 'Shop / Loot',
     strengths: 'Highest fire rate in the game (6/rd!) — multiplies +1 Spec damage 6× per round vs low-AC foes.',
-    weaknesses: 'Tiny 1d3 base damage struggles against heavy armor and burns through needle clips fast.',
+    weaknesses: 'Tiny 1d3 base damage struggles against heavy armor and burns through its ammo counter very fast between camps.',
   },
   7: {
     roleTag: 'RAPID SLUG',
@@ -223,14 +223,14 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
   9: {
     roleTag: 'ENERGY PISTOL',
     availability: 'Shop / Loot',
-    strengths: 'Strong 3/rd fire rate, long 32-tile range, reliable 1d8 energy hits, and easy-to-find energy cells.',
+    strengths: 'Strong 3/rd fire rate, long 32-tile range, reliable 1d8 energy hits, and steady ammo economy.',
     weaknesses: 'Not in your starting kit (buy at Salvation) and lower burst than Rocket Pistol or Microwave Gun.',
   },
   10: {
     roleTag: 'ASSAULT PISTOL',
     availability: 'Starts in Kit',
     strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!), range 16, and already in your starting kit.',
-    weaknesses: 'Medium range (16) compared to rifles and chews through rocket clips during long firefights.',
+    weaknesses: 'Medium range (16) compared to rifles and burns through its ammo counter quickly during long firefights.',
   },
   11: {
     roleTag: 'HEAVY RIFLE',
@@ -241,8 +241,8 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
   12: {
     roleTag: 'ENERGY BURST',
     availability: 'Shop / Loot',
-    strengths: 'Devastating 1d10 × 4/rd rapid microwave fire — matches Rocket Pistol burst using energy cells.',
-    weaknesses: 'Not in starting kit; shorter 16-tile range than rifles and less effective vs shielded/robotic targets.',
+    strengths: 'Devastating 1d10 × 4/rd rapid microwave fire — matches Rocket Pistol burst with microwave damage.',
+    weaknesses: 'Not in starting kit; shorter 16-tile range than rifles and burns ammo quickly at 4 shots/round.',
   },
   13: {
     roleTag: 'SNIPER RIFLE',
