@@ -640,6 +640,7 @@ export interface EclChoicesData {
 }
 
 import type { DoorEventsData } from './eclDoorEvents';
+import type { EclBytecodeBundle } from './eclVm';
 
 export interface GameDataBundle {
   rules: RulesData;
@@ -660,4 +661,5 @@ export interface GameDataBundle {
   sectorEvents: SectorEventsData;
   doorEvents?: DoorEventsData;
   eclChoices?: EclChoicesData;
+  eclBytecode?: EclBytecodeBundle;
 }

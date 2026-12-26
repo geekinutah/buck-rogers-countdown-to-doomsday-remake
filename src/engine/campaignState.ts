@@ -4,6 +4,7 @@ import type { OverlandTrekState } from './overlandTrek';
 import type { SolarNavState } from './solarNavigation';
 import type { GameClockState } from './logbookAndWorld';
 import type { DoorMutationRecord } from './eclDoorEvents';
+import type { EclVmSnapshot } from './eclVm';
 import { abilityLookup, rollDice } from './rulesEngine';
 
 /** Muted looping Flow MP4s automatically paired with DAX picture keys when played in DialogueOverlay */
@@ -51,6 +52,7 @@ export interface CampaignFlags {
   clearedObjectives: string[];
   totalCombatsWon: number;
   currentShipPlanet: 'earth' | 'derelict' | 'asteroid' | 'mars' | 'venus' | 'spaceport' | 'mercury';
+  bankOfLunaCredits?: number;
 }
 
 export interface SectorObjective {
@@ -123,6 +125,7 @@ export interface SavedCampaignPayload {
   solvedPasscodes?: string[];
   doorMutations?: DoorMutationRecord[];
   unlockedDoorZones?: string[];
+  eclVmSnapshot?: EclVmSnapshot;
 }
 
 export function createInitialCampaignFlags(): CampaignFlags {

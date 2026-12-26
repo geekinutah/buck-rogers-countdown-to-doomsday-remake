@@ -312,7 +312,8 @@ export class Corridor3DRenderer {
     doorBarrier: number,
     isOutdoor: boolean,
     depthShade: number,
-    isSide: boolean
+    isSide: boolean,
+    landmark: 'none' | 'lift' | 'ladder' | 'airshaft' = 'none'
   ): void {
     const isDoor = doorBarrier >= 1;
     const isLockedDoor = doorBarrier === 2;
@@ -474,6 +475,64 @@ export class Corridor3DRenderer {
         g.circle(led.x, led.y, Math.max(2, 3.6 * depthShade)).fill({ color: ledColor, alpha: pulse });
       }
     }
+
+    // 3D Corridor Architectural Landmarks (Lifts, Ladders, Airshaft Grates)
+    if (landmark !== 'none' && !isSide && depthShade > 0.36) {
+      if (landmark === 'lift') {
+        // Glowing cyan/gold Lift transom bar + up/down chevrons
+        const bar0 = bilerp(0.32, 0.06);
+        const bar1 = bilerp(0.68, 0.06);
+        const bar2 = bilerp(0.68, 0.14);
+        const bar3 = bilerp(0.32, 0.14);
+        g.poly([bar0.x, bar0.y, bar1.x, bar1.y, bar2.x, bar2.y, bar3.x, bar3.y])
+          .fill({ color: 0x0f172a, alpha: 0.92 })
+          .stroke({ color: 0x38bdf8, width: Math.max(1.2, 2.0 * depthShade) });
+        const upL = bilerp(0.41, 0.12);
+        const upT = bilerp(0.45, 0.075);
+        const upR = bilerp(0.49, 0.12);
+        const dnL = bilerp(0.53, 0.08);
+        const dnB = bilerp(0.57, 0.125);
+        const dnR = bilerp(0.61, 0.08);
+        g.poly([upL.x, upL.y, upT.x, upT.y, upR.x, upR.y]).fill({ color: 0xfbbf24, alpha: 0.95 });
+        g.poly([dnL.x, dnL.y, dnB.x, dnB.y, dnR.x, dnR.y]).fill({ color: 0x38bdf8, alpha: 0.95 });
+      } else if (landmark === 'ladder') {
+        // Industrial metallic vertical ladder rails & rungs mounted on the bulkhead
+        const lTop = bilerp(0.39, 0.06);
+        const lBot = bilerp(0.39, 0.98);
+        const rTop = bilerp(0.61, 0.06);
+        const rBot = bilerp(0.61, 0.98);
+        g.moveTo(lTop.x, lTop.y)
+          .lineTo(lBot.x, lBot.y)
+          .moveTo(rTop.x, rTop.y)
+          .lineTo(rBot.x, rBot.y)
+          .stroke({ color: 0xfbbf24, width: Math.max(1.8, 3.2 * depthShade), alpha: 0.9 });
+        for (let rung = 1; rung <= 6; rung++) {
+          const v = 0.12 + rung * 0.125;
+          const p0 = bilerp(0.39, v);
+          const p1 = bilerp(0.61, v);
+          g.moveTo(p0.x, p0.y)
+            .lineTo(p1.x, p1.y)
+            .stroke({ color: 0xfde68a, width: Math.max(1.4, 2.4 * depthShade), alpha: 0.88 });
+        }
+      } else if (landmark === 'airshaft') {
+        // Recessed ventilation airshaft hatch with horizontal louvers
+        const a0 = bilerp(0.28, 0.28);
+        const a1 = bilerp(0.72, 0.28);
+        const a2 = bilerp(0.72, 0.72);
+        const a3 = bilerp(0.28, 0.72);
+        g.poly([a0.x, a0.y, a1.x, a1.y, a2.x, a2.y, a3.x, a3.y])
+          .fill({ color: 0x050811, alpha: 0.92 })
+          .stroke({ color: 0x22d3ee, width: Math.max(1.4, 2.4 * depthShade) });
+        for (let slat = 1; slat <= 4; slat++) {
+          const v = 0.28 + slat * 0.088;
+          const s0 = bilerp(0.31, v);
+          const s1 = bilerp(0.69, v);
+          g.moveTo(s0.x, s0.y)
+            .lineTo(s1.x, s1.y)
+            .stroke({ color: 0x38bdf8, width: Math.max(1.1, 1.8 * depthShade), alpha: 0.78 });
+        }
+      }
+    }
   }
 
   public render(state: ExplorationState, deltaMs: number): void {
@@ -606,7 +665,27 @@ export class Corridor3DRenderer {
 
         const wFront = cell.walls[dir];
         if (wFront > 0) {
-          const bFront = cell.barriers[dir];
+          const eclKey = state.sector.eclKey;
+          const rawB = cell.barriers[dir];
+          const bFront =
+            rawB > 0
+              ? rawB
+              : (eclKey === 'ECL3_B48' || eclKey === 'ECL3_B49') && (wFront === 7 || wFront === 13)
+              ? 1
+              : 0;
+          const ev = (cell.event ?? 0) & 63;
+          let landmark: 'none' | 'lift' | 'ladder' | 'airshaft' = 'none';
+          if (
+            (eclKey === 'ECL3_B52' || eclKey === 'ECL3_B50' || eclKey === 'ECL5_B82' || eclKey === 'ECL6_B97') &&
+            ev === 1
+          ) {
+            landmark = 'lift';
+          } else if (eclKey === 'ECL6_B98' && (ev === 1 || ev === 2)) {
+            landmark = 'lift';
+          } else if (eclKey === 'ECL2_B32') {
+            if (ev === 5 || ev === 6) landmark = 'airshaft';
+            else if (ev === 4 || ev === 7 || ev === 8 || ev === 9 || ev === 10) landmark = 'ladder';
+          }
           const tl = project(col - 0.5, wallTopY, zFar);
           const tr = project(col + 0.5, wallTopY, zFar);
           const br = project(col + 0.5, wallBotY, zFar);
@@ -625,7 +704,8 @@ export class Corridor3DRenderer {
               bFront,
               isOutdoor,
               depthShade,
-              false
+              false,
+              landmark
             );
           }
         }

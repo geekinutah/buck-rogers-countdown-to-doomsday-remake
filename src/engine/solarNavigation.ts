@@ -340,6 +340,12 @@ export const SOLAR_BODIES: SolarBodyDef[] = [
         },
       },
       {
+        id: 'psyche_bio_asteroid',
+        label: 'BIO-ASTEROID (2-35)',
+        subtitle: 'Optional Op • Psyche Bio-Asteroid Interior (ECL2_B35)',
+        action: { kind: 'sector', eclKey: 'ECL2_B35' },
+      },
+      {
         id: 'psyche_distress',
         label: 'INVESTIGATE SIGNAL',
         subtitle: 'Scan weak distress beacon on small nearby rock',

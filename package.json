@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:worker": "tsc -p tsconfig.worker.json",
+    "ecl-play": "node scripts/ecl_machine_play.mjs",
     "cf:types": "WRANGLER_HIDE_BANNER=true npx wrangler types",
     "preview": "vite preview",
     "deploy": "STRIP_HD_ASSETS=1 npm run build && npm run build:worker && WRANGLER_HIDE_BANNER=true npx wrangler deploy",

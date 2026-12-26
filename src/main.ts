@@ -154,6 +154,8 @@ import {
   isMultiFloorLiftZone,
   resolveDynamicPrintText,
 } from './engine/sectorMultiFloorRuntime';
+import { EclVm, type EclVmYield } from './engine/eclVm';
+import { openSpaceportBankDialog } from './ui/spaceportBankModal';
 import {
   applyShipStateToSpaceCombat,
   createInitialShipState,
@@ -289,6 +291,8 @@ class BuckRogersRemakeApp {
   private pendingTransitArrive: (() => void) | null = null;
   private activeBoardingContext: { shipName: string; profile: BoardingDeckProfile } | null = null;
   private shipBoardingState: ShipBoardingState | null = null;
+  private eclVm: EclVm | null = null;
+  private coreReactorCountdown: number | null = null;
 
   private root = document.querySelector<HTMLElement>('#app')!;
 
@@ -859,6 +863,8 @@ class BuckRogersRemakeApp {
     this.derelictState = createInitialDerelictShipState();
     this.activeBoardingContext = null;
     this.shipBoardingState = null;
+    this.coreReactorCountdown = null;
+    this.initOrSyncEclVm(1, 16);
     this.combat = null;
     this.spaceCombat = null;
     this.exploration = loadSector(this.bundle, 'ECL1_B16', this.doorMutations);
@@ -2066,6 +2072,163 @@ class BuckRogersRemakeApp {
         this.shipBoardingState.introPlayed = true;
         window.setTimeout(() => this.playShipBoardingIntro(), 220);
       }
+    } else if (eclKey === 'ECL6_B98') {
+      if (this.coreReactorCountdown === null) {
+        this.coreReactorCountdown = 42;
+        this.appendLog('CORE REACTOR ALERT: 42-step stabilization countdown active (Sector 6-98)!', 'hazard');
+      }
+    }
+    this.initOrSyncEclVm(this.exploration.sector.dataSet, this.exploration.sector.blockId);
+  }
+
+  private initOrSyncEclVm(dataSet?: number, blockId?: number): EclVm | null {
+    const bc = this.bundle?.eclBytecode;
+    if (!bc || bc.blockCount === 0) return null;
+    if (!this.eclVm) {
+      this.eclVm = new EclVm(bc, this.bundle.maps, this.bundle.rules, this.party);
+      const win = window as unknown as {
+        __BR_ECL_VM__?: EclVm;
+        __BR_RUN_ECL_BLOCK__?: (ds: number, blk: number) => void;
+      };
+      win.__BR_ECL_VM__ = this.eclVm;
+      win.__BR_RUN_ECL_BLOCK__ = (ds: number, blk: number) => {
+        const vm = this.initOrSyncEclVm();
+        if (!vm) return;
+        const y = vm.enterBlock(ds, blk);
+        this.handleLiveEclVmYield(y);
+      };
+    } else {
+      this.eclVm.setParty(this.party);
+    }
+    if (dataSet !== undefined && blockId !== undefined) {
+      if (this.eclVm.blockId !== blockId || this.eclVm.eclFile !== dataSet) {
+        this.eclVm.eclFile = dataSet;
+        this.eclVm.loadBlock(blockId, true);
+      }
+      if (this.exploration) {
+        this.eclVm.setPosition(this.exploration.x, this.exploration.y, this.exploration.facing);
+      }
+    }
+    return this.eclVm;
+  }
+
+  private handleLiveEclVmYield(y: EclVmYield): void {
+    const vm = this.eclVm;
+    if (!vm) return;
+
+    // Live-sync GEO map swaps (e.g., ECL3_B50 GEO 50 <-> GEO 51) & coords into 3D renderer
+    if (vm.activeGeo && this.exploration && this.exploration.sector.geoId !== vm.geoId) {
+      this.exploration.geo = vm.activeGeo;
+    }
+    if (this.exploration) {
+      this.exploration.x = Math.max(0, Math.min(15, vm.x));
+      this.exploration.y = Math.max(0, Math.min(15, vm.y));
+      this.exploration.facing = vm.getDirection();
+      markVisibleExplored(this.exploration);
+      this.refreshHud();
+    }
+
+    const lines = y.textBuffer.map((chunk) => {
+      const existing = this.bundle.dialogueLineById.get(chunk.lineId);
+      if (existing && existing.text) return existing;
+      return {
+        id: chunk.lineId,
+        ecl: chunk.eclKey,
+        addr: chunk.addrHex,
+        op: 'PRINT_CLEAR' as const,
+        text_kind: 'literal' as const,
+        text: chunk.text,
+        picture: null,
+        picture_keys: [] as string[],
+        picture_load_id: null,
+        picture_load_ids: [] as string[],
+        entry_vectors: [] as string[],
+        sprite_id: null,
+        word_count: chunk.text.split(/\s+/).length,
+        speaker: 'NARRATOR',
+        voice: 'narrator' as const,
+        confidence: 'high' as const,
+        evidence: 'ecl_vm_live',
+      };
+    });
+
+    const dispatchAfterText = () => {
+      if (y.kind === 'wait') {
+        this.handleLiveEclVmYield(vm.resumeWait());
+      } else if (y.kind === 'menu') {
+        openExplorationChoiceDialog(
+          {
+            id: `vm_menu_${y.addrHex}`,
+            title: `${vm.eclKey} // ECL MENU`,
+            subtitle: `(${vm.x}, ${vm.y})`,
+            badgeLabel: y.isActionMenu ? 'ACTION' : 'MENU',
+            promptText: y.prompt || 'Choose an option:',
+            options: y.items.map((lbl, idx) => ({
+              id: `m_${idx}`,
+              label: lbl,
+              description: '',
+              tone: idx === 0 ? ('primary' as const) : ('neutral' as const),
+            })),
+          },
+          (ans) => {
+            const idx = Number(ans.id.replace('m_', '')) || 0;
+            this.handleLiveEclVmYield(vm.resumeMenu(idx));
+          }
+        );
+      } else if (y.kind === 'yes_no') {
+        openExplorationChoiceDialog(
+          {
+            id: `vm_yn_${y.addrHex}`,
+            title: `${vm.eclKey} // CONFIRM`,
+            subtitle: `(${vm.x}, ${vm.y})`,
+            badgeLabel: 'YES / NO',
+            promptText: lines[lines.length - 1]?.text ?? 'Proceed?',
+            options: [
+              { id: 'yes', label: 'YES', description: '', tone: 'primary' },
+              { id: 'no', label: 'NO', description: '', tone: 'neutral' },
+            ],
+          },
+          (ans) => {
+            this.handleLiveEclVmYield(vm.resumeYesNo(ans.id === 'yes'));
+          }
+        );
+      } else if (y.kind === 'combat') {
+        const roster = y.monsters.flatMap((m) => {
+          const tmpl = this.bundle.monsters.find((rec) => rec.id === m.monsterId);
+          return tmpl ? Array.from({ length: Math.min(4, m.count) }, () => tmpl) : [];
+        });
+        this.startCombatWithMonsters(roster.length > 0 ? roster : this.getSectorDefaultMonsters(), {
+          startDistance: Math.max(1, Math.min(2, y.sprite.currentDist || 1)),
+        });
+        vm.resumeCombat('victory');
+      } else if (y.kind === 'logbook') {
+        unlockLogbookEntries(this.unlockedLogbookIds, [y.entryId]);
+        this.appendLog(`LOGBOOK ENTRY #${y.entryId} unlocked!`, 'victory');
+        this.handleLiveEclVmYield(vm.resumeModal());
+      } else if (y.kind === 'shop' || y.kind === 'team_menu') {
+        this.handleLiveEclVmYield(vm.resumeModal());
+      }
+    };
+
+    if (lines.length > 0) {
+      const beat: ActiveDialogueBeat = {
+        id: `VM_${vm.eclKey}_${y.kind}`,
+        ecl: vm.eclKey,
+        addr: lines[0].addr,
+        pictureKey: null,
+        pictureKind: 'none',
+        titleOverride: `${vm.eclKey} // NATIVE ECL`,
+        lines,
+        matchedCutscene: null,
+      };
+      this.dialogueOverlay.showBeat(
+        beat,
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        dispatchAfterText,
+        dispatchAfterText
+      );
+    } else if (y.kind !== 'idle' && y.kind !== 'party_lost') {
+      dispatchAfterText();
     }
   }
 
@@ -3657,6 +3820,11 @@ class BuckRogersRemakeApp {
     if (fuelCost > 0) {
       advanceGameClock(this.gameClock, 3 * 24 * 60);
       const transitHeal = applyTransitRestHealing(this.party, 3);
+      if ((this.campaignFlags.bankOfLunaCredits ?? 0) > 0) {
+        const interest = Math.max(1, Math.round((this.campaignFlags.bankOfLunaCredits ?? 0) * 0.05));
+        this.campaignFlags.bankOfLunaCredits = (this.campaignFlags.bankOfLunaCredits ?? 0) + interest;
+        this.appendLog(`BANK OF LUNA: +${interest.toLocaleString()} CR orbital transit interest accrued.`, 'victory');
+      }
       this.appendLog(
         `Orbital transit ${fromPlanet.toUpperCase()} → ${targetPlanet.toUpperCase()} (-${fuelCost} fuel • +3 days${transitHeal.healedTotal > 0 ? ` • +${transitHeal.healedTotal} HP transit rest` : ''}).`,
         'info'
@@ -3859,6 +4027,7 @@ class BuckRogersRemakeApp {
       solvedPasscodes: [...this.solvedPasscodes],
       doorMutations: structuredClone(this.doorMutations),
       unlockedDoorZones: Array.from(this.unlockedDoorZones),
+      eclVmSnapshot: this.eclVm?.serialize(),
     });
     if (!silent) {
       this.showToast(`Campaign saved to Slot ${slot}!`);
@@ -3902,6 +4071,10 @@ class BuckRogersRemakeApp {
     this.exploration.explored = new Set(saved.explored);
     this.exploration.triggeredEvents = new Set(saved.triggeredEvents);
     markVisibleExplored(this.exploration);
+    const vm = this.initOrSyncEclVm(this.exploration.sector.dataSet, this.exploration.sector.blockId);
+    if (vm && saved.eclVmSnapshot) {
+      vm.deserialize(saved.eclVmSnapshot);
+    }
 
     if (this.mode === 'title' || this.mode === 'party_create' || !this.pixiApp) {
       await this.enterGameWorkspace('explore_3d');
@@ -4363,6 +4536,25 @@ class BuckRogersRemakeApp {
         this.derelictState.destructStepsLeft = 15;
         this.showToast('TIME EXPIRED — EMERGENCY OVERRIDE GIVES 15 FINAL STEPS!');
       }
+    }
+
+    // Authentic OG ECL6_B98 42-step core reactor countdown tick (v0x4ccc @ 0x8223)!
+    if (this.exploration.sector.eclKey === 'ECL6_B98' && this.coreReactorCountdown !== null) {
+      this.coreReactorCountdown = Math.max(0, this.coreReactorCountdown - 1);
+      const left = this.coreReactorCountdown;
+      if (left > 0 && (left <= 10 || left % 10 === 0)) {
+        this.appendLog(`CORE REACTOR COUNTDOWN: '${left}...' — REACH CORE CONSOLE (0, 9)!`, 'hazard');
+        this.showToast(`CORE COUNTDOWN: ${left} STEPS REMAINING!`);
+      } else if (left === 0) {
+        this.coreReactorCountdown = 20;
+        this.appendLog('CORE SURGE! Emergency containment bought 20 final steps — overload the Core Console now!', 'hazard');
+        this.showToast('CORE SURGE — 20 FINAL STEPS!');
+      }
+    }
+
+    // Keep background ECL VM position synchronized with exploration state
+    if (this.eclVm) {
+      this.eclVm.setPosition(this.exploration.x, this.exploration.y, this.exploration.facing);
     }
 
     // Complete 11-deck OG Derelict Ship runtime (handles ALL 37 events of ECL2_B32 + ECL2_B33 on GEO2#32!)
@@ -5432,7 +5624,8 @@ class BuckRogersRemakeApp {
           }
           ${
             this.exploration.sector.eclKey === 'ECL6_B99'
-              ? `<button id="ctl-spaceport-mall" type="button" class="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">🏬 SPACEPORT DISTRICTS</button>`
+              ? `<button id="ctl-spaceport-mall" type="button" class="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">🏬 SPACEPORT DISTRICTS</button>
+                 <button id="ctl-bank-luna" type="button" class="px-2.5 py-1.5 rounded bg-cyan-500/25 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">🏦 BANK OF LUNA</button>`
               : ''
           }
           ${
@@ -5497,6 +5690,19 @@ class BuckRogersRemakeApp {
       });
       controls.querySelector('#ctl-return-hub')?.addEventListener('click', () => {
         if (returnHub) this.openHub(returnHub);
+      });
+      controls.querySelector('#ctl-bank-luna')?.addEventListener('click', () => {
+        openSpaceportBankDialog(this.party, this.campaignFlags, {
+          onUpdated: () => this.refreshHud(),
+          onOpenDrydock: () => this.openDrydockModal(),
+          onOpenRendezvous: () => {
+            const obj = SECTOR_OBJECTIVES['ECL6_B99'];
+            if (obj) this.triggerSectorObjective(obj);
+          },
+          onReturnSolar: () => this.openHub('solar_map'),
+          onLog: (msg, tone) => this.appendLog(msg, tone),
+          onToast: (msg) => this.showToast(msg),
+        });
       });
       controls.querySelector('#ctl-enc-sel')?.addEventListener('change', (e) => {
         const sel = e.target as HTMLSelectElement;

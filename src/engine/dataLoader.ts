@@ -19,6 +19,7 @@ import type {
   VoiceManifestData,
 } from './types';
 import type { DoorEventsData } from './eclDoorEvents';
+import type { EclBytecodeBundle } from './eclVm';
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -57,6 +58,7 @@ export async function loadGameData(): Promise<GameDataBundle> {
     sectorEvents,
     doorEvents,
     eclChoices,
+    eclBytecode,
   ] = await Promise.all([
     fetchJson<RulesData>('/data/rules.json'),
     fetchJson<ItemsData>('/data/items.json'),
@@ -91,6 +93,13 @@ export async function loadGameData(): Promise<GameDataBundle> {
       source: 'none',
       sectors: {},
     }),
+    fetchOptionalJson<EclBytecodeBundle>('/data/ecl_bytecode.json', {
+      schemaVersion: '1.0.0',
+      blockCount: 0,
+      totalBytes: 0,
+      byBlockId: {},
+      blocks: {},
+    }),
   ]);
 
   const dialogueLineById = new Map<string, DialogueLine>();
@@ -117,5 +126,6 @@ export async function loadGameData(): Promise<GameDataBundle> {
     sectorEvents,
     doorEvents,
     eclChoices,
+    eclBytecode,
   };
 }
