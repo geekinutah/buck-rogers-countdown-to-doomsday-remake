@@ -211,14 +211,14 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
   7: {
     roleTag: 'RAPID SLUG',
     availability: 'Starts in Kit',
-    strengths: 'High 4/rd fire rate multiplies +1 Spec damage cleanly; medium range (16) and already in your starting kit.',
+    strengths: 'High 4/rd fire rate multiplies +1 Spec damage cleanly; medium range (16) and already in your starting kit (100 rds).',
     weaknesses: 'Modest 1d4 base damage per bolt falls off late-game against heavily armored RAM bots.',
   },
   8: {
     roleTag: 'ELITE MELEE',
-    availability: 'Starts in Kit',
-    strengths: 'Best melee weapon in the game (1d10 × 2/rd + STR dmg + Spec bonus); zero ammo, great in Zero-G, starts in kit.',
-    weaknesses: 'Range 1 only — you must close distance while enemy gunners fire first.',
+    availability: 'Shop / Loot',
+    strengths: 'Best melee weapon in the game (1d10 × 2/rd + STR dmg + Spec bonus); zero ammo, great in Zero-G.',
+    weaknesses: 'Range 1 only — you must close distance while enemy gunners fire first (buy at Armory or salvage).',
   },
   9: {
     roleTag: 'ENERGY PISTOL',
@@ -228,9 +228,9 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
   },
   10: {
     roleTag: 'ASSAULT PISTOL',
-    availability: 'Starts in Kit',
-    strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!), range 16, and already in your starting kit.',
-    weaknesses: 'Medium range (16) compared to rifles and burns through its ammo counter quickly during long firefights.',
+    availability: 'Shop / Loot',
+    strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!) and range 16 — worth buying early at Salvation.',
+    weaknesses: 'Not in starting kit (starts with Bolt Gun); medium range (16) and burns ammo quickly during long firefights.',
   },
   11: {
     roleTag: 'HEAVY RIFLE',
@@ -279,7 +279,7 @@ export class PartyCreatorUI {
   private draftRaceId = 1;
   private draftCareerId = 1;
   private draftIconId = 33; // Default Female Rocket Jock from OG chargen.cpp
-  private draftWeaponSpec = 10; // Default Rocket Pistol (top-tier starting Warrior weapon)
+  private draftWeaponSpec = 7; // Default Bolt Gun (authentic OG starting weapon)
   private draftAbilities: [number, number, number, number, number, number, number] = [14, 16, 14, 14, 13, 15, 13];
   private draftHpMax = 12;
   private draftSkills: Record<number, number> = {};
@@ -696,7 +696,7 @@ export class PartyCreatorUI {
           title: 'MOVEMENT RATE & STARTING KIT',
           tag: 'MOBILITY & GEAR',
           tagCls: 'bg-purple-500/20 text-purple-300 border-purple-400/50',
-          desc: `Tactical tiles this operative can move per combat round (${ctx.activeRace.name} base MV ${ctx.activeRace.baseMove}). Carrying more than half your STR weight allowance (${Math.floor(ctx.weightAllowance / 2)} wt) halves combat speed (worn armor does not count against carry weight). Every recruit starts with 1,000 CR, Rocket Pistol, Bolt Gun, Mono-Sword, ${ctx.armorName}, grenades, and 2× Field Med-Kits.`,
+          desc: `Tactical tiles this operative can move per combat round (${ctx.activeRace.name} base MV ${ctx.activeRace.baseMove}). Carrying more than half your STR weight allowance (${Math.floor(ctx.weightAllowance / 2)} wt) halves combat speed (worn armor does not count against carry weight). Every recruit starts with the authentic 1990 NEO issue kit: 1,000 CR, Bolt Gun (100 rds), and ${ctx.armorName}.`,
           label: 'BASE SPEED',
           val: `MV ${ctx.activeRace.baseMove}`,
           sub: `Half MV > ${Math.floor(ctx.weightAllowance / 2)} wt`,
@@ -1560,6 +1560,26 @@ export class PartyCreatorUI {
         } else {
           this.generalPointsLeft += 5;
           if (next === 0) this.generalSlotsUsed = Math.max(0, this.generalSlotsUsed - 1);
+        }
+        // OG skills.cpp:200-232: cascade-refund any dependent skills whose prerequisites are no longer met
+        const activeCareer = this.rules.careers.find((c) => c.id === this.draftCareerId) ?? this.rules.careers[0];
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const depKey of Object.keys(this.draftSkills)) {
+            const depId = Number(depKey);
+            const depVal = this.draftSkills[depId] ?? 0;
+            if (depVal > 0 && !checkSkillPrerequisites(this.rules, this.draftSkills, depId, this.draftCareerId)) {
+              delete this.draftSkills[depId];
+              if (activeCareer.careerSkills.includes(depId)) {
+                this.careerPointsLeft += depVal;
+              } else {
+                this.generalPointsLeft += depVal;
+                this.generalSlotsUsed = Math.max(0, this.generalSlotsUsed - 1);
+              }
+              changed = true;
+            }
+          }
         }
         this.render();
       });

@@ -160,6 +160,7 @@ export interface Character {
     | 'Dying'
     | 'Unconscious'
     | 'Comatose'
+    | 'Fled'
     | 'Poisoned'
     | 'Dodging'
     | 'Sprinting'

@@ -104,7 +104,8 @@ export function checkSkillPrerequisites(
 
 export function getSkillTotal(rules: RulesData, char: Character, skillId: number): number {
   const pts = char.skills[skillId] ?? 0;
-  if (pts <= 0 || char.status === 'Dead' || char.status === 'Comatose') return 0;
+  // OG skills.cpp:64-68: returns 0 whenever character is not active (!b(0xD5) -> status !== 'Okay')
+  if (pts <= 0 || char.status !== 'Okay') return 0;
   const def = rules.skills.find((s) => s.id === skillId);
   if (!def) return pts;
   const prereqOk = checkSkillPrerequisites(rules, char.skills, skillId, char.careerId);
@@ -231,7 +232,7 @@ export function computeCarriedWeight(items: ItemsData, ch: Character): number {
   return total;
 }
 
-// sheet.cpp:72-73 (CalcMove): matches OG combat recalcMovement single threshold (half MV when > 1/2 allowance)
+// sheet.cpp:72-73 (CalcMove): exact OG single threshold (half MV when carried > allowance / 2)
 export function computeEffectiveMove(rules: RulesData, items: ItemsData, ch: Character): number {
   const baseMove = Math.max(1, ch.baseMove || 12);
   const allowance = Math.max(
@@ -239,9 +240,6 @@ export function computeEffectiveMove(rules: RulesData, items: ItemsData, ch: Cha
     abilityLookup(rules.abilityTables.weightAllowance, ch.abilities[0] ?? 10)
   );
   const carried = computeCarriedWeight(items, ch);
-  if (carried > allowance) {
-    return Math.max(1, Math.floor(baseMove / 4));
-  }
   if (carried > Math.floor(allowance / 2)) {
     return Math.max(1, Math.floor(baseMove / 2));
   }
@@ -555,36 +553,27 @@ export function createNewCharacter(
       startingSkills[sid] = (startingSkills[sid] ?? 0) + (idx < 4 ? 15 : 5);
     });
   }
-  // Always apply career free +10 bonuses (Rocket Jock 51..59, Rogue stealth/security),
-  // even when custom starting skills are provided (chargen.cpp / skills.cpp FreeSkillLevel).
+  // Exact OG skills.cpp:49-56: grant career free +10 bonuses ONLY when skill_prereq_ok passes!
   if (career.bonusSkills) {
     for (const sid of career.bonusSkills) {
-      startingSkills[sid] = Math.min(95, (startingSkills[sid] ?? 0) + 10);
+      if (checkSkillPrerequisites(rules, startingSkills, sid, career.id)) {
+        startingSkills[sid] = Math.min(95, (startingSkills[sid] ?? 0) + 10);
+      }
     }
   }
 
-  // Starting free gear from ITEM0 (#10 Rocket Pistol readied for reliable ROF, #7 Bolt Gun, #20 Armor, #4 Sword)
+  // Exact OG GiveStartingItems (chargen.cpp:38-53, DS:0C4C..0C4F):
+  // Every new operative starts with ONLY 2 readied items: Bolt Gun (id=7, qty=100) + Spacesuit (id=20, qty=0), plus 1000 CR!
   const boltGun = items.templates.find((t) => t.id === 7);
   const armor = items.templates.find((t) => t.id === 20);
-  const rocketPistol = items.templates.find((t) => t.id === 10);
-  const monoSword = items.templates.find((t) => t.id === 4);
   const inventory: ItemTemplate[] = [];
-  if (rocketPistol) {
-    inventory.push({
-      ...rocketPistol,
-      nameIds: [...rocketPistol.nameIds],
-      special: [...rocketPistol.special],
-      quantity: 60,
-      readied: true,
-    });
-  }
   if (boltGun) {
     inventory.push({
       ...boltGun,
       nameIds: [...boltGun.nameIds],
       special: [...boltGun.special],
       quantity: 100,
-      readied: !rocketPistol,
+      readied: true,
     });
   }
   if (armor) {
@@ -592,36 +581,10 @@ export function createNewCharacter(
       ...armor,
       nameIds: [...armor.nameIds],
       special: [...armor.special],
+      quantity: 0,
       readied: true,
     });
   }
-  if (monoSword) {
-    inventory.push({
-      ...monoSword,
-      nameIds: [...monoSword.nameIds],
-      special: [...monoSword.special],
-      readied: false,
-    });
-  }
-  // Authentic career-appropriate tactical grenades from Act 1
-  inventory.push(buildStartingGrenade(items, career.id));
-  // Starting Field Med-Kit (2 charges) so every operative can stabilize/heal in tactical combat
-  inventory.push({
-    id: 9001,
-    itemType: 31,
-    name: 'Field Med-Kit',
-    nameIds: [0, 0, 0],
-    plus: 0,
-    saveBonus: 0,
-    flags: 0,
-    readied: false,
-    notTreasure: false,
-    ammoClip: false,
-    weight: 1,
-    quantity: 2,
-    value: 80,
-    special: [0, 0, 0],
-  });
 
   const chosenIcon = opts.iconId ?? getDefaultIconId(race.id, opts.gender, career.id);
   const chosenPortrait = opts.portraitIndex ?? chosenIcon;

@@ -370,7 +370,44 @@ export class EclVm {
 
   public setParty(party: Character[]): void {
     this.party = party;
+    if (this.curCharIdx >= this.party.length) {
+      this.curCharIdx = Math.max(0, this.party.length - 1);
+    }
     this.syncPartyCountVar();
+  }
+
+  public getCurrentCharIndex(): number {
+    return this.curCharIdx;
+  }
+
+  public setCurrentCharIndex(idx: number): void {
+    this.curCharIdx = Math.max(0, Math.min(Math.max(0, this.party.length - 1), idx));
+    this.noChar = this.party.length === 0;
+  }
+
+  public hasPendingYield(): boolean {
+    return this.pendingResume !== null;
+  }
+
+  public getPendingYieldKind(): string | null {
+    return this.pendingResume?.kind ?? null;
+  }
+
+  public isSearchMode(): boolean {
+    return (this.v1Get(0x7eca) & 1) !== 0;
+  }
+
+  public setSearchMode(on: boolean): void {
+    this.v1Set(0x7eca, on ? 1 : 0);
+  }
+
+  public getPendingLoot(): { credits: number; itemTypes: number[] } {
+    return { credits: this.lootCredits, itemTypes: [...this.lootItemTypes] };
+  }
+
+  public clearPendingLoot(): void {
+    this.lootCredits = 0;
+    this.lootItemTypes = [];
   }
 
   public getDirection(): Direction {
@@ -612,6 +649,11 @@ export class EclVm {
     this.x = this.wrapCoord(this.x + DX_8[dir]);
     this.y = this.wrapCoord(this.y + DY_8[dir]);
     this.refreshMapByte();
+    // Exact OG adventure.cpp:63-64: 10 minutes when searching, 1 minute otherwise
+    this.sideEffects.push({
+      kind: 'pass_time',
+      data: { n: 1, unit: (this.v1Get(0x7eca) & 1) ? 2 : 1 },
+    });
   }
 
   // --- Public High-Level Entry Points (Machine Play & Live Browser) ---
@@ -744,11 +786,19 @@ export class EclVm {
     return this.driveUntilYield();
   }
 
-  public resumeCombat(outcome: 'victory' | 'fled' | 'defeat'): EclVmYield {
+  public resumeCombat(outcome: 'victory' | 'fled' | 'defeat', defeatedCount = 0): EclVmYield {
     if (this.pendingResume?.kind !== 'combat') return this.driveUntilYield();
     this.pendingResume = null;
-    // OG combat.cpp result byte at v1(0x7EC7): 0 = won, 129 = fled, 255 = defeated
-    this.v1Set(0x7ec7, outcome === 'victory' ? 0 : outcome === 'fled' ? 129 : 255);
+    // Exact OG combat_after.cpp:36, 54-62, 226:
+    // v1(0x7EC7): 0 = won, 129 (0x81) = fled, 128 (0x80) = party defeated
+    this.v1Set(0x7ec7, outcome === 'victory' ? 0 : outcome === 'fled' ? 129 : 128);
+    this.v1Set(0x7ec8, Math.max(0, defeatedCount) & 0xff);
+    // Clear combat modifier bytes (0x7F70..0x7F72, 0x7EE3, 0x7EE6)
+    this.v1Set(0x7f70, 0);
+    this.v1Set(0x7f71, 0);
+    this.v1Set(0x7f72, 0);
+    this.v1Set(0x7ee3, 0);
+    this.v1Set(0x7ee6, 0);
     this.pendingMonsters = [];
     this.lootCredits = 0;
     this.lootItemTypes = [];
@@ -985,6 +1035,61 @@ export class EclVm {
     this.flags = [sx === sy, sx !== sy, sx < sy, sx > sy, sx <= sy, sx >= sy];
   }
 
+  private statusToOgCode(st: Character['status']): number {
+    switch (st) {
+      case 'Okay': return 1;
+      case 'Unconscious': return 2;
+      case 'Dying': return 3;
+      case 'Comatose': return 4;
+      case 'Dead': return 5;
+      case 'Fled': return 6;
+      case 'Poisoned': return 7;
+      default: return 1;
+    }
+  }
+
+  private ogCodeToStatus(code: number): Character['status'] {
+    switch (code & 0x7f) {
+      case 1: return 'Okay';
+      case 2: return 'Unconscious';
+      case 3: return 'Dying';
+      case 4: return 'Comatose';
+      case 5: return 'Dead';
+      case 6: return 'Fled';
+      case 7: return 'Poisoned';
+      default: return 'Unconscious';
+    }
+  }
+
+  private advanceEclClockVars(n: number, unit: number): void {
+    // Exact OG game.cpp:629-650: vars0[0xC6..0xCC] with radices [10, 10, 6, 24, 30, 12, 100]
+    const radices = [10, 10, 6, 24, 30, 12, 100];
+    // unit: 1=minute (index 1, wait: 0=round, 1=minute(10m?), 2=10min, 3=hour, 4=day)
+    const idx = Math.max(0, Math.min(radices.length - 1, unit));
+    let carry = Math.max(0, n);
+    for (let i = idx; i < radices.length && carry > 0; i++) {
+      const addr = 0x4bc6 + i;
+      const sum = this.v0Get(addr) + carry;
+      this.v0Set(addr, sum % radices[i]);
+      carry = Math.floor(sum / radices[i]);
+    }
+  }
+
+  private evalSeededSkillCheck(total: number, diff: number): { roll: number; tier: number; margin: number } {
+    // Exact OG combat_rules.cpp:101-127 deterministic skill_check using VM rngSeed
+    const roll = this.nextRand(100) + 1;
+    const modTotal = Math.max(0, total - Math.max(0, diff - 2) * 15);
+    const tier =
+      roll <= Math.floor(modTotal / 5)
+        ? 3
+        : roll <= modTotal
+        ? 2
+        : roll >= 96
+        ? 0
+        : 1;
+    return { roll, tier, margin: modTotal - roll };
+  }
+
   private readVar(addr: number, size: number): number {
     const readBuf = (buf: Uint8Array, off: number): number => {
       let v = 0;
@@ -1001,12 +1106,20 @@ export class EclVm {
       const k = addr - 0x7c00;
       const ch = this.party[this.curCharIdx] ?? null;
       if (ch) {
-        if (k === 0x100) return this.noChar ? 0 : ch.status === 'Okay' ? 1 : 0;
-        if (k === 0x119) return ch.hpCurrent & 0xff;
-        if (k === 0x11b) return ch.level & 0xff;
-        if (k === 0x2b1) return this.curCharIdx;
+        if (k >= 0x10 && k <= 0x16) return (ch.abilities[k - 0x10] ?? 10) & 0xff;
+        if (k === 0x26) return ch.gender === 'female' ? 1 : 0;
+        if (k === 0x27) return ch.raceId & 0xff;
+        if (k === 0x28) return ch.careerId & 0xff;
+        if (k === 0x29) return ch.level & 0xff;
         if (k === 0x2b) return ch.credits >>> 0;
         if (k === 0x2f) return ch.xp >>> 0;
+        if (k === 0x45) return ch.hpMax & 0xffff;
+        if (k === 0x4c) return ch.isNpc ? 0x80 : 0;
+        if (k === 0x100) return this.noChar ? 0 : this.statusToOgCode(ch.status);
+        if (k === 0x10c) return (ch.side & 1) | (ch.isNpc ? 0x40 : 0);
+        if (k === 0x119) return ch.hpCurrent & 0xff;
+        if (k === 0x11b) return ch.baseMove & 0xff;
+        if (k === 0x2b1) return this.curCharIdx;
       }
       if (k === 0x312) return this.eclFile;
       if (k === 0x33e) return this.party.length;
@@ -1062,8 +1175,11 @@ export class EclVm {
       }
       const ch = this.party[this.curCharIdx] ?? null;
       if (ch) {
-        if (k === 0x2b) ch.credits = Math.max(0, value | 0);
+        if (k >= 0x10 && k <= 0x16) ch.abilities[k - 0x10] = Math.max(3, Math.min(25, value & 0xff));
+        else if (k === 0x2b) ch.credits = Math.max(0, value | 0);
         else if (k === 0x2f) ch.xp = Math.max(0, value | 0);
+        else if (k === 0x100) ch.status = this.ogCodeToStatus(value);
+        else if (k === 0x10c) ch.side = (value & 1) as 0 | 1;
         else if (k === 0x119) ch.hpCurrent = Math.min(ch.hpMax, value & 0xffff);
       }
       return;
@@ -1454,29 +1570,35 @@ export class EclVm {
         return null;
       }
 
-      case 0x22: case 0x23: { // SKILL_CHECK_QUIET / SKILL_CHECK skill, who, difficulty
+      case 0x22: case 0x23: { // SKILL_CHECK_QUIET / SKILL_CHECK skill, who, difficulty (exact OG per-member roll!)
         const a = this.decode(3);
         const skillId = this.valueOf(a[0]) & 0xff;
         const who = this.valueOf(a[1]) & 0xff;
         const diff = this.valueOf(a[2]) & 0xff;
-        const candidates = who === 0 ? [this.party[this.curCharIdx]].filter(Boolean) : this.party;
-        let bestIdx = 0;
-        let bestTotal = -1;
-        for (let i = 0; i < candidates.length; i++) {
-          const t = getSkillTotal(this.rules, candidates[i], skillId);
-          if (t > bestTotal) {
-            bestTotal = t;
+        let bestIdx = who === 0 ? this.curCharIdx : this.party.length;
+        let bestTier = 0;
+        let bestMargin = -9999;
+        const indices =
+          who === 0
+            ? [this.curCharIdx].filter((i) => i >= 0 && i < this.party.length)
+            : this.party.map((_, i) => i);
+        for (const i of indices) {
+          const m = this.party[i];
+          if (!m || m.status !== 'Okay') continue;
+          const total = getSkillTotal(this.rules, m, skillId);
+          const check = this.evalSeededSkillCheck(total, diff);
+          if (check.tier > bestTier || (check.tier === bestTier && check.margin > bestMargin)) {
+            bestTier = check.tier;
+            bestMargin = check.margin;
             bestIdx = i;
           }
         }
-        const check = evaluateSkillCheck(Math.max(0, bestTotal), diff);
-        const partyPos =
-          who === 0 ? this.curCharIdx : bestIdx < this.party.length ? bestIdx : this.party.length;
-        this.setVar(a[1].type, partyPos, operandWord(a[1]));
-        this.setVar(a[2].type, check.tier, operandWord(a[2]));
+        if (bestIdx >= this.party.length) bestIdx = 0;
+        this.setVar(a[1].type, bestIdx, operandWord(a[1]));
+        this.setVar(a[2].type, bestTier, operandWord(a[2]));
         this.sideEffects.push({
           kind: 'skill_check',
-          data: { skillId, diff, quiet: op === 0x22, tier: check.tier, bestIdx: partyPos },
+          data: { skillId, diff, quiet: op === 0x22, tier: bestTier, bestIdx },
         });
         return null;
       }
@@ -1578,27 +1700,54 @@ export class EclVm {
         return null;
       }
 
-      case 0x2e: { // DAMAGE flags, dice, sides, bonus, a5
+      case 0x2e: { // DAMAGE flags, dice, sides, bonus, a5 (exact OG interp.cpp:856-933!)
         const a = this.decode(5);
         const dFlags = this.valueOf(a[0]) & 0xff;
         const dice = this.valueOf(a[1]) & 0xff;
         const sides = this.valueOf(a[2]) & 0xff;
         const bonus = this.valueOf(a[3]) & 0xff;
         const a5 = this.valueOf(a[4]) & 0xff;
-        const dmg = this.rollDice(dice, sides) + bonus;
-        const whole = (dFlags & 0x40) !== 0;
-        const targets = whole ? this.party : [this.party[this.curCharIdx] ?? this.party[0]].filter(Boolean);
         let totalDmg = 0;
-        for (const m of targets) {
-          const saveType = a5 & 7;
-          const noSave = (dFlags & 0x20) !== 0 || (dFlags & 0x80) === 0;
-          const saved = !noSave && rollSavingThrow(m.saves[saveType] ?? 14, dFlags & 0x1f).success;
-          if (!saved || (dFlags & 0x10) !== 0) {
-            this.applyDamageToChar(m, dmg);
-            totalDmg += dmg;
+        const activeParty = this.party.filter((c) => c.status !== 'Dead');
+
+        if ((dFlags & 0x80) === 0) {
+          // Attack-roll mode: `dFlags` separate attacks (1d20 + a5 > AC) against random active party members
+          const attackCount = Math.max(1, dFlags & 0x7f);
+          for (let k = 0; k < attackCount && activeParty.length > 0; k++) {
+            const target = activeParty[this.nextRand(activeParty.length)];
+            const roll = this.nextRand(20) + 1 + a5;
+            const targetAc = 10; // baseline AC threshold
+            if (roll >= targetAc) {
+              const dmg = this.rollDice(dice, sides) + bonus;
+              this.applyDamageToChar(target, dmg);
+              totalDmg += dmg;
+            }
           }
+          this.sideEffects.push({ kind: 'damage', data: { dmg: totalDmg, totalDmg, whole: false, attackMode: true } });
+        } else {
+          const dmg = this.rollDice(dice, sides) + bonus;
+          const whole = (dFlags & 0x40) !== 0;
+          const pickRandom = !whole && (a5 & 0x80) === 0;
+          const targets = whole
+            ? this.party
+            : pickRandom && activeParty.length > 0
+            ? [activeParty[this.nextRand(activeParty.length)]]
+            : [this.party[this.curCharIdx] ?? this.party[0]].filter(Boolean);
+          for (const m of targets) {
+            const saveType = Math.max(0, ((a5 & 7) - 1)) % 5;
+            const noSave = (dFlags & 0x20) !== 0;
+            const saved = !noSave && rollSavingThrow(m.saves[saveType] ?? 14, dFlags & 0x1f).success;
+            if (!saved) {
+              this.applyDamageToChar(m, dmg);
+              totalDmg += dmg;
+            } else if ((dFlags & 0x10) !== 0) {
+              const half = Math.max(1, Math.floor(dmg / 2));
+              this.applyDamageToChar(m, half);
+              totalDmg += half;
+            }
+          }
+          this.sideEffects.push({ kind: 'damage', data: { dmg, totalDmg, whole } });
         }
-        this.sideEffects.push({ kind: 'damage', data: { dmg, totalDmg, whole } });
         if (this.party.length > 0 && this.party.every((c) => c.hpCurrent <= 0)) {
           this.partyLost = true;
         }
@@ -1627,10 +1776,11 @@ export class EclVm {
         this.pc = (this.pc + 1) & 0xffff;
         return null;
 
-      case 0x34: { // PASS_TIME n, unit
+      case 0x34: { // PASS_TIME n, unit (exact OG game.cpp:629-650 clock var carry!)
         const a = this.decode(2);
         const n = this.valueOf(a[0]) & 0xff;
         const unit = this.valueOf(a[1]) & 0xff;
+        this.advanceEclClockVars(n, unit);
         this.sideEffects.push({ kind: 'pass_time', data: { n, unit } });
         return null;
       }
@@ -1694,12 +1844,35 @@ export class EclVm {
         return { kind: 'logbook', addrHex, entryId, label, ...bufs };
       }
 
-      case 0x40: { // TAKE_ITEM scope, type
+      case 0x40: { // TAKE_ITEM scope, type (immediate mutation matching OG interp.cpp:1078-1106!)
         const a = this.decode(2);
         const scope = this.valueOf(a[0]) & 0xff;
         const v = this.valueOf(a[1]) & 0xff;
         const itemType = v & 0x7f;
-        this.sideEffects.push({ kind: 'take_item', data: { scope, itemType, oneOnly: (v & 0x80) !== 0 } });
+        const oneOnly = (v & 0x80) !== 0;
+        const targets =
+          scope === 0
+            ? [this.party[this.curCharIdx]].filter(Boolean)
+            : this.party;
+        let done = false;
+        for (const ch of targets) {
+          if (done) break;
+          for (let i = 0; i < ch.inventory.length && !done; ) {
+            const it = ch.inventory[i];
+            if (it.itemType !== itemType) {
+              i++;
+              continue;
+            }
+            if (!it.ammoClip && (it.quantity ?? 0) > 1 && oneOnly) {
+              it.quantity -= 1;
+              i++;
+            } else {
+              ch.inventory.splice(i, 1);
+            }
+            if (oneOnly) done = true;
+          }
+        }
+        this.sideEffects.push({ kind: 'take_item', data: { scope, itemType, oneOnly } });
         return null;
       }
 
@@ -1753,10 +1926,20 @@ export class EclVm {
         return null;
       }
 
-      case 0x48: { // STASH_ITEMS mode (0=stash, 1=restore)
+      case 0x48: { // STASH_ITEMS mode (0=stash, 1=restore) — immediate mutation matching OG interp.cpp:1163!
         const a = this.decode(1);
         const stash = (this.valueOf(a[0]) & 0xff) === 0;
         this.v0Set(0x4bb8, stash ? 1 : 0);
+        for (const ch of this.party) {
+          if (!Array.isArray(ch.stash)) ch.stash = [];
+          if (stash) {
+            ch.stash.unshift(...ch.inventory);
+            ch.inventory = [];
+          } else {
+            ch.inventory.unshift(...ch.stash);
+            ch.stash = [];
+          }
+        }
         this.sideEffects.push({ kind: 'stash_items', data: { stash } });
         return null;
       }

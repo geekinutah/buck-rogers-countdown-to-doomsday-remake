@@ -29,13 +29,13 @@ const PORT_BAR_CATALOG: Array<{ match: string; barName: string; isMain: boolean;
     match: 'TYCHO',
     barName: 'CHEZ LUNA',
     isMain: true,
-    rumor: 'Bank of Luna Main Vault compounds 5% interest on every orbital planet transit.',
+    rumor: 'Bank of Luna Main Vault keeps your credits safe across every regional terminal in the solar system.',
   },
   {
     match: 'LUNA',
     barName: 'CHEZ LUNA',
     isMain: true,
-    rumor: 'Bank of Luna Main Vault compounds 5% interest on every orbital planet transit.',
+    rumor: 'Bank of Luna Main Vault keeps your credits safe across every regional terminal in the solar system.',
   },
   {
     match: 'PAVONIS',
@@ -95,7 +95,7 @@ export function resolvePortBranchMeta(portName?: string): {
     portLabel: portName || 'ORBITAL SPACEPORT (SECTOR 6-99)',
     barName: 'CHEZ LUNA',
     isMainBranch: true,
-    rumor: 'Bank of Luna credits accrue 5% interest each time your vessel completes an orbital planet transit.',
+    rumor: 'Bank of Luna credits can be deposited or withdrawn from any spaceport branch.',
   };
 }
 
@@ -157,7 +157,7 @@ export function openSpaceportBankDialog(
               <div class="text-2xl font-black text-amber-200 mt-0.5">${squadCr.toLocaleString()} CR</div>
             </div>
             <div class="rounded-lg bg-slate-900/90 border border-cyan-400/45 p-3.5">
-              <div class="text-[10px] text-cyan-300 uppercase">BANK OF LUNA VAULT (5% TRANSIT INTEREST)</div>
+              <div class="text-[10px] text-cyan-300 uppercase">BANK OF LUNA VAULT (SECURE STORAGE)</div>
               <div class="text-2xl font-black text-cyan-200 mt-0.5">${bankCr.toLocaleString()} CR</div>
             </div>
           </div>

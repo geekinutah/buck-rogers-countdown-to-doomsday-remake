@@ -378,8 +378,8 @@ export function renderLiveSolarSystemView(
             <span id="sol-fuel-val" class="${shipState.fuel < 25 ? 'text-rose-400 font-bold' : 'text-sky-300'}">FUEL ${shipState.fuel}/${shipState.maxFuel}</span>
             <span class="${hullPct < 60 ? 'text-rose-400 font-bold' : 'text-emerald-300'}">HULL ${hullPct}%</span>
           </div>
-          <button id="sol-hunt-warship" type="button" class="px-2.5 py-1 rounded bg-rose-600/25 hover:bg-rose-600/45 border border-rose-400/70 text-rose-200 font-bold cursor-pointer">
-            🎯 HUNT WARSHIP
+          <button id="sol-hunt-warship" type="button" class="dev-only-control hidden px-2.5 py-1 rounded bg-rose-600/25 hover:bg-rose-600/45 border border-rose-400/70 text-rose-200 font-bold cursor-pointer">
+            🎯 HUNT WARSHIP (DEV)
           </button>
           <button id="sol-drydock" type="button" class="px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-200 font-bold cursor-pointer">
             🔧 DRYDOCK

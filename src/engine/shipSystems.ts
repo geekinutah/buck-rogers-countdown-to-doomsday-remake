@@ -755,10 +755,15 @@ export function sellCharacterItem(
   if (!Array.isArray(ch.inventory) || invIndex < 0 || invIndex >= ch.inventory.length) {
     return null;
   }
+  const candidate = ch.inventory[invIndex];
+  // Exact OG gear.cpp:102, 205-210: readied items cannot be sold until unreadied, and sell price is floor(value / 2) with NO minimum floor!
+  if (!candidate || candidate.readied) {
+    return null;
+  }
   const [it] = ch.inventory.splice(invIndex, 1);
   if (!it) return null;
 
-  const unitSell = Math.max(15, Math.floor((it.value || 40) * 0.5));
+  const unitSell = Math.floor(Math.max(0, it.value || 0) * 0.5);
   const stackMult = !it.ammoClip && (it.quantity || 1) > 1 ? Math.floor(it.quantity) : 1;
   const creditsGained = unitSell * stackMult;
   ch.credits = Math.max(0, ch.credits || 0) + creditsGained;

@@ -1155,74 +1155,38 @@ export function openCampScreenDialog(
         return;
       }
 
-      advanceGameTimeEffects(party, 1, 'hours');
-      let healedTotal = 0;
-      let stabilized = 0;
-      for (const ch of party) {
-        if (ch.status === 'Dead') continue;
-        if (ch.status === 'Dying') {
-          ch.status = 'Unconscious';
-          ch.negativeHp = 0;
-          stabilized++;
-        }
-        if (ch.status === 'Okay' || ch.status === 'Unconscious') {
-          const missing = Math.max(0, ch.hpMax - ch.hpCurrent);
-          if (missing > 0) {
-            const gain = Math.min(missing, Math.max(2, Math.ceil(ch.hpMax * 0.25)));
-            ch.hpCurrent += gain;
-            healedTotal += gain;
-            if (ch.status === 'Unconscious' && ch.hpCurrent > 0) {
-              ch.status = 'Okay';
-              stabilized++;
-            }
-          }
-        }
-      }
-      const clips = refillAmmoClips(party);
-      const summary = `Short Rest (1 hr): Restored +${healedTotal} HP${
-        stabilized > 0 ? `, stabilized ${stabilized} operative(s)` : ''
-      }${clips > 0 ? `, replenished ${clips} ammo clip(s)` : ''}.`;
+      // Exact OG rest(n) parity (travel.cpp:150-161): 1-day rest wakes Unconscious -> Okay & heals +1 HP/day.
+      // Never heals Dying/Comatose/Dead and NEVER refills ammo for free!
+      advanceGameTimeEffects(party, 24, 'hours');
+      const restRes = campRestSquad(party, 1);
+      const summary = `Rest (1 Day): Restored +${restRes.healedTotal} HP${
+        restRes.revivedCount > 0 ? `, revived ${restRes.revivedCount} unconscious operative(s)` : ''
+      }. (Visit a Med-Clinic for critical trauma; buy ammo at a Supply Depot.)`;
       activityLog = [{ text: summary, tone: 'heal' as const }, ...activityLog].slice(0, 12);
       cb.onLog(summary, 'info');
-      cb.onToast(`REST 1 HR: +${healedTotal} HP recovered.`);
+      cb.onToast(`REST 1 DAY: +${restRes.healedTotal} HP recovered.`);
       cb.onUpdated();
       render();
     });
 
-    // Tab A: REST 8 HOURS / FULL
+    // Tab A: REST 7 DAYS (OG 1 HP/day pacing, never free ammo or full-revive cheat!)
     dlg.querySelector('#camp-rest-full')?.addEventListener('click', () => {
       if (!ctx.isSafeZone && Math.random() < LONG_REST_AMBUSH_CHANCE) {
-        cb.onLog('PATROL AMBUSH! Hostile forces struck the camp during long rest!', 'hazard');
+        cb.onLog('PATROL AMBUSH! Hostile forces struck the camp during extended rest!', 'hazard');
         cb.onToast('AMBUSH! Hostile patrol discovered the camp!');
         closeDialog();
         cb.onTriggerAmbush();
         return;
       }
 
-      advanceGameTimeEffects(party, 8, 'hours');
-      const baseRest = campRestSquad(party);
-      let extraHealed = 0;
-      for (const ch of party) {
-        if (ch.status === 'Dead') continue;
-        if (ch.status !== 'Okay') {
-          ch.status = 'Okay';
-          ch.negativeHp = 0;
-        }
-        const remaining = Math.max(0, ch.hpMax - ch.hpCurrent);
-        if (remaining > 0) {
-          ch.hpCurrent = ch.hpMax;
-          extraHealed += remaining;
-        }
-        ch.effects = [];
-      }
-      refillAmmoClips(party);
-      const totalHealed = baseRest.healedTotal + extraHealed;
-      const summary = `Full Rest (8 hrs): Squad restored to 100% HP (+${totalHealed} HP)${
-        baseRest.revivedCount > 0 ? `, stabilized ${baseRest.revivedCount} downed operative(s)` : ''
-      }, and refilled all ammo clips.`;
+      advanceGameTimeEffects(party, 168, 'hours');
+      const baseRest = campRestSquad(party, 7);
+      const summary = `Extended Rest (7 Days): Restored +${baseRest.healedTotal} HP (+1 HP/day)${
+        baseRest.revivedCount > 0 ? `, woke ${baseRest.revivedCount} unconscious operative(s)` : ''
+      }.`;
       activityLog = [{ text: summary, tone: 'heal' as const }, ...activityLog].slice(0, 12);
       cb.onLog(summary, 'victory');
-      cb.onToast('FULL REST COMPLETE: Squad at 100% HP & full ammo!');
+      cb.onToast(`REST 7 DAYS: +${baseRest.healedTotal} HP (+1 HP/day).`);
       cb.onUpdated();
       render();
     });

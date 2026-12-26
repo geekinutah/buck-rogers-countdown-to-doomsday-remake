@@ -539,16 +539,12 @@ function buildCrewProfile(c: Character): SpaceCrewProfile {
   };
 }
 
-function computeHelmBonusesForProfile(profile: SpaceCrewProfile | null): {
+function computeHelmBonusesForProfile(_profile: SpaceCrewProfile | null): {
   speedBonus: number;
   evasionBonus: number;
 } {
-  if (!profile) return { speedBonus: 0, evasionBonus: 0 };
-  const isRocketJock = profile.careerId === 1;
-  const pilotTotal = profile.pilotSkill;
-  const speedBonus = pilotTotal >= 65 ? 2 : isRocketJock || pilotTotal >= 25 ? 1 : 0;
-  const evasionBonus = clamp(Math.floor(pilotTotal / 20) + (isRocketJock ? 1 : 0), 0, 4);
-  return { speedBonus, evasionBonus };
+  // Exact OG space_combat.cpp:47-57: ship speed/evasion use base stats + engine boosts - damage only (no passive helm buffs)
+  return { speedBonus: 0, evasionBonus: 0 };
 }
 
 function resolveHelmBonuses(
@@ -1014,22 +1010,21 @@ export function fireShipMount(
 
     const roll = rollDice(1, 20);
     const shooterTag = gunner ? `${gunner.name} (${stationRole.toUpperCase()})` : `${mount.toUpperCase()}`;
-    if (roll >= needed) {
-      // Targeted subsystem 50% accuracy pre-check (+5% per sensor lock bonus point); blinded ships cannot subsystem-lock
-      const targetLockPct = Math.min(80, 50 + lockBonus * 5);
-      const hitSub =
-        !blinded && state.targetSubsystem !== 'Hull' && rollDice(1, 100) <= targetLockPct
-          ? state.targetSubsystem
-          : !blinded && state.targetSubsystem === 'Hull'
-          ? 'Hull'
-          : pickRandomSubsystem(rules);
+    // Exact OG space_combat.cpp:620-640: targeting ANY specific subsystem rolls a 50% pre-check;
+    // failing the targeted lock causes the shot to MISS completely (never falls back to free Hull hit)!
+    const targetedAimPassed = blinded ? true : rollDice(1, 100) <= 50;
+    if (targetedAimPassed && roll >= needed) {
+      const hitSub = !blinded ? state.targetSubsystem : pickRandomSubsystem(rules);
       const report = applyShipDamage(rules, enemy, hitSub, wDef.damage);
       state.log.push({
         text: `${shooterTag} fires ${wDef.name} — HITS ${enemy.name} → ${report}!`,
         tone: 'hit',
       });
     } else {
-      state.log.push({ text: `${shooterTag}'s ${wDef.name} misses ${enemy.name}.`, tone: 'miss' });
+      state.log.push({
+        text: `${shooterTag}'s ${wDef.name} misses ${enemy.name}${!targetedAimPassed ? ' (targeted subsystem lock failed)' : ''}.`,
+        tone: 'miss',
+      });
     }
   }
 
@@ -1177,11 +1172,10 @@ export function maneuverShip(
 
   if (action === 'close') {
     state.range = Math.max(0, state.range - mySpeed);
-    state.partyShip.systems['Fuel'].current = Math.max(0, state.partyShip.systems['Fuel'].current - 2);
+    // Exact OG space_combat.cpp:654-671: combat maneuvers cost 0 fuel!
     markStationActed(state, 'helm');
-    const evadeNote = evasionBonus > 0 ? `, +${evasionBonus} evade` : '';
     state.log.push({
-      text: `${helmLabel} closes on ${enemy.name}${bonusNote}${evadeNote} — Range now ${getRangeBandName(state.range)}.`,
+      text: `${helmLabel} closes on ${enemy.name} — Range now ${getRangeBandName(state.range)}.`,
       tone: 'info',
     });
     return 10;
@@ -1189,15 +1183,14 @@ export function maneuverShip(
 
   if (action === 'withdraw') {
     state.range += mySpeed;
-    state.partyShip.systems['Fuel'].current = Math.max(0, state.partyShip.systems['Fuel'].current - 2);
+    // Exact OG space_combat.cpp:654-671: combat maneuvers cost 0 fuel!
     markStationActed(state, 'helm');
     if (state.range > 8) {
       state.outcome = 'escaped';
       state.log.push({ text: `${helmLabel} breaks sensor lock — safely disengaged from enemy vessel!`, tone: 'victory' });
     } else {
-      const evadeNote = evasionBonus > 0 ? `, +${evasionBonus} evade` : '';
       state.log.push({
-        text: `${helmLabel} withdraws${bonusNote}${evadeNote} — Range now ${getRangeBandName(state.range)}.`,
+        text: `${helmLabel} withdraws — Range now ${getRangeBandName(state.range)}.`,
         tone: 'info',
       });
     }
@@ -1689,9 +1682,11 @@ export function checkSpaceOutcome(state: SpaceCombatState, party?: Character[]):
 
   if (enemy && enemy.systems['Hull'].current <= 0) {
     state.outcome = 'victory';
-    // T1-04 FIX: Guard enemyShip != null when plundering fuel
+    // Exact OG space_combat.cpp:1395-1410 fuel plunder: (((2d4 + 7) * enemyFuel) >> 4) + 1d16
+    const enemyFuel = enemy.systems['Fuel']?.current ?? 0;
+    const rawPlunder = (((rollDice(2, 4) + 7) * enemyFuel) >> 4) + rollDice(1, 16);
     const plunderFuel = Math.min(
-      Math.floor((enemy.systems['Fuel']?.current ?? 0) * 0.5),
+      rawPlunder,
       state.partyShip.systems['Fuel'].max - state.partyShip.systems['Fuel'].current
     );
     if (plunderFuel > 0) {
@@ -1704,17 +1699,18 @@ export function checkSpaceOutcome(state: SpaceCombatState, party?: Character[]):
     });
   } else if (state.partyShip.systems['Hull'].current <= 0) {
     state.outcome = 'defeat';
-    // Safely incapacitate non-dead crew so emergency-jump/retry never softlocks
+    // Exact OG space_combat.cpp:497, 575-591: Hull reaching 0 deals lethal 5d20 + hpMax crew_hit!
     for (const member of crew) {
       if (member.status !== 'Dead') {
+        const blast = rollDice(5, 20) + member.hpMax;
         member.hpCurrent = 0;
-        member.negativeHp = 0;
-        member.status = 'Unconscious';
+        member.negativeHp = Math.max(30, blast);
+        member.status = 'Dead';
       }
     }
     refreshHelmPilotStatus(state, crew, false);
     state.log.push({
-      text: 'YOUR VESSEL HAS BEEN DESTROYED! Crew incapacitated — emergency jump initiated.',
+      text: 'YOUR VESSEL HAS BEEN DESTROYED! Catastrophic hull breach — all hands lost. Reload a saved slot.',
       tone: 'hazard',
     });
   } else if (crew.length > 0 && crew.every((c) => !isLivingOperative(c))) {
@@ -1751,20 +1747,13 @@ export function runPostSpaceShipRepair(
   const healthyCrew = party.filter(isHealthyOperative);
   if (healthyCrew.length === 0) return entries;
 
+  // Exact OG space_combat.cpp:1357-1410: only the exact subsystem repair skill (DS:0572[i])
+  // may attempt repair, and break immediately after the FIRST successful repair per subsystem!
   const isRepairCapable = (c: Character, specificSkillId: number | null): boolean =>
-    c.careerId === 4 ||
-    (c.skills[6] ?? 0) > 0 || // Jury-Rig #6
-    (c.skills[1] ?? 0) > 0 || // Repair Electrical #1
-    (specificSkillId !== null && (c.skills[specificSkillId] ?? 0) > 0);
+    specificSkillId !== null && getSkillTotal(rules, c, specificSkillId) > 0;
 
-  const getRepairRollTotal = (c: Character, specificSkillId: number | null): number => {
-    const specificTotal = specificSkillId !== null ? getSkillTotal(rules, c, specificSkillId) : 0;
-    const generalRepair = Math.max(getSkillTotal(rules, c, 6), getSkillTotal(rules, c, 1));
-    if (specificTotal > 0) return specificTotal;
-    if (generalRepair > 0) return Math.floor(generalRepair * 0.85);
-    if (c.careerId === 4) return Math.max(25, (c.abilities[6] ?? 12) + 15);
-    return 0;
-  };
+  const getRepairRollTotal = (c: Character, specificSkillId: number | null): number =>
+    specificSkillId !== null ? getSkillTotal(rules, c, specificSkillId) : 0;
 
   // Repairable subsystems (Fuel is never repaired, matching ovl5 +0x0CFE i != 4)
   const repairableSubsystems: Array<{ subsystem: ShipSubsystem; index: number }> = [
@@ -1800,6 +1789,7 @@ export function runPostSpaceShipRepair(
           subsystem,
           pointsRepaired,
         });
+        break; // Exact OG space_combat.cpp:1375 — max 1 repair roll succeeds per subsystem per fight!
       }
     }
   }

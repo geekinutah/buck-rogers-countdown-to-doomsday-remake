@@ -12,6 +12,7 @@ import type {
 } from './engine/types';
 import {
   createDefaultNeoSquad,
+  createNewCharacter,
   divvyCredits,
   evaluateSkillCheck,
   getSkillTotal,
@@ -122,6 +123,7 @@ import {
   type HubLocation,
   listSaveSlots,
   loadCampaignSlot,
+  PICTURE_KEY_VIDEO_MAP,
   resolveObjectiveMonsters,
   saveCampaignSlot,
   SECTOR_OBJECTIVES,
@@ -292,6 +294,12 @@ class BuckRogersRemakeApp {
   private activeBoardingContext: { shipName: string; profile: BoardingDeckProfile } | null = null;
   private shipBoardingState: ShipBoardingState | null = null;
   private eclVm: EclVm | null = null;
+  private eclVmDriven = true;
+  private eclVmBusy = false;
+  private pendingEclVmCombat = false;
+  private pendingEclVmSpaceCombat = false;
+  private pendingEclVmLoot: { credits: number; itemTypes: number[] } | null = null;
+  private eclVmActivePictureKey: string | null = null;
   private coreReactorCountdown: number | null = null;
   private psycheCountdown: number | null = null;
   private cancelActiveEscortMarch: (() => void) | null = null;
@@ -867,6 +875,12 @@ class BuckRogersRemakeApp {
     this.shipBoardingState = null;
     this.cancelActiveEscortMarch?.();
     this.cancelActiveEscortMarch = null;
+    this.eclVm = null;
+    this.eclVmBusy = false;
+    this.pendingEclVmCombat = false;
+    this.pendingEclVmSpaceCombat = false;
+    this.pendingEclVmLoot = null;
+    this.eclVmActivePictureKey = null;
     this.coreReactorCountdown = null;
     this.psycheCountdown = null;
     this.initOrSyncEclVm(1, 16);
@@ -1093,7 +1107,7 @@ class BuckRogersRemakeApp {
     });
   }
 
-  private openSpaceportDistrictsModal(portName?: string, flavor?: string): void {
+  private openSpaceportDistrictsModal(portName?: string, flavor?: string, onClose?: () => void): void {
     openSpaceportDistrictsDialog(
       this.bundle,
       this.party,
@@ -1104,6 +1118,7 @@ class BuckRogersRemakeApp {
         },
         onOpenDrydock: () => this.openDrydockModal(),
         onOpenBankOfLuna: (pn) => this.openSpaceportBankModal(pn ?? portName),
+        onClose,
         onLog: (msg, tone) => this.appendLog(msg, tone),
         onToast: (msg) => this.showToast(msg),
       },
@@ -1572,6 +1587,18 @@ class BuckRogersRemakeApp {
       this.exploration.y = 6;
       this.exploration.facing = 0;
       markVisibleExplored(this.exploration);
+      // Fast-forward live EclVm through ECL1_B16 init briefing yields so ALL 1990 script flags match byte-for-byte!
+      const vm = this.initOrSyncEclVm();
+      if (vm) {
+        let y = vm.enterBlock(1, 16);
+        let guard = 0;
+        while (y.kind === 'wait' && guard++ < 25) {
+          y = vm.resumeWait();
+        }
+        vm.setPosition(5, 6, 0);
+        this.eclVmBusy = false;
+        this.eclVmActivePictureKey = null;
+      }
       this.appendLog(
         skipped
           ? 'Opening briefing skipped. Squad escorted out of Lecture Hall to Chicagorg Courtyard (5, 6) facing North.'
@@ -2090,6 +2117,41 @@ class BuckRogersRemakeApp {
 
     this.switchMode('explore_3d');
     this.saveToSlot(0, true);
+    this.eclVmBusy = false;
+    this.pendingEclVmCombat = false;
+    this.pendingEclVmSpaceCombat = false;
+    this.pendingEclVmLoot = null;
+    this.eclVmActivePictureKey = null;
+
+    if (this.eclVmDriven) {
+      const vm = this.initOrSyncEclVm();
+      if (vm) {
+        // Seed authentic OG ship-boarding variables before entering ECL3_B52
+        if (eclKey === 'ECL3_B52' && this.shipBoardingState?.active) {
+          const shipClassId = this.shipBoardingState.profile.shipClassIndex;
+          vm.setVar0(0x4c61, shipClassId);
+          vm.setVar0(0x4d7c, 1);
+          vm.setVar0(0x4d70, this.shipBoardingState.enemyControlDown ? 0 : 50);
+          vm.setVar0(0x4d76, this.shipBoardingState.enemyEnginesDown ? 0 : 50);
+        }
+        // ECL1_B16 initial boot is driven by the Flow intro briefing (which fast-forwards EclVm on finish)
+        if (eclKey === 'ECL1_B16' && !this.ecl1BriefingPlayed) {
+          vm.eclFile = 1;
+          vm.loadBlock(16, true);
+          vm.setPosition(this.exploration.x, this.exploration.y, this.exploration.facing);
+          this.refreshHud();
+          return;
+        }
+        // Enter the real 1990 ECL bytecode block natively!
+        const y = vm.enterBlock(this.exploration.sector.dataSet, this.exploration.sector.blockId);
+        if (eclKey === 'ECL6_B98') {
+          this.coreReactorCountdown = vm.getVar0(0x4ccc) || 42;
+        }
+        this.handleLiveEclVmYield(y);
+        return;
+      }
+    }
+
     if (eclKey === 'ECL2_B32') {
       this.derelictState.deck = inferDerelictDeckFromCoords(this.exploration.x, this.exploration.y, 2);
       if (!this.derelictState.introPlayed) {
@@ -2159,12 +2221,268 @@ class BuckRogersRemakeApp {
     return this.eclVm;
   }
 
+  private openEclVmInputModal(
+    kind: 'number' | 'text',
+    title: string,
+    promptText: string,
+    onSubmit: (val: string) => void
+  ): void {
+    document.querySelector('#ecl-vm-input-dialog')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'ecl-vm-input-dialog';
+    dlg.className =
+      'fixed inset-0 m-auto w-[min(92vw,460px)] rounded-xl bg-slate-950 text-slate-100 border-2 border-amber-400/80 shadow-2xl shadow-amber-500/20 p-5 font-mono backdrop:bg-slate-950/80';
+    dlg.innerHTML = `
+      <form method="dialog" class="space-y-4">
+        <div class="space-y-1">
+          <div class="text-[10px] tracking-[0.26em] text-sky-300 uppercase">${title}</div>
+          <p class="text-sm text-amber-200 leading-relaxed">${promptText}</p>
+        </div>
+        <input
+          id="ecl-vm-inp"
+          type="${kind === 'number' ? 'number' : 'text'}"
+          ${kind === 'number' ? 'min="0" max="999999" value="25"' : 'maxlength="32" placeholder="Enter response..."'}
+          autofocus
+          class="w-full rounded-lg bg-slate-900 border border-sky-400/60 focus:border-amber-400 px-3 py-2 text-base text-white outline-none"
+        />
+        <div class="flex justify-end gap-2">
+          <button id="ecl-vm-cancel" type="button" class="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs text-slate-200 cursor-pointer">CANCEL</button>
+          <button id="ecl-vm-ok" type="submit" class="px-4 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase cursor-pointer">CONFIRM [ENTER]</button>
+        </div>
+      </form>
+    `;
+    let submitted = false;
+    const finish = (raw: string) => {
+      if (submitted) return;
+      submitted = true;
+      dlg.close();
+      dlg.remove();
+      onSubmit(raw);
+    };
+    dlg.querySelector('form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = dlg.querySelector<HTMLInputElement>('#ecl-vm-inp');
+      finish(inp?.value ?? (kind === 'number' ? '0' : ''));
+    });
+    dlg.querySelector('#ecl-vm-cancel')?.addEventListener('click', () => {
+      finish(kind === 'number' ? '0' : '');
+    });
+    dlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      finish(kind === 'number' ? '0' : '');
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  private applyEclVmSideEffects(y: EclVmYield): void {
+    const vm = this.eclVm;
+    if (!vm) return;
+
+    for (const eff of y.sideEffects) {
+      switch (eff.kind) {
+        case 'load_ecl': {
+          const nextKey = String(eff.data.eclKey ?? vm.eclKey);
+          if (this.exploration && this.exploration.sector.eclKey !== nextKey) {
+            const loaded = loadSector(this.bundle, nextKey, this.doorMutations);
+            this.exploration = loaded;
+            const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
+            if (sel) sel.value = nextKey;
+            this.audio.setVacuumMode(loaded.sector.isZeroG);
+            this.unlockSectorLogbook(nextKey);
+            this.appendLog(`SECTOR TRANSITION → ${loaded.sector.label}`, 'info');
+          }
+          break;
+        }
+        case 'load_geo': {
+          if (vm.activeGeo && this.exploration) {
+            this.exploration.geo = vm.activeGeo;
+          }
+          break;
+        }
+        case 'picture': {
+          const pid = Number(eff.data.pictureId ?? 255);
+          if (pid === 255) {
+            this.eclVmActivePictureKey = null;
+          } else {
+            const bigKey = `BIGPIC${vm.eclFile}.DAX#${pid}`;
+            const picKey = `PIC${vm.eclFile}.DAX#${pid}`;
+            this.eclVmActivePictureKey =
+              pid >= 110 || PICTURE_KEY_VIDEO_MAP[bigKey] ? bigKey : picKey;
+          }
+          break;
+        }
+        case 'sprite_start': {
+          const spriteId = Number(eff.data.spriteId ?? 0);
+          const dist = Math.max(0, Math.min(2, Number(eff.data.dist ?? 1)));
+          const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
+            (e) => (e.sprite_key && e.sprite_key.endsWith(`#${spriteId}`)) || e.sprite_id === spriteId
+          );
+          if (enc && enc.canonical_sprite && this.corridorRenderer) {
+            this.corridorRenderer.setCorridorSprite(
+              enc.canonical_sprite,
+              enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${spriteId}`,
+              dist,
+              false,
+              enc.sprite_key ?? `SPRIT #${spriteId}`
+            );
+          }
+          break;
+        }
+        case 'sprite_advance': {
+          const dist = Math.max(0, Math.min(2, Number(eff.data.dist ?? 0)));
+          const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
+            (e) => e.sprite_id === vm.sprite.spriteId
+          );
+          if (enc && enc.canonical_sprite && this.corridorRenderer) {
+            this.corridorRenderer.setCorridorSprite(
+              enc.canonical_sprite,
+              enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${vm.sprite.spriteId}`,
+              dist,
+              true,
+              enc.sprite_key ?? `SPRIT #${vm.sprite.spriteId}`
+            );
+          }
+          break;
+        }
+        case 'sound': {
+          const soundId = Number(eff.data.soundId ?? 10);
+          this.audio.playSfx(soundId, 0);
+          break;
+        }
+        case 'pass_time': {
+          const n = Math.max(1, Number(eff.data.n ?? 1));
+          const unit = Number(eff.data.unit ?? 1);
+          const mins = unit === 4 ? n * 1440 : unit === 3 ? n * 60 : unit === 2 ? n * 10 : n;
+          advanceGameClock(this.gameClock, mins);
+          break;
+        }
+        case 'give_xp': {
+          const scope = Number(eff.data.scope ?? 1);
+          const amount = Math.max(0, Number(eff.data.amount ?? 0));
+          if (amount > 0) {
+            if (scope) {
+              this.awardLivingPartyXp(amount);
+            } else {
+              const target = this.party[vm.getCurrentCharIndex()];
+              if (target && target.status !== 'Dead') target.xp += amount;
+            }
+            this.appendLog(`AWARDED +${amount} XP!`, 'victory');
+          }
+          break;
+        }
+        case 'treasure': {
+          // Exact OG interp.cpp:744-765 & combat_after.cpp:54-62:
+          // TREASURE queues credits/ITEM0 IDs into the booty pool; never pay out prematurely on WAIT/MENU/YES_NO!
+          // Booty is awarded ONLY on winning COMBAT (or immediately if COMBAT executes with 0 monsters).
+          break;
+        }
+        case 'add_npc': {
+          const npcId = Number(eff.data.npcId ?? 0);
+          if (npcId > 0 && this.party.length < 8) {
+            const mon = this.bundle.monsters.find((m) => m.id === npcId);
+            if (mon) {
+              const npcChar = createNewCharacter(this.bundle.rules, this.bundle.items, {
+                name: mon.name.slice(0, 15),
+                gender: 'male',
+                raceId: 1,
+                careerId: 3,
+                hpMaxOverride: Math.max(8, mon.hpMax || 18),
+              });
+              npcChar.isNpc = true;
+              npcChar.side = 0;
+              npcChar.uid = `npc_${npcId}_${Date.now()}`;
+              this.party.push(npcChar);
+              vm.setParty(this.party);
+              vm.setCurrentCharIndex(this.party.length - 1);
+              this.appendLog(`ADD_NPC: ${npcChar.name} joined your squad!`, 'victory');
+              this.showToast(`${npcChar.name} joined your squad!`);
+            }
+          }
+          break;
+        }
+        case 'remove_char': {
+          const idx = Number(eff.data.charIndex ?? vm.getCurrentCharIndex());
+          if (idx >= 0 && idx < this.party.length && this.party.length > 1) {
+            const [removed] = this.party.splice(idx, 1);
+            vm.setParty(this.party);
+            if (removed) {
+              this.appendLog(`${removed.name} departed from the squad.`, 'info');
+            }
+          }
+          break;
+        }
+        case 'skill_check': {
+          if (!eff.data.quiet) {
+            const skillId = Number(eff.data.skillId ?? 0);
+            const tier = Number(eff.data.tier ?? 0);
+            const bestIdx = Number(eff.data.bestIdx ?? 0);
+            const sName = this.bundle.rules.skills.find((s) => s.id === skillId)?.name ?? `Skill #${skillId}`;
+            const actor = this.party[bestIdx]?.name ?? 'Squad';
+            this.appendLog(
+              `SKILL CHECK (${sName}): ${actor} — ${tier >= 2 ? 'SUCCESS' : 'FAILED'}`,
+              tier >= 2 ? 'victory' : 'miss'
+            );
+          }
+          break;
+        }
+        case 'stash_items': {
+          // Inventory already mutated synchronously inside EclVm opcode 0x48
+          if (eff.data.stash) {
+            this.appendLog('SECURITY DETENTION: Squad equipment confiscated into locker!', 'hazard');
+          } else {
+            this.appendLog('EQUIPMENT RECOVERED: Restored items from stash!', 'victory');
+          }
+          break;
+        }
+        case 'take_item': {
+          // Inventory already mutated synchronously inside EclVm opcode 0x40
+          break;
+        }
+        case 'damage': {
+          const totalDmg = Number(eff.data.totalDmg ?? 0);
+          if (totalDmg > 0) {
+            this.audio.playSfx(9, 0);
+            this.appendLog(`HAZARD DAMAGE: Squad took ${totalDmg} HP damage!`, 'hazard');
+          }
+          break;
+        }
+        case 'set_mode': {
+          const m = Number(eff.data.mode ?? 4);
+          if (m === 9 && vm.eclKey === 'ECL2_B34') {
+            // Space Navigation mode -> Solar System Map
+            this.eclVmBusy = false;
+            this.openHub('solar_map');
+          } else if (m === 3 && (vm.eclKey === 'ECL4_B64' || vm.eclKey === 'ECL5_B80')) {
+            this.eclVmBusy = false;
+            this.openHub(vm.eclKey === 'ECL4_B64' ? 'mars_overland' : 'venus_overland');
+          } else if (m === 10 && vm.eclKey === 'ECL2_B34') {
+            this.eclVmBusy = false;
+            this.openHub('salvation_hub');
+          }
+          break;
+        }
+        case 'logbook': {
+          const entryId = Number(eff.data.entryId ?? 0);
+          if (entryId > 0) {
+            unlockLogbookEntries(this.unlockedLogbookIds, [entryId]);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+
   private handleLiveEclVmYield(y: EclVmYield): void {
     const vm = this.eclVm;
     if (!vm) return;
 
-    // Live-sync GEO map swaps (e.g., ECL3_B50 GEO 50 <-> GEO 51) & coords into 3D renderer
-    if (vm.activeGeo && this.exploration && this.exploration.sector.geoId !== vm.geoId) {
+    this.applyEclVmSideEffects(y);
+
+    // Live-sync active GEO map, sector coords, facing & authentic OG countdown vars into 3D renderer & HUD
+    if (vm.activeGeo && this.exploration && this.exploration.geo !== vm.activeGeo) {
       this.exploration.geo = vm.activeGeo;
     }
     if (this.exploration) {
@@ -2172,26 +2490,71 @@ class BuckRogersRemakeApp {
       this.exploration.y = Math.max(0, Math.min(15, vm.y));
       this.exploration.facing = vm.getDirection();
       markVisibleExplored(this.exploration);
+
+      // Sync authentic OG countdown variables straight out of EclVm memory!
+      if (vm.eclKey === 'ECL6_B98') {
+        const c = vm.getVar0(0x4ccc);
+        if (c > 0) this.coreReactorCountdown = c;
+      } else if (vm.eclKey === 'ECL2_B32') {
+        this.derelictState.deck = inferDerelictDeckFromCoords(
+          this.exploration.x,
+          this.exploration.y,
+          this.derelictState.deck
+        );
+      }
       this.refreshHud();
     }
 
-    const lines = y.textBuffer.map((chunk) => {
-      const existing = this.bundle.dialogueLineById.get(chunk.lineId);
-      if (existing && existing.text) return existing;
+    // Coalesce consecutive PRINT fragments (clear === false) into crisp spoken/displayed lines
+    const coalesced: Array<{
+      lineId: string;
+      eclKey: string;
+      addrHex: string;
+      text: string;
+      hasDynamicFragment: boolean;
+    }> = [];
+    for (const chunk of y.textBuffer) {
+      const prev = coalesced[coalesced.length - 1];
+      if (!chunk.clear && prev) {
+        const needsSpace =
+          prev.text.length > 0 &&
+          !prev.text.endsWith(' ') &&
+          !chunk.text.startsWith(' ') &&
+          !/^[.,!?;:'")]/.test(chunk.text);
+        prev.text = `${prev.text}${needsSpace ? ' ' : ''}${chunk.text}`;
+        if (!chunk.isLiteral) prev.hasDynamicFragment = true;
+      } else {
+        coalesced.push({
+          lineId: chunk.lineId,
+          eclKey: chunk.eclKey,
+          addrHex: chunk.addrHex,
+          text: chunk.text,
+          hasDynamicFragment: !chunk.isLiteral,
+        });
+      }
+    }
+
+    const lines = coalesced.map((entry) => {
+      const existing = this.bundle.dialogueLineById.get(entry.lineId);
+      if (existing && existing.text) {
+        return entry.hasDynamicFragment
+          ? { ...existing, text: entry.text }
+          : existing;
+      }
       return {
-        id: chunk.lineId,
-        ecl: chunk.eclKey,
-        addr: chunk.addrHex,
+        id: entry.lineId,
+        ecl: entry.eclKey,
+        addr: entry.addrHex,
         op: 'PRINT_CLEAR' as const,
         text_kind: 'literal' as const,
-        text: chunk.text,
+        text: entry.text,
         picture: null,
         picture_keys: [] as string[],
         picture_load_id: null,
         picture_load_ids: [] as string[],
         entry_vectors: [] as string[],
         sprite_id: null,
-        word_count: chunk.text.split(/\s+/).length,
+        word_count: entry.text.split(/\s+/).length,
         speaker: 'NARRATOR',
         voice: 'narrator' as const,
         confidence: 'high' as const,
@@ -2199,17 +2562,37 @@ class BuckRogersRemakeApp {
       };
     });
 
+    if (y.kind === 'idle') {
+      this.eclVmBusy = false;
+      if (lines.length > 0) {
+        for (const l of lines) {
+          if (l.text) this.appendLog(l.text, 'info');
+        }
+      }
+      this.corridorRenderer?.clearCorridorSprite();
+      this.saveToSlot(0, true);
+      this.refreshHud();
+      return;
+    }
+
+    this.eclVmBusy = true;
+
     const dispatchAfterText = () => {
       if (y.kind === 'wait') {
         this.handleLiveEclVmYield(vm.resumeWait());
       } else if (y.kind === 'menu') {
+        // On ECL2_B34 / ECL6_B99 hub menus, if the UI already switched to a rich hub, don't trap with modal
+        if (this.hubLocation !== 'explore_3d') {
+          this.eclVmBusy = false;
+          return;
+        }
         openExplorationChoiceDialog(
           {
             id: `vm_menu_${y.addrHex}`,
-            title: `${vm.eclKey} // ECL MENU`,
+            title: `${this.exploration.sector.label} // ${y.isActionMenu ? 'TACTICAL ACTION' : 'OPTIONS'}`,
             subtitle: `(${vm.x}, ${vm.y})`,
             badgeLabel: y.isActionMenu ? 'ACTION' : 'MENU',
-            promptText: y.prompt || 'Choose an option:',
+            promptText: y.prompt || lines[lines.length - 1]?.text || 'Choose an option:',
             options: y.items.map((lbl, idx) => ({
               id: `m_${idx}`,
               label: lbl,
@@ -2226,7 +2609,7 @@ class BuckRogersRemakeApp {
         openExplorationChoiceDialog(
           {
             id: `vm_yn_${y.addrHex}`,
-            title: `${vm.eclKey} // CONFIRM`,
+            title: `${this.exploration.sector.label} // DECISION`,
             subtitle: `(${vm.x}, ${vm.y})`,
             badgeLabel: 'YES / NO',
             promptText: lines[lines.length - 1]?.text ?? 'Proceed?',
@@ -2239,34 +2622,140 @@ class BuckRogersRemakeApp {
             this.handleLiveEclVmYield(vm.resumeYesNo(ans.id === 'yes'));
           }
         );
+      } else if (y.kind === 'input_number') {
+        this.openEclVmInputModal(
+          'number',
+          `${this.exploration.sector.label} // NUMERIC INPUT`,
+          lines[lines.length - 1]?.text ?? 'Enter a number:',
+          (raw) => {
+            const parsed = Math.max(0, Math.min(999999, parseInt(raw, 10) || 0));
+            this.handleLiveEclVmYield(vm.resumeInputNumber(parsed));
+          }
+        );
+      } else if (y.kind === 'input_string') {
+        this.openEclVmInputModal(
+          'text',
+          `${this.exploration.sector.label} // TERMINAL INPUT`,
+          lines[lines.length - 1]?.text ?? 'Enter text:',
+          (raw) => {
+            this.handleLiveEclVmYield(vm.resumeInputString(raw.trim().toUpperCase()));
+          }
+        );
+      } else if (y.kind === 'pick_character') {
+        openExplorationChoiceDialog(
+          {
+            id: `vm_pick_${y.addrHex}`,
+            title: `${this.exploration.sector.label} // SELECT OPERATIVE`,
+            subtitle: `(${vm.x}, ${vm.y})`,
+            badgeLabel: 'SQUAD',
+            promptText: y.prompt || 'Choose an operative:',
+            options: this.party.map((ch, idx) => ({
+              id: `c_${idx}`,
+              label: `${ch.name} (HP ${ch.hpCurrent}/${ch.hpMax} • ${ch.status})`,
+              description: '',
+              tone: idx === 0 ? ('primary' as const) : ('neutral' as const),
+            })),
+          },
+          (ans) => {
+            const idx = Number(ans.id.replace('c_', '')) || 0;
+            this.handleLiveEclVmYield(vm.resumePickCharacter(idx));
+          }
+        );
       } else if (y.kind === 'combat') {
+        const awardBooty = (cr: number, itemIds: number[]) => {
+          if (cr > 0) divvyCredits(this.party, cr);
+          const names: string[] = [];
+          for (const itemId of itemIds) {
+            // Exact OG interp.cpp:749: TREASURE operand is 1-based ITEM0 record id (1..91), NOT itemType!
+            const tmpl = this.bundle.items.templates.find((t) => t.id === itemId);
+            if (tmpl) {
+              const receiver = this.party.find((c) => c.status !== 'Dead' && c.inventory.length < 16);
+              if (receiver) {
+                giveItemSafe(receiver, structuredClone(tmpl));
+                names.push(tmpl.name);
+              }
+            }
+          }
+          if (cr > 0 || names.length > 0) {
+            const parts: string[] = [];
+            if (cr > 0) parts.push(`+${cr} CR`);
+            if (names.length > 0) parts.push(names.join(', '));
+            this.appendLog(`BOOTY RECOVERED: ${parts.join(' • ')}`, 'victory');
+            this.showToast(`Treasure: ${parts.join(' • ')}`);
+          }
+        };
+
+        // Exact OG combat.cpp:40-45: COMBAT with 0 queued monsters skips combat and awards booty directly!
         const roster = y.monsters.flatMap((m) => {
           const tmpl = this.bundle.monsters.find((rec) => rec.id === m.monsterId);
-          return tmpl ? Array.from({ length: Math.min(4, m.count) }, () => tmpl) : [];
+          return tmpl ? Array.from({ length: Math.max(1, m.count) }, () => tmpl) : [];
         });
-        this.startCombatWithMonsters(roster.length > 0 ? roster : this.getSectorDefaultMonsters(), {
-          startDistance: Math.max(1, Math.min(2, y.sprite.currentDist || 1)),
+        if (roster.length === 0) {
+          awardBooty(y.lootCredits, y.lootItemTypes);
+          this.handleLiveEclVmYield(vm.resumeCombat('victory', 0));
+          return;
+        }
+        this.pendingEclVmCombat = true;
+        this.pendingEclVmLoot = { credits: y.lootCredits, itemTypes: [...y.lootItemTypes] };
+        const soloChar = y.solo ? this.party[vm.getCurrentCharIndex()] ?? this.party[0] : null;
+        this.startCombatWithMonsters(roster, {
+          startDistance: Math.max(0, Math.min(2, y.sprite.currentDist || 1)),
+          approachMask: y.sprite.approachMask || undefined,
+          soloChampionUid: soloChar?.uid,
         });
-        vm.resumeCombat('victory');
+      } else if (y.kind === 'space_combat') {
+        const enemies = this.bundle.ships.enemyShips;
+        const chosenIdx = Math.max(0, Math.min(enemies.length - 1, (y.enemyType - 1) % Math.max(1, enemies.length)));
+        const enemy = enemies[chosenIdx] ?? enemies[0];
+        const partyShip = applyShipStateToSpaceCombat(this.shipState, this.bundle.ships.partyShip);
+        this.pendingEclVmSpaceCombat = true;
+        this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
+        this.switchMode('space_combat');
       } else if (y.kind === 'logbook') {
         unlockLogbookEntries(this.unlockedLogbookIds, [y.entryId]);
         this.appendLog(`LOGBOOK ENTRY #${y.entryId} unlocked!`, 'victory');
+        this.showToast(`Logbook Entry #${y.entryId} unlocked!`);
         this.handleLiveEclVmYield(vm.resumeModal());
-      } else if (y.kind === 'shop' || y.kind === 'team_menu') {
+      } else if (y.kind === 'shop') {
+        // Exact OG interp.cpp:1211: block VM execution until the player exits Shop #y.shopId!
+        this.openSpaceportDistrictsModal(
+          `SUPPLY DEPOT — SHOP #${y.shopId}`,
+          'Authentic Gold Box local storefront',
+          () => this.handleLiveEclVmYield(vm.resumeModal())
+        );
+      } else if (y.kind === 'team_menu') {
+        if (y.menuMode === 9) this.handleCampRest();
         this.handleLiveEclVmYield(vm.resumeModal());
+      } else if (y.kind === 'party_lost') {
+        this.eclVmBusy = false;
+        this.appendLog('ALL OPERATIVES INCAPACITATED — Reload a saved game from SAVE / LOAD.', 'hazard');
+        this.showToast('SQUAD LOST — Open SAVE / LOAD to restore a slot.');
       }
     };
 
-    if (lines.length > 0) {
+    // For YES/NO and MENU prompts where the only line is the question itself, pass straight into the choice modal
+    const suppressRedundantOverlay =
+      (y.kind === 'yes_no' || y.kind === 'input_number' || y.kind === 'input_string') &&
+      lines.length === 1 &&
+      !this.eclVmActivePictureKey;
+
+    if (lines.length > 0 && !suppressRedundantOverlay) {
+      const picKey = this.eclVmActivePictureKey;
+      const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
+      const matchedCs = loopVideoUrl
+        ? this.bundle.cutscenes.cutscenes.find((c) => c.output_file && loopVideoUrl.includes(c.output_file.split('/').pop() ?? '__')) ?? null
+        : null;
+      const yieldAddr = 'addrHex' in y ? y.addrHex : '0x0000';
       const beat: ActiveDialogueBeat = {
-        id: `VM_${vm.eclKey}_${y.kind}`,
+        id: `VM_${vm.eclKey}_${yieldAddr}_${y.kind}`,
         ecl: vm.eclKey,
         addr: lines[0].addr,
-        pictureKey: null,
-        pictureKind: 'none',
-        titleOverride: `${vm.eclKey} // NATIVE ECL`,
+        pictureKey: picKey,
+        pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
+        loopVideoUrl,
+        titleOverride: `${this.exploration.sector.label}`,
         lines,
-        matchedCutscene: null,
+        matchedCutscene: matchedCs,
       };
       this.dialogueOverlay.showBeat(
         beat,
@@ -2274,7 +2763,7 @@ class BuckRogersRemakeApp {
         dispatchAfterText,
         dispatchAfterText
       );
-    } else if (y.kind !== 'idle' && y.kind !== 'party_lost') {
+    } else {
       dispatchAfterText();
     }
   }
@@ -3873,11 +4362,6 @@ class BuckRogersRemakeApp {
     if (fuelCost > 0) {
       advanceGameClock(this.gameClock, 3 * 24 * 60);
       const transitHeal = applyTransitRestHealing(this.party, 3);
-      if ((this.campaignFlags.bankOfLunaCredits ?? 0) > 0) {
-        const interest = Math.max(1, Math.round((this.campaignFlags.bankOfLunaCredits ?? 0) * 0.05));
-        this.campaignFlags.bankOfLunaCredits = (this.campaignFlags.bankOfLunaCredits ?? 0) + interest;
-        this.appendLog(`BANK OF LUNA: +${interest.toLocaleString()} CR orbital transit interest accrued.`, 'victory');
-      }
       this.appendLog(
         `Orbital transit ${fromPlanet.toUpperCase()} → ${targetPlanet.toUpperCase()} (-${fuelCost} fuel • +3 days${transitHeal.healedTotal > 0 ? ` • +${transitHeal.healedTotal} HP transit rest` : ''}).`,
         'info'
@@ -3939,13 +4423,18 @@ class BuckRogersRemakeApp {
   private toggleSearchMode(): void {
     this.searchMode = !this.searchMode;
     this.audio.playSfx(10, 0);
+    this.eclVm?.setSearchMode(this.searchMode);
     this.showToast(
       this.searchMode
-        ? 'SEARCH MODE [X]: ON (Scanning corridors for hidden caches & panels)'
+        ? 'SEARCH MODE [X]: ON (10 min/step — scanning corridors for hidden panels & triggers)'
         : 'SEARCH MODE [X]: OFF'
     );
-    if (this.searchMode) {
-      this.runSearchCheck(true);
+    if (this.searchMode && this.mode === 'explore_3d' && this.hubLocation === 'explore_3d') {
+      if (this.eclVmDriven && this.eclVm && !this.eclVmBusy && !this.eclVm.hasPendingYield()) {
+        this.handleLiveEclVmYield(this.eclVm.playerSearch());
+      } else {
+        this.runSearchCheck(true);
+      }
     }
     this.refreshHud();
   }
@@ -4489,6 +4978,29 @@ class BuckRogersRemakeApp {
   private handleExploreMove(forward: boolean): void {
     if (this.encounterRevealLocked) return;
     this.cancelEncounterBeat();
+
+    // Primary Live Gold Box ECL Bytecode VM Driver!
+    if (this.eclVmDriven && this.eclVm) {
+      if (this.eclVmBusy || this.eclVm.hasPendingYield()) return;
+      const vm = this.eclVm;
+      const prevX = vm.x;
+      const prevY = vm.y;
+      const prevEcl = vm.eclKey;
+      const y = vm.playerStep(forward);
+      const moved = vm.x !== prevX || vm.y !== prevY || vm.eclKey !== prevEcl;
+      if (moved) {
+        this.exploration.stepCount += 1;
+        this.corridorRenderer?.triggerLerp(forward ? 'forward' : 'backward');
+        this.audio.playSfx(10, forward ? -0.15 : 0.15);
+      } else if (y.kind === 'idle' && y.textBuffer.length === 0) {
+        this.corridorRenderer?.triggerLerp('bump');
+        this.audio.playSfx(9, 0);
+        this.appendLog('Blocked by solid bulkhead.', 'miss');
+      }
+      this.handleLiveEclVmYield(y);
+      return;
+    }
+
     const res = stepParty(this.bundle, this.exploration, forward, this.unlockedDoorZones);
     if (!res.moved) {
       this.corridorRenderer?.triggerLerp('bump');
@@ -4964,8 +5476,14 @@ class BuckRogersRemakeApp {
 
   private handleExploreTurn(delta: -1 | 1): void {
     if (this.encounterRevealLocked) return;
+    if (this.eclVmDriven && (this.eclVmBusy || this.eclVm?.hasPendingYield())) return;
     this.cancelEncounterBeat();
-    this.exploration.facing = ((this.exploration.facing + delta + 4) % 4) as Direction;
+    if (this.eclVmDriven && this.eclVm) {
+      this.eclVm.playerTurn(delta);
+      this.exploration.facing = this.eclVm.getDirection();
+    } else {
+      this.exploration.facing = ((this.exploration.facing + delta + 4) % 4) as Direction;
+    }
     markVisibleExplored(this.exploration);
     this.corridorRenderer?.triggerLerp(delta < 0 ? 'turnLeft' : 'turnRight');
     this.audio.playSfx(10, delta * 0.45);
@@ -5435,18 +5953,50 @@ class BuckRogersRemakeApp {
         won = true;
         this.campaignFlags.totalCombatsWon += 1;
         divvyCredits(this.party, this.combat.creditsEarned);
-        const xpShare = Math.floor(this.combat.xpEarned / Math.max(1, this.party.length));
-        for (const ch of this.party) {
-          if (ch.status !== 'Dead') ch.xp += xpShare;
+        // Exact OG combat_rules.cpp:181-189: divide XP by active ('Okay') party members and award ONLY to active members!
+        const activeMembers = this.party.filter((c) => c.status === 'Okay');
+        const xpShare = Math.floor(this.combat.xpEarned / Math.max(1, activeMembers.length));
+        for (const ch of activeMembers) {
+          ch.xp += xpShare;
         }
       }
     }
     const completedObj = won ? this.pendingObjectiveAfterCombat : null;
     const completedAux = won ? this.pendingAuxAfterCombat : null;
     const abandonedAux = !won ? this.pendingAuxAfterCombat : null;
+    const wasVmCombat = this.pendingEclVmCombat;
+    const vmLoot = this.pendingEclVmLoot;
+    const combatOutcome: 'victory' | 'fled' | 'defeat' =
+      this.combat?.outcome === 'victory'
+        ? 'victory'
+        : this.combat?.outcome === 'defeat'
+        ? 'defeat'
+        : 'fled';
+    const defeatedEnemies = this.combat
+      ? this.combat.combatants.filter((c) => c.character.side === 1 && c.character.status !== 'Okay').length
+      : 0;
     this.pendingObjectiveAfterCombat = null;
     this.pendingAuxAfterCombat = null;
+    this.pendingEclVmCombat = false;
+    this.pendingEclVmLoot = null;
     this.combat = null;
+
+    if (wasVmCombat && this.eclVm) {
+      if (won && vmLoot) {
+        if (vmLoot.credits > 0) divvyCredits(this.party, vmLoot.credits);
+        for (const itemId of vmLoot.itemTypes) {
+          // Exact OG interp.cpp:749: 1-based ITEM0 record id
+          const tmpl = this.bundle.items.templates.find((t) => t.id === itemId);
+          if (tmpl) {
+            const receiver = this.party.find((c) => c.status !== 'Dead' && c.inventory.length < 16);
+            if (receiver) giveItemSafe(receiver, structuredClone(tmpl));
+          }
+        }
+      }
+      this.switchMode('explore_3d');
+      this.handleLiveEclVmYield(this.eclVm.resumeCombat(combatOutcome, defeatedEnemies));
+      return;
+    }
     if (!won) {
       this.ensureGearRestoredIfConfiscated('retreat');
     }
@@ -5849,28 +6399,18 @@ class BuckRogersRemakeApp {
         </div>
         <div class="flex flex-wrap items-center gap-2">
           ${
-            nearbyObj
-              ? `<button id="ctl-trigger-obj" type="button" class="px-3.5 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black tracking-wide shadow-lg shadow-emerald-500/30 animate-pulse cursor-pointer">★ ${nearbyObj.actionButtonLabel} [ENTER]</button>`
+            devOn && nearbyObj
+              ? `<button id="ctl-trigger-obj" type="button" class="px-3.5 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black tracking-wide shadow-lg shadow-emerald-500/30 animate-pulse cursor-pointer">★ ${nearbyObj.actionButtonLabel} [DEV]</button>`
               : ''
           }
           ${
-            returnHub
-              ? `<button id="ctl-return-hub" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">↑ RETURN TO ${returnHub === 'salvation_hub' ? 'SALVATION' : returnHub === 'mars_overland' ? 'MARS MAP' : returnHub === 'venus_overland' ? 'VENUS MAP' : 'ORBIT'}</button>`
+            devOn && returnHub
+              ? `<button id="ctl-return-hub" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">↑ RETURN TO ${returnHub === 'salvation_hub' ? 'SALVATION' : returnHub === 'mars_overland' ? 'MARS MAP' : returnHub === 'venus_overland' ? 'VENUS MAP' : 'ORBIT'} [DEV]</button>`
               : ''
           }
           ${
-            hasUnsolvedPasscode && sectorPasscode
-              ? `<button id="ctl-passcode" type="button" class="px-2.5 py-1.5 rounded bg-cyan-500/25 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">⌨ PASSCODE TERMINAL</button>`
-              : ''
-          }
-          ${
-            this.exploration.sector.eclKey === 'ECL2_B35' && this.exploration.x === 9 && this.exploration.y === 4 && this.psycheCountdown === null && !this.campaignFlags.psycheAsteroidDestroyed
-              ? `<button id="ctl-psyche-bomb" type="button" class="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer animate-pulse">💥 SET EXPLOSIVES TIMER</button>`
-              : ''
-          }
-          ${
-            this.exploration.sector.eclKey === 'ECL2_B35' && this.exploration.x === 0 && this.exploration.y === 6
-              ? `<button id="ctl-psyche-airlock" type="button" class="px-3 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">🚀 RETREAT TO SHIP</button>`
+            devOn && hasUnsolvedPasscode && sectorPasscode
+              ? `<button id="ctl-passcode" type="button" class="px-2.5 py-1.5 rounded bg-cyan-500/25 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">⌨ PASSCODE [DEV]</button>`
               : ''
           }
           ${
@@ -5880,15 +6420,16 @@ class BuckRogersRemakeApp {
               : ''
           }
           ${
-            this.exploration.sector.eclKey === 'ECL2_B32' ||
-            this.exploration.sector.eclKey === 'ECL3_B50' ||
-            this.exploration.sector.eclKey === 'ECL4_B66'
-              ? `<button id="ctl-solo-duel" type="button" class="px-2.5 py-1.5 rounded bg-rose-900/80 hover:bg-rose-800 border border-rose-400/70 text-rose-100 font-bold cursor-pointer">⚔ SOLO DUEL</button>`
+            devOn &&
+            (this.exploration.sector.eclKey === 'ECL2_B32' ||
+              this.exploration.sector.eclKey === 'ECL3_B50' ||
+              this.exploration.sector.eclKey === 'ECL4_B66')
+              ? `<button id="ctl-solo-duel" type="button" class="px-2.5 py-1.5 rounded bg-rose-900/80 hover:bg-rose-800 border border-rose-400/70 text-rose-100 font-bold cursor-pointer">⚔ SOLO DUEL [DEV]</button>`
               : ''
           }
           ${
-            isPartyGearConfiscated(this.party)
-              ? `<button id="ctl-recover-stash" type="button" class="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer">🔓 RECOVER STASH</button>`
+            devOn && isPartyGearConfiscated(this.party)
+              ? `<button id="ctl-recover-stash" type="button" class="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer">🔓 RECOVER STASH [DEV]</button>`
               : ''
           }
           ${
@@ -6321,6 +6862,18 @@ class BuckRogersRemakeApp {
           this.pendingTransitArrive = null;
           const aux = this.pendingAuxAfterSpaceCombat;
           this.pendingAuxAfterSpaceCombat = null;
+          if (this.pendingEclVmSpaceCombat && this.eclVm) {
+            this.pendingEclVmSpaceCombat = false;
+            this.switchMode('explore_3d');
+            this.handleLiveEclVmYield(
+              this.eclVm.resumeSpaceCombat({
+                outcome: 'boarded',
+                enemyControlDown,
+                enemyEnginesDown,
+              })
+            );
+            return;
+          }
           const boardCs = this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_SPACE_BOARDING_POD');
           const afterBoardCs = () => {
             if (aux) {
@@ -6362,6 +6915,12 @@ class BuckRogersRemakeApp {
           this.showToast(`HOSTILE VESSEL NEUTRALIZED! +${shipXp} XP, +${shipCr} CR salvaged!`);
           this.appendLog(`Space Patrol Victory! Salvaged ${shipCr} CR and ${shipXp} XP.`, 'victory');
           this.spaceCombat = null;
+          if (this.pendingEclVmSpaceCombat && this.eclVm) {
+            this.pendingEclVmSpaceCombat = false;
+            this.switchMode('explore_3d');
+            this.handleLiveEclVmYield(this.eclVm.resumeSpaceCombat({ outcome: 'victory' }));
+            return;
+          }
           const aux = this.pendingAuxAfterSpaceCombat;
           this.pendingAuxAfterSpaceCombat = null;
           if (aux) {
@@ -6382,6 +6941,14 @@ class BuckRogersRemakeApp {
           );
           const escaped = this.spaceCombat.outcome === 'escaped';
           this.spaceCombat = null;
+          if (this.pendingEclVmSpaceCombat && this.eclVm) {
+            this.pendingEclVmSpaceCombat = false;
+            this.switchMode('explore_3d');
+            this.handleLiveEclVmYield(
+              this.eclVm.resumeSpaceCombat({ outcome: escaped ? 'escaped' : 'defeat' })
+            );
+            return;
+          }
           this.pendingAuxAfterSpaceCombat = null;
           const arrive = escaped ? this.pendingTransitArrive : null;
           this.pendingTransitArrive = null;

@@ -212,10 +212,12 @@ export function openExplorationChoiceDialog(
 
   dialog.addEventListener('keydown', onKeyDown);
 
-  // Guard Escape key: pick neutral/inspect fallback if available, otherwise keep choice active
+  // Guard Escape key: prefer explicit Exit/Leave/No/Cancel option, otherwise last neutral option
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
-    const safeFallback = prompt.options.find((o) => o.tone === 'neutral');
+    const exitOpt = prompt.options.find((o) => /\b(EXIT|LEAVE|DONE|CANCEL|BACK|NO|STAY|ABORT)\b/i.test(o.label));
+    const neutralOpts = prompt.options.filter((o) => o.tone === 'neutral');
+    const safeFallback = exitOpt ?? neutralOpts[neutralOpts.length - 1];
     if (safeFallback) {
       cleanupAndSelect(safeFallback);
     }

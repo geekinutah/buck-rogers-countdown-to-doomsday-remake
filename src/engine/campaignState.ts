@@ -539,7 +539,8 @@ export function getShopCatalog(bundle: GameDataBundle): ShopListing[] {
     const isWpn = def.slot === 0 && (def.diceSides > 0 || def.range > 0);
     const isArmor = def.slot === 1 && (def.armorBonus ?? 0) > 0;
     if (!isWpn && !isArmor) continue;
-    if (t.value <= 0 || t.value > 12000) continue;
+    // Authentic Act 1 Salvation Depot parity: standard un-enhanced NEO issue only (no endgame +2/+3/+4 or 12,000 CR powered armor!)
+    if ((t.plus ?? 0) > 0 || t.value <= 0 || t.value > 1200) continue;
     seen.add(t.name);
     const entry: ShopListing = {
       template: t,
@@ -622,46 +623,37 @@ export function levelUpCharacter(bundle: GameDataBundle, ch: Character): {
   return { newLevel: ch.level, hpGain };
 }
 
-function resupplySquadAmmo(party: Character[]): void {
-  for (const ch of party) {
-    for (const it of ch.inventory) {
-      if (it.ammoClip && it.quantity < 60) {
-        it.quantity = 60;
-      }
-    }
-  }
-}
-
 export function healSquadFull(party: Character[]): void {
+  // OG Clinics restore HP & status ONLY — ammo is never refilled for free (must be bought at shops: shop.cpp:241-331)
   for (const ch of party) {
     ch.hpCurrent = ch.hpMax;
     ch.negativeHp = 0;
     ch.status = 'Okay';
     ch.effects = [];
   }
-  resupplySquadAmmo(party);
 }
 
-export function campRestSquad(party: Character[]): { healedTotal: number; revivedCount: number } {
+export function campRestSquad(party: Character[], days = 1): { healedTotal: number; revivedCount: number } {
+  // Exact OG travel.cpp:150-161 rest(n): heals 1 HP per day for Okay members + wakes Unconscious -> Okay.
+  // Does NOT revive Dying/Comatose/Dead and NEVER refills ammo for free!
+  const restDays = Math.max(1, Math.floor(days));
   let healedTotal = 0;
   let revivedCount = 0;
   for (const ch of party) {
-    if (ch.status === 'Dead') continue;
-    if (ch.status === 'Dying' || ch.status === 'Unconscious' || ch.status === 'Comatose') {
+    if (ch.status === 'Dead' || ch.status === 'Comatose' || ch.status === 'Dying') continue;
+    if (ch.status === 'Unconscious') {
       ch.status = 'Okay';
       ch.negativeHp = 0;
-      ch.hpCurrent = Math.max(1, Math.floor(ch.hpMax * 0.5));
+      ch.hpCurrent = Math.max(1, ch.hpCurrent);
       revivedCount++;
     }
     const missing = Math.max(0, ch.hpMax - ch.hpCurrent);
     if (missing > 0) {
-      const gain = Math.min(missing, Math.max(4, Math.ceil(ch.hpMax * 0.6)));
+      const gain = Math.min(missing, restDays);
       ch.hpCurrent += gain;
       healedTotal += gain;
     }
-    ch.effects = [];
   }
-  resupplySquadAmmo(party);
   return { healedTotal, revivedCount };
 }
 

@@ -413,14 +413,17 @@ export function computeAttackBonus(
   return baseCombat + statAdj + specCount + wpnPlus + (tacticsWon ? 1 : 0) + zeroGPen;
 }
 
-// T3-05 FIX & combat_attack.cpp:975: Symmetric rear-attack facing wrap (modulo 8),
-// footprint-center aware, plus multi-attacker flanking when defender was already targeted this round
+// Exact OG combat_attack.cpp:969-977: rear attack requires ALL THREE conditions:
+// (1) >= 2 attackers this round (targetedCountThisRound >= 1), (2) small defender (size <= 1), AND (3) attacker behind defender facing (diff <= 1)
 export function isRearAttack(attacker: Combatant, defender: Combatant): boolean {
-  if ((defender.targetedCountThisRound ?? 0) >= 1) {
-    return true;
+  if ((defender.targetedCountThisRound ?? 0) < 1) {
+    return false;
+  }
+  const dCells = getCombatantFootprintCells(defender);
+  if (dCells.length > 1) {
+    return false;
   }
   const aCells = getCombatantFootprintCells(attacker);
-  const dCells = getCombatantFootprintCells(defender);
   const ax = aCells.reduce((s, p) => s + p.x, 0) / aCells.length;
   const ay = aCells.reduce((s, p) => s + p.y, 0) / aCells.length;
   const dxCenter = dCells.reduce((s, p) => s + p.x, 0) / dCells.length;
@@ -1803,13 +1806,14 @@ export function prepareRoundForCombatant(
 ): void {
   if (!c) return;
   const ch = c.character;
-  // Clear single-round tactical stances at the start of the operative's next turn
-  if (ch.status === 'Sprinting' || ch.status === 'Dodging') {
+  // Exact OG combat_turn.cpp:169: clear single-round stances AND FailedZeroG at start of each turn
+  if (ch.status === 'Sprinting' || ch.status === 'Dodging' || ch.status === 'FailedZeroG') {
     ch.status = 'Okay';
   }
   if (state.isZeroG && ch.status === 'Okay') {
-    const total = getSkillTotal(rules, ch, 67); // Maneuver in 0G
-    const res = evaluateSkillCheck(Math.max(30, total), 2);
+    // Exact OG combat_turn.cpp:191-220: Maneuver in 0G (#67) at difficulty 2 with NO artificial untrained floor!
+    const total = getSkillTotal(rules, ch, 67);
+    const res = total > 0 ? evaluateSkillCheck(total, 2) : { success: false };
     if (!res.success) {
       ch.status = 'FailedZeroG';
       state.log.push({ text: `${ch.name} loses footing in Zero-G! (-2 Hit, 1/4 Move)`, tone: 'hazard' });
@@ -2445,23 +2449,28 @@ export function performAttack(
     return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
   }
 
-  // Weapon vs cloud defenses
-  if ((wcls === 2 || wcls === 7) && los.hitChaff) {
-    state.log.push({ text: `${ch.name}'s rocket is deflected by Chaff!`, tone: 'miss' });
-    return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
-  }
-  if (wcls === 3 && los.hitMist) {
-    state.log.push({ text: `${ch.name}'s laser disperses in Aerosol Mist!`, tone: 'miss' });
-    return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
-  }
-
   // Consume ammo if ranged/consumable; remove depleted consumable/thrown weapon from inventory
+  // Exact OG combat_attack.cpp:884-891: ammo and attack action are consumed even if deflected by Chaff/Mist!
   if (wpn && wcls > 0 && (wpn.ammoClip || wpnDef?.isConsumable)) {
     wpn.quantity = Math.max(0, wpn.quantity - 1);
     if (wpn.quantity <= 0 && (wpnDef?.isConsumable || wcls === 8)) {
       const invIdx = ch.inventory.indexOf(wpn);
       if (invIdx >= 0) ch.inventory.splice(invIdx, 1);
     }
+  }
+
+  // Weapon vs cloud defenses (consumes attack + ammo just like OG combat_attack.cpp:884-891)
+  if ((wcls === 2 || wcls === 7) && los.hitChaff) {
+    attacker.attacksRemaining = Math.max(0, attacker.attacksRemaining - 1);
+    attacker.hasActed = true;
+    state.log.push({ text: `${ch.name}'s rocket is deflected by Chaff!`, tone: 'miss' });
+    return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
+  }
+  if (wcls === 3 && los.hitMist) {
+    attacker.attacksRemaining = Math.max(0, attacker.attacksRemaining - 1);
+    attacker.hasActed = true;
+    state.log.push({ text: `${ch.name}'s laser disperses in Aerosol Mist!`, tone: 'miss' });
+    return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
   }
 
   const rear = isRearAttack(attacker, defender);
@@ -2487,9 +2496,25 @@ export function performAttack(
   attacker.attacksRemaining = Math.max(0, attacker.attacksRemaining - 1);
   attacker.hasActed = true;
 
-  // Heavy explosive weapons (Rocket Launcher / Plasma Thrower) can shatter nearby cover even on impact
+  // Exact OG combat_area.cpp:80-135, 282: Heavy explosive weapons (Rocket Launcher / Plasma Thrower)
+  // shatter cover, splash adjacent units in a 1-tile radius, end the turn, and UNREADY after firing!
   if (wcls === 7 || wcls === 9) {
     shatterCoverInBlast(state, eng.dx, eng.dy, 1);
+    attacker.attacksRemaining = 0;
+    if (wpn) wpn.readied = false;
+    const splashDice = Math.max(1, wpnDef?.diceCount ?? 3);
+    const splashSides = Math.max(4, wpnDef?.diceSides ?? 6);
+    for (const nearby of state.combatants) {
+      if (nearby === defender || !isUnitActive(nearby.character)) continue;
+      if (Math.max(Math.abs(nearby.x - defender.x), Math.abs(nearby.y - defender.y)) <= 1) {
+        const sdmg = Math.max(1, Math.floor(rollDice(splashDice, splashSides) / 2));
+        applyDamage(nearby.character, sdmg);
+        state.log.push({
+          text: `${weaponName} blast splashes ${nearby.character.name} for ${sdmg} dmg!`,
+          tone: 'hazard',
+        });
+      }
+    }
   }
 
   if (!hit) {
@@ -2973,16 +2998,15 @@ function tryEnemyMoraleBreak(state: CombatState, enemy: Combatant): boolean {
     return false;
   }
 
-  enemy.character.status = 'Unconscious';
+  enemy.character.status = 'Fled';
   enemy.hasFled = true;
   enemy.mpRemaining = 0;
   enemy.attacksRemaining = 0;
   enemy.isGuarding = false;
-  const fleeXp = Math.max(20, Math.floor((enemy.character.xpAward ?? 75) * 0.5));
-  state.xpEarned += fleeXp;
+  // Exact OG combat_rules.cpp:176: fleeing enemies award 0 XP!
   state.log.push({
-    text: `${enemy.character.name} breaks morale and flees the battlefield! (+${fleeXp} XP)`,
-    tone: 'victory',
+    text: `${enemy.character.name} breaks morale and flees the battlefield! (0 XP)`,
+    tone: 'info',
   });
   return true;
 }
@@ -4233,9 +4257,9 @@ export function runPostCombatMedicalPhase(
       for (const m of party) {
         if (done) break;
         if (m.status !== 'Okay' || m.hpCurrent <= 0) continue;
-        const trainedPts = m.skills[t.skillId] ?? 0;
-        const isMedicCareerSkill = m.careerId === 2 && t.tier >= 1;
-        if (trainedPts <= 0 && !isMedicCareerSkill) continue;
+        // Exact OG combat_after.cpp:365-383: requires actual skill_total > 0 (respecting prerequisites, NO free 35% floor!)
+        const total = getSkillTotal(rules, m, t.skillId);
+        if (total <= 0) continue;
         hadMedics = true;
 
         const room = Math.max(0, p.hpMax - p.hpCurrent);
@@ -4243,7 +4267,6 @@ export function runPostCombatMedicalPhase(
         if (h <= 0) continue;
 
         const diff = t.tier === 1 && m === p ? 4 : 2;
-        const total = Math.max(trainedPts > 0 ? 0 : 35, getSkillTotal(rules, m, t.skillId));
         if (!evaluateSkillCheck(total, diff).success) continue;
 
         const wasDown = p.status !== 'Okay';

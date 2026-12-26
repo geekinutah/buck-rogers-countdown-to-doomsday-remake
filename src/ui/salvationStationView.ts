@@ -101,21 +101,14 @@ export function renderInteractiveSalvationStation(
   let rumorCursor = 0;
 
   const hqCatalog = getShopCatalog(bundle);
-  const ogStorefronts: Array<{
-    id: number;
-    label: string;
-    listings: ReturnType<typeof getLocationShopCatalog>;
-  }> = [];
-  const rawShops = bundle.rules.shops ?? {};
-  for (let shopId = 1; shopId <= 16; shopId++) {
-    const rawIds = rawShops[String(shopId)];
-    if (!Array.isArray(rawIds) || rawIds.length === 0) continue;
-    const listings = getLocationShopCatalog(bundle, shopId);
-    if (listings.length === 0) continue;
+  // Exact OG Salvation Supply Depot parity: stock only authentic Act 1 NEO Depot (OG Shop #1) instead of all 16 late-game shops!
+  const ogStorefronts: Array<{ id: number; label: string; listings: ReturnType<typeof getLocationShopCatalog> }> = [];
+  const shop1 = getLocationShopCatalog(bundle, 1);
+  if (shop1.length > 0) {
     ogStorefronts.push({
-      id: shopId,
-      label: `OG SHOP #${shopId} (${listings.length} ITEMS)`,
-      listings,
+      id: 1,
+      label: `NEO QUARTERMASTER — OG SHOP #1 (${shop1.length} ITEMS)`,
+      listings: shop1,
     });
   }
   const supplies = getArmorySupplies();
@@ -404,15 +397,15 @@ export function renderInteractiveSalvationStation(
                       : buyer.inventory
                           .map((it, idx) => {
                             const qty = !it.ammoClip && (it.flags & 0x20) === 0 ? Math.max(1, it.quantity || 1) : 1;
-                            const sellVal = Math.max(5, Math.floor((it.value || 40) * 0.5)) * qty;
+                            const sellVal = Math.floor(Math.max(0, it.value || 0) * 0.5) * qty;
                             return `
                             <div class="flex items-center justify-between gap-2 rounded-lg bg-slate-900/90 border border-slate-800 px-3 py-2 text-xs">
                               <div class="min-w-0">
                                 <span class="font-bold ${it.readied ? 'text-emerald-300' : 'text-slate-200'}">${escapeHtml(it.name)}</span>
-                                <span class="text-[10px] text-slate-400 ml-2">${it.readied ? '[EQUIPPED]' : ''}${it.quantity > 1 ? ` ×${it.quantity}` : ''}</span>
+                                <span class="text-[10px] text-slate-400 ml-2">${it.readied ? '[EQUIPPED — UNREADY TO SELL]' : ''}${it.quantity > 1 ? ` ×${it.quantity}` : ''}</span>
                               </div>
-                              <button data-sell-idx="${idx}" type="button" class="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/40 border border-sky-400/60 text-sky-200 text-[11px] font-bold cursor-pointer shrink-0">
-                                SELL (+${sellVal} CR)
+                              <button data-sell-idx="${idx}" type="button" ${it.readied ? 'disabled' : ''} class="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/40 disabled:opacity-35 disabled:cursor-not-allowed border border-sky-400/60 text-sky-200 text-[11px] font-bold cursor-pointer shrink-0">
+                                ${it.readied ? 'READIED' : `SELL (+${sellVal} CR)`}
                               </button>
                             </div>`;
                           })
@@ -457,12 +450,18 @@ export function renderInteractiveSalvationStation(
                         </button>`
                       : ''
                   }
-                  <button id="port-launch-solar" type="button" class="flex-1 px-4 py-2.5 rounded-lg ${
+                  <button id="port-launch-solar" type="button" ${
+                    flags.act2DerelictCleared ? '' : 'disabled title="Complete the Act 2 Derelict Vessel mission (Sector 2-32) before launching to the Solar System Helm"'
+                  } class="flex-1 px-4 py-2.5 rounded-lg ${
                     flags.act2DerelictCleared
-                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 font-black shadow-lg shadow-amber-500/20'
-                      : 'bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400 text-sky-200 font-bold'
-                  } text-xs cursor-pointer">
-                    🌌 LAUNCH TO SOLAR SYSTEM HELM →
+                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 font-black shadow-lg shadow-amber-500/20 cursor-pointer'
+                      : 'bg-slate-800/80 border border-slate-700 text-slate-500 font-bold opacity-55 cursor-not-allowed'
+                  } text-xs">
+                    ${
+                      flags.act2DerelictCleared
+                        ? '🌌 LAUNCH TO SOLAR SYSTEM HELM →'
+                        : '🔒 SOLAR HELM LOCKED (CLEAR SECTOR 2-32 FIRST)'
+                    }
                   </button>
                 </div>
               </div>

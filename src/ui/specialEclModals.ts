@@ -344,6 +344,7 @@ export function openSpaceportDistrictsDialog(
     onUpdated: () => void;
     onOpenDrydock: () => void;
     onOpenBankOfLuna?: (portName?: string) => void;
+    onClose?: () => void;
     onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
     onToast: (msg: string) => void;
   },
@@ -369,13 +370,21 @@ export function openSpaceportDistrictsDialog(
     'Counter-Gear Exchange • Heavy Armaments • Trauma Med-Clinic • Vessel Drydock';
   let statusNotice = `Welcome to ${portTitle}. Counter-gear, heavy armaments, trauma care, and drydock bays are open.`;
 
+  let closedNotified = false;
+  const notifyClosed = () => {
+    if (closedNotified) return;
+    closedNotified = true;
+    cb.onClose?.();
+  };
   const closeDialog = () => {
     if (dlg.open) dlg.close();
     dlg.remove();
+    notifyClosed();
   };
 
   dlg.addEventListener('close', () => {
     dlg.remove();
+    notifyClosed();
   });
 
   const render = () => {
@@ -786,19 +795,15 @@ export function openSpaceportDistrictsDialog(
       if (clinicFee > 0) {
         deductSquadCredits(party, clinicFee);
       }
+      // Exact OG Clinic: restores HP & status only (never refills weapon ammo for free!)
       for (const ch of party) {
         if (ch.status === 'Dead') continue;
         ch.hpCurrent = ch.hpMax;
         ch.negativeHp = 0;
         ch.status = 'Okay';
         ch.effects = [];
-        for (const it of ch.inventory) {
-          if (it.ammoClip && it.quantity < 60) {
-            it.quantity = 60;
-          }
-        }
       }
-      const msg = `Spaceport Med-Clinic: All living operatives restored to 100% HP & ammo resupplied${
+      const msg = `Spaceport Med-Clinic: All living operatives restored to 100% HP${
         clinicFee > 0 ? ` (-${clinicFee} CR)` : ''
       }.`;
       statusNotice = msg;
