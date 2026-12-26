@@ -46,7 +46,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'SPACE',
     shortHint: 'Patches hull breaches & structural ship damage.',
     description:
-      'Repairs ship Hull integrity after Mode 4 space battles, saving expensive drydock repair bills between missions.',
+      'Repairs ship Hull integrity after space battles, saving expensive drydock repair bills between missions.',
   },
   6: {
     tag: 'SPACE',
@@ -118,7 +118,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'MEDICAL',
     shortHint: 'Medic-only: reliably heals light battle wounds.',
     description:
-      'Medic-exclusive field treatment that restores HP in tactical combat, post-combat medical phase, and camp rest.',
+      'Medic-exclusive field treatment that restores HP during tactical combat and the post-combat medical phase.',
   },
   18: {
     tag: 'MEDICAL',
@@ -136,7 +136,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'MEDICAL',
     shortHint: 'Medic-only: neutralizes toxins & venomous attacks.',
     description:
-      'Medic-exclusive toxicology skill that cures Poisoned allies after combat or during camp rest without burning Antidotes.',
+      'Medic-exclusive toxicology skill that cures Poisoned allies after combat or in the field without burning Antidotes.',
   },
   21: {
     tag: 'MEDICAL',
@@ -196,7 +196,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'LORE',
     shortHint: 'Understands planetary atmospheres, gravity & hazards.',
     description:
-      'Assesses local gravity, toxic atmospheres, and planetary environments when trekking across Mars, Venus, or Mercury.',
+      'Assesses local gravity, toxic atmospheres, and environmental hazards when exploring unfamiliar worlds.',
   },
   31: {
     tag: 'COMBAT',
@@ -298,7 +298,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'EXPLORE',
     shortHint: 'Keeps bearings on planetary surfaces & overland treks.',
     description:
-      'Prevents getting lost during Mars & Venus overland treks and helps pinpoint surface landmarks.',
+      'Prevents getting lost during planetary overland treks and helps pinpoint surface landmarks.',
   },
   48: {
     tag: 'SOCIAL',
@@ -320,9 +320,9 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
   },
   51: {
     tag: 'SPACE',
-    shortHint: 'Core Space Combat Helm skill: boosts speed, evasion & boarding!',
+    shortHint: 'Core Space Combat Helm skill: piloting, evasion & boarding!',
     description:
-      'Primary Helm skill in Mode 4 space combat! Increases ship speed, evasion against enemy fire, transit intercept escape chance, and boarding maneuvers.',
+      'Primary Helm skill in space combat! Governs ship piloting, intercept escape checks, and orbital boarding maneuvers.',
   },
   52: {
     tag: 'SPACE',
@@ -412,13 +412,13 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
     tag: 'EXPLORE',
     shortHint: 'Navigates flooded corridors, canals & swamp water.',
     description:
-      'Crosses deep water, flooded passages, and Venusian wetlands safely without drowning or losing gear.',
+      'Crosses deep water, flooded passages, and planetary wetlands safely without drowning or losing gear.',
   },
   67: {
     tag: 'COMBAT',
-    shortHint: 'Essential in Zero-G battles & derelict ship boarding!',
+    shortHint: 'Essential in Zero-G battles & boarding actions!',
     description:
-      'Reduces Zero-G combat penalties and lets operatives move, aim, and dodge coolant vents cleanly aboard orbital wrecks and boarded warships.',
+      'Prevents Zero-G movement and accuracy penalties when fighting in weightless orbital environments and ship boarding actions.',
   },
   68: {
     tag: 'SOCIAL',
@@ -518,7 +518,7 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
   },
   84: {
     tag: 'EXPLORE',
-    shortHint: 'Finds shelter & survives harsh Martian/Venusian wilds.',
+    shortHint: 'Finds shelter & survives harsh planetary wilderness.',
     description:
       'Helps the squad endure extreme planetary environments, forage safely, and avoid hazards during overland treks.',
   },

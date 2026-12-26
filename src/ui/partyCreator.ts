@@ -188,13 +188,13 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
     roleTag: 'MELEE BLADE',
     availability: 'Shop / Loot',
     strengths: 'Reliable 1d6 × 2/rd boarding blade; scales with STR and ignores Zero-G recoil.',
-    weaknesses: 'Adjacent range only; outdamaged by Mono Sword which Warriors already start with.',
+    weaknesses: 'Adjacent range only; outdamaged by heavier blades like Sword (1d8) or Mono Sword (1d10).',
   },
   4: {
     roleTag: 'HEAVY MELEE',
     availability: 'Shop / Loot',
     strengths: 'Solid 1d8 × 2/rd melee damage plus full STR bonus; never runs dry on long missions.',
-    weaknesses: 'Requires closing to adjacent tiles and still lags behind the starting Mono Sword (1d10).',
+    weaknesses: 'Requires closing to adjacent tiles and lags behind the higher-tier Mono Sword (1d10).',
   },
   5: {
     roleTag: 'HEAVY SLUG',
@@ -212,31 +212,31 @@ const WEAPON_SPEC_GUIDES: Record<number, WeaponSpecGuide> = {
     roleTag: 'RAPID SLUG',
     availability: 'Starts in Kit',
     strengths: 'High 4/rd fire rate multiplies +1 Spec damage cleanly; medium range (16) and already in your starting kit (100 rds).',
-    weaknesses: 'Modest 1d4 base damage per bolt falls off late-game against heavily armored RAM bots.',
+    weaknesses: 'Modest 1d4 base damage per bolt falls off against heavily armored targets.',
   },
   8: {
     roleTag: 'ELITE MELEE',
     availability: 'Shop / Loot',
     strengths: 'Best melee weapon in the game (1d10 × 2/rd + STR dmg + Spec bonus); zero ammo, great in Zero-G.',
-    weaknesses: 'Range 1 only — you must close distance while enemy gunners fire first (buy at Armory or salvage).',
+    weaknesses: 'Range 1 only — you must close distance while enemy gunners fire first (buy at armories or salvage).',
   },
   9: {
     roleTag: 'ENERGY PISTOL',
     availability: 'Shop / Loot',
     strengths: 'Strong 3/rd fire rate, long 32-tile range, reliable 1d8 energy hits, and steady ammo economy.',
-    weaknesses: 'Not in your starting kit (buy at Salvation) and lower burst than Rocket Pistol or Microwave Gun.',
+    weaknesses: 'Not in your starting kit (buy at armories) and lower burst than Rocket Pistol or Microwave Gun.',
   },
   10: {
     roleTag: 'ASSAULT PISTOL',
     availability: 'Shop / Loot',
-    strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!) and range 16 — worth buying early at Salvation.',
+    strengths: 'Top-tier all-rounder: huge 1d10 × 4/rd burst (4× Spec damage!) and range 16 — great armory upgrade.',
     weaknesses: 'Not in starting kit (starts with Bolt Gun); medium range (16) and burns ammo quickly during long firefights.',
   },
   11: {
     roleTag: 'HEAVY RIFLE',
     availability: 'Shop / Loot',
-    strengths: 'Massive 2d8 per shot at extreme 80-tile range — dominates wide outdoor Mars & Venus battlefields.',
-    weaknesses: 'Slower 2/rd fire rate (less Spec bonus per round) and must be bought or salvaged after Act 1.',
+    strengths: 'Massive 2d8 per shot at extreme 80-tile range — dominates wide outdoor battlefields.',
+    weaknesses: 'Slower 2/rd fire rate (less Spec bonus per round) and must be bought or salvaged in the field.',
   },
   12: {
     roleTag: 'ENERGY BURST',
@@ -1159,7 +1159,7 @@ export class PartyCreatorUI {
                 <div data-vital-inspect="move" tabindex="0" class="rounded-lg bg-slate-900 border border-slate-700/80 hover:border-amber-400/75 focus:border-amber-400 px-3 py-2 cursor-help transition">
                   <div class="text-[10px] text-slate-300 uppercase tracking-wider">Move / Gear</div>
                   <div class="text-xl font-black text-white">MV ${activeRace.baseMove}</div>
-                  <div class="text-[10px] text-slate-400">1000 CR • ${escapeHtmlAttr(readiedArmor?.name ?? 'Std Armor')}</div>
+                  <div class="text-[10px] text-slate-400">1000 CR • Bolt Gun • ${escapeHtmlAttr(readiedArmor?.name ?? 'Spacesuit')}</div>
                 </div>
               </div>
             </div>
