@@ -128,6 +128,9 @@ KEEP_UPPER = {
     "TV",
     "AI",
     "I",
+    "DNA",
+    "ECG",
+    "ECGS",
     "SCOT.DOS",
     "HUER.DOS",
     "HOLZERHEIN.DOS",
@@ -177,9 +180,24 @@ PROPER_TITLE = {
     "VENUS",
     "MERCURY",
     "LUNA",
+    "CERES",
+    "PALLAS",
+    "THULE",
     "CHICAGORG",
     "SALVATION",
     "MARIPOSA",
+    "GRADIVUS",
+    "MONS",
+    "PAVONIS",
+    "FORTUNA",
+    "TYCHO",
+    "HIELO",
+    "HOLZERHEIN",
+    "GAVILAN",
+    "CONCHITEZ",
+    "BRETSKI",
+    "UDU",
+    "KILROY",
     "TERRAN",
     "TERRANS",
     "MARTIAN",
@@ -211,6 +229,180 @@ PROPER_TITLE = {
     "JOPLIN",
     "PLAZA",
 }
+
+# Explicit Lowlander sibilant respellings -> clean English words for TTS
+# (the sibilant accent is delivered via voice/style metadata so TTS doesn't garble e.g. battless -> "bat-less")
+LOWLANDER_SPELL_FIX = {
+    "againsst": "against",
+    "agentss": "agents",
+    "apologizze": "apologize",
+    "basse": "base",
+    "battless": "battles",
+    "closset": "closet",
+    "desserve": "deserve",
+    "easst": "east",
+    "esscape": "escape",
+    "hhave": "have",
+    "hhe": "he",
+    "hhelp": "help",
+    "hhelpful": "helpful",
+    "hhhelp": "help",
+    "hhere": "here",
+    "hhim": "him",
+    "hhis": "his",
+    "hhope": "hope",
+    "hhut": "hut",
+    "housse": "house",
+    "iss": "is",
+    "keyss": "keys",
+    "lockpickss": "lockpicks",
+    "misssion": "mission",
+    "misstrussting": "mistrusting",
+    "musst": "must",
+    "officerss": "officers",
+    "othher": "other",
+    "otherss": "others",
+    "pleasse": "please",
+    "provess": "proves",
+    "ressisstance": "resistance",
+    "ssave": "save",
+    "ssaving": "saving",
+    "ssecret": "secret",
+    "ssecurity": "security",
+    "ssee": "see",
+    "sside": "side",
+    "sso": "so",
+    "ssome": "some",
+    "ssomething": "something",
+    "ssomewhere": "somewhere",
+    "sson": "son",
+    "ssorry": "sorry",
+    "ssouth": "south",
+    "sstay": "stay",
+    "ssteps": "steps",
+    "sstrong": "strong",
+    "ssucceed": "succeed",
+    "ssupply": "supply",
+    "ssure": "sure",
+    "ssurrender": "surrender",
+    "techhnicianss": "technicians",
+    "thesse": "these",
+    "thhank": "thank",
+    "thhat": "that",
+    "thhe": "the",
+    "thhem": "them",
+    "thhen": "then",
+    "thhis": "this",
+    "thiss": "this",
+    "uss": "us",
+    "usse": "use",
+    "wantss": "wants",
+    "wass": "was",
+    "weaponss": "weapons",
+    "whho": "who",
+    "withh": "with",
+}
+
+_NUM_WORDS = {
+    0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine",
+    10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen",
+    17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty", 30: "thirty", 40: "forty", 50: "fifty",
+    60: "sixty", 70: "seventy", 80: "eighty", 90: "ninety",
+}
+
+
+def _int_to_words(n: int) -> str:
+    if n in _NUM_WORDS:
+        return _NUM_WORDS[n]
+    if 20 < n < 100:
+        tens, ones = divmod(n, 10)
+        return f"{_NUM_WORDS[tens * 10]}-{_NUM_WORDS[ones]}"
+    return str(n)
+
+
+def apply_tts_pronunciation_fixes(text: str, style: str = "") -> Tuple[str, str]:
+    """Apply phonetic respellings, abbreviation expansions, diacritics, and DOS typo fixes
+    strictly to `tts_text` (leaving `raw_text` untouched for on-screen display)."""
+    out = text
+    hints: List[str] = []
+
+    # 1. Exact case-insensitive word-level Lowlander sibilant & DOS typo fixes
+    def fix_tok(m: re.Match[str]) -> str:
+        w = m.group(0)
+        low = w.lower()
+        if low in LOWLANDER_SPELL_FIX:
+            rep = LOWLANDER_SPELL_FIX[low]
+            return rep.capitalize() if w[0].isupper() else rep
+        if low == "ecgs":
+            return "ECGs"
+        if low == "ecg":
+            return "ECG"
+        if low == "dna":
+            return "DNA"
+        if low == "francais":
+            return "Français" if w[0].isupper() else "français"
+        if low == "uebermensch":
+            return "Übermensch" if w[0].isupper() else "übermensch"
+        if low == "formidible":
+            return "Formidable" if w[0].isupper() else "formidable"
+        if low == "echos":
+            return "Echoes" if w[0].isupper() else "echoes"
+        return w
+
+    out = re.sub(r"\b[A-Za-z]+\b", fix_tok, out)
+
+    # 2. Multi-word / dotted / punctuated setting & DOS fixes
+    out = re.sub(r"\bHUER\.DOS\b", "Hewer dot doss", out, flags=re.I)
+    out = re.sub(r"\bSCOTT?\.DOS\b", "Scot dot doss", out, flags=re.I)
+    out = re.sub(r"\bHOLZERHEIN\.DOS\b", "Holzerhein dot doss", out, flags=re.I)
+    out = re.sub(r"\bKilroy\.Dos\b", "Kilroy dot doss", out, flags=re.I)
+    out = re.sub(r"\bEtes-vous\b", "Êtes-vous", out, flags=re.I)
+    out = re.sub(r"\bSic itur ad ostra\b", "Sic itur ad astra", out, flags=re.I)
+    out = re.sub(r"\bIt gavilan's\b", "It's Gavilan's", out, flags=re.I)
+    out = re.sub(r"\bwould loose us\b", "would lose us", out, flags=re.I)
+    out = re.sub(r"^Paux\?", "Pas?", out)
+
+    # 3. Phonetic respellings for invented setting terms
+    if re.search(r"\bChicagorg\b", out, flags=re.I):
+        out = re.sub(r"\bChicagorg\b", "Chicag-ORG", out, flags=re.I)
+        hints.append("Pronounce Chicag-ORG as three syllables: shih-cag-ORG, with clear stress on the final syllable ORG.")
+    if re.search(r"\bursadders?\b", out, flags=re.I):
+        out = re.sub(r"\bUrsadders\b", "Ur-sadders", out)
+        out = re.sub(r"\bursadders\b", "ur-sadders", out)
+        out = re.sub(r"\bUrsadder\b", "Ur-sadder", out)
+        out = re.sub(r"\bursadder\b", "ur-sadder", out)
+        hints.append("Pronounce ur-sadder as ur-SAD-der.")
+
+    # 4. DOS UI / shorthand expansions so TTS never reads gibberish
+    out = re.sub(r"\bLifesup\b", "Life support", out, flags=re.I)
+    out = re.sub(r"\bRam hvy\.", "Ram heavy.", out, flags=re.I)
+    out = re.sub(r"\bOn lr scanner\b", "On long-range scanner", out, flags=re.I)
+    out = re.sub(r"\bNe crnr\b", "Northeast corner", out, flags=re.I)
+    out = re.sub(r"\bacct\.?:", "account:", out, flags=re.I)
+    out = re.sub(r"\b(\d+)\s+cr\b", r"\1 credits", out, flags=re.I)
+    out = re.sub(r"^Cr$", "Credits", out, flags=re.I)
+    out = re.sub(r"\bb\+g\b", "Bar and Grill", out, flags=re.I)
+    out = re.sub(r"\bdl-sat(\d+)\b", r"D-L-sat \1", out, flags=re.I)
+
+    # 5. Grid coordinates (e.g. 20,15 -> "twenty, fifteen"; 3,7 -> "three, seven")
+    def fix_coord(m: re.Match[str]) -> str:
+        a, b = int(m.group(1)), int(m.group(2))
+        return f"{_int_to_words(a)}, {_int_to_words(b)}"
+
+    out = re.sub(r"\b(\d{1,2}),(\d{1,2})\b", fix_coord, out)
+
+    # 6. Elongated screams / sound effects
+    if re.search(r"a{5,}h{5,}", out, flags=re.I):
+        out = re.sub(r"a{5,}h{5,}", "Aaah", out, flags=re.I)
+        hints.append("screaming in terror")
+    out = re.sub(r"\bArgghh\b", "Argh", out, flags=re.I)
+
+    # Combine style + pronunciation hints without duplicating
+    final_style = style.strip()
+    for h in hints:
+        if h not in final_style:
+            final_style = f"{final_style} {h}".strip() if final_style else h
+    return out, final_style
 
 
 def normalize_for_tts(raw: str) -> str:
@@ -350,9 +542,17 @@ def find_quote_spans(
     return spans, ends_open
 
 
-# Unquoted direct-address portrait greetings that really are spoken by the character
+# Unquoted direct-address portrait greetings and unquoted split-line continuations
 DIRECT_UNQUOTED_SPEECH_IDS = {
     "ECL6_B96_8796",  # MARAT bazaar greeting under PIC6.DAX#85
+    "ECL5_B81_947A",  # LOWLANDER split continuation
+    "ECL5_B81_94A6",  # LOWLANDER split continuation
+    "ECL5_B81_95C6",  # LOWLANDER split continuation
+    "ECL5_B81_95DE",  # LOWLANDER split continuation
+    "ECL5_B81_9606",  # LOWLANDER split continuation
+    "ECL5_B82_96D6",  # LEANDER split continuation
+    "ECL6_B97_8972",  # SUN KING missing opening quote
+    "ECL6_B97_8999",  # SUN KING continuation
 }
 
 
@@ -559,6 +759,9 @@ def main() -> None:
             split_line_count += 1
 
         for seg in segs:
+            seg["tts_text"], seg["style"] = apply_tts_pronunciation_fixes(
+                seg["tts_text"], seg.get("style") or ""
+            )
             rule = match_flow_lip_sync(line, seg)
             if rule:
                 seg["delivery_mode"] = "flow_lip_sync"
