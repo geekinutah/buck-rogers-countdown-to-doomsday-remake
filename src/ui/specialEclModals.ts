@@ -4,7 +4,7 @@
 // - ECL6_B99 Orbital Spaceport Specialty Districts Shopping Mall
 
 import type { Character, GameDataBundle, RulesData } from '../engine/types';
-import { giveItemSafe } from '../engine/rulesEngine';
+import { divvyCredits, giveItemSafe } from '../engine/rulesEngine';
 import { deductSquadCredits, getSquadTotalCredits, sellCharacterItem } from '../engine/shipSystems';
 import {
   getSpaceportSpecialtyCatalog,
@@ -487,6 +487,9 @@ export function openSpaceportDistrictsDialog(
                 <button id="sp-pool" type="button" class="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-[11px] font-bold cursor-pointer">
                   POOL CREDITS
                 </button>
+                <button id="sp-divvy" type="button" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-200 text-[11px] font-bold cursor-pointer">
+                  DIVVY CREDITS
+                </button>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 ${(
@@ -723,6 +726,25 @@ export function openSpaceportDistrictsDialog(
         cb.onUpdated();
       } else {
         statusNotice = `${target.name} already holds all squad credits.`;
+      }
+      render();
+    });
+
+    dlg.querySelector('#sp-divvy')?.addEventListener('click', () => {
+      const eligible = party.filter((c) => !c.isNpc && c.status !== 'Dead');
+      if (eligible.length === 0) return;
+      let total = 0;
+      for (const ch of eligible) {
+        total += Math.max(0, ch.credits);
+        ch.credits = 0;
+      }
+      if (total > 0) {
+        const share = divvyCredits(party, total);
+        statusNotice = `Divvied ${total.toLocaleString()} CR evenly across ${eligible.length} operatives (${share.toLocaleString()} CR each).`;
+        cb.onToast(`Divvied ${total.toLocaleString()} CR (${share.toLocaleString()} CR each)`);
+        cb.onUpdated();
+      } else {
+        statusNotice = 'No squad credits to divvy.';
       }
       render();
     });

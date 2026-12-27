@@ -358,9 +358,14 @@ export function renderInteractiveSalvationStation(
                     .join('')}
                 </select>
               </div>
-              <button id="shop-pool" type="button" class="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-xs cursor-pointer">
-                POOL CREDITS → ${escapeHtml(buyer.name.toUpperCase())}
-              </button>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="shop-pool" type="button" class="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-xs cursor-pointer">
+                  POOL CREDITS → ${escapeHtml(buyer.name.toUpperCase())}
+                </button>
+                <button id="shop-divvy" type="button" class="px-3 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-200 text-xs cursor-pointer">
+                  DIVVY CREDITS
+                </button>
+              </div>
             </div>
             ${
               depotMode === 'gear'
@@ -892,6 +897,24 @@ export function renderInteractiveSalvationStation(
         cb.onToast(`Pooled ${moved} CR into ${buyer.name}'s account!`);
         cb.onRefreshHud();
         render();
+      }
+    });
+    mount.querySelector('#shop-divvy')?.addEventListener('click', () => {
+      const eligible = party.filter((c) => !c.isNpc && c.status !== 'Dead');
+      if (eligible.length === 0) return;
+      let total = 0;
+      for (const ch of eligible) {
+        total += Math.max(0, ch.credits);
+        ch.credits = 0;
+      }
+      if (total > 0) {
+        const share = divvyCredits(party, total);
+        cb.onToast(`Divvied ${total.toLocaleString()} CR evenly (${share.toLocaleString()} CR each)!`);
+        cb.onLog(`Supply Depot: Divvied ${total.toLocaleString()} CR across ${eligible.length} operatives (${share.toLocaleString()} CR each).`, 'info');
+        cb.onRefreshHud();
+        render();
+      } else {
+        cb.onToast('No squad credits to divvy.');
       }
     });
     mount.querySelectorAll<HTMLButtonElement>('[data-buy-idx]').forEach((btn) => {
