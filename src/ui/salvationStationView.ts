@@ -3,13 +3,16 @@ import {
   type CampaignFlags,
   canCharacterLevelUp,
   getActiveMissionSummary,
-  getShopCatalog,
   healSquadFull,
   levelUpCharacter,
   xpNeededForNextLevel,
 } from '../engine/campaignState';
 import { hdAssetUrl } from '../engine/assetUrl';
-import { buyAmmoClipForWeapon, getLocationShopCatalog } from '../engine/logbookAndWorld';
+import {
+  buyAmmoClipForWeapon,
+  getLocationShopCatalog,
+  getWeaponAmmoQuote,
+} from '../engine/logbookAndWorld';
 import { divvyCredits, giveItemSafe, toggleReadyItem } from '../engine/rulesEngine';
 import {
   deductSquadCredits,
@@ -104,9 +107,8 @@ export function renderInteractiveSalvationStation(
   cb: SalvationStationCallbacks
 ): void {
   let activeDistrict: SalvationDistrict = 'hq';
-  let depotMode: 'gear' | 'supplies' | 'sell' = 'gear';
+  let depotMode: 'gear' | 'ammo' | 'sell' = 'gear';
   let selectedCharIdx = 0;
-  let selectedStorefront: 'hq' | number = 'hq';
   let barFeed: Array<{ who: string; text: string }> = [
     {
       who: 'STARLIGHT CANTINA',
@@ -115,17 +117,8 @@ export function renderInteractiveSalvationStation(
   ];
   let rumorCursor = 0;
 
-  const hqCatalog = getShopCatalog(bundle);
-  // Exact OG Salvation Supply Depot parity: stock only authentic Act 1 NEO Depot (OG Shop #1) instead of all 16 late-game shops!
-  const ogStorefronts: Array<{ id: number; label: string; listings: ReturnType<typeof getLocationShopCatalog> }> = [];
-  const shop1 = getLocationShopCatalog(bundle, 1);
-  if (shop1.length > 0) {
-    ogStorefronts.push({
-      id: 1,
-      label: `NEO QUARTERMASTER — OG SHOP #1 (${shop1.length} ITEMS)`,
-      listings: shop1,
-    });
-  }
+  // Authentic 1990 ECL1_B17 (0x8E73: SHOP 1) Salvation Station Supply Depot stock — exact 16 items + prices
+  const activeCatalog = getLocationShopCatalog(bundle, 1);
   const supplies = getArmorySupplies();
 
   const render = (resetScroll = false) => {
@@ -142,11 +135,6 @@ export function renderInteractiveSalvationStation(
     const fuelCost = Math.ceil(missingFuel * 0.5);
     const repairCost = shipDmg * 2;
     const ammoSummary = getShipAmmoRestockSummary(shipState);
-
-    const activeCatalog =
-      selectedStorefront === 'hq'
-        ? hqCatalog
-        : ogStorefronts.find((sf) => sf.id === selectedStorefront)?.listings ?? hqCatalog;
 
     const hotspots: Array<{
       id: SalvationDistrict;
@@ -340,23 +328,14 @@ export function renderInteractiveSalvationStation(
                 <div class="flex items-center gap-1">
                   <button data-depot-mode="gear" type="button" class="px-2.5 py-1 rounded text-[11px] border cursor-pointer ${
                     depotMode === 'gear' ? 'bg-amber-400 text-slate-950 border-amber-300 font-bold' : 'bg-slate-950 border-slate-700 text-slate-300'
-                  }">WEAPONS &amp; ARMOR</button>
-                  <button data-depot-mode="supplies" type="button" class="px-2.5 py-1 rounded text-[11px] border cursor-pointer ${
-                    depotMode === 'supplies' ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-bold' : 'bg-slate-950 border-slate-700 text-slate-300'
-                  }">SUPPLIES</button>
+                  }">BUY GEAR (${activeCatalog.length})</button>
+                  <button data-depot-mode="ammo" type="button" class="px-2.5 py-1 rounded text-[11px] border cursor-pointer ${
+                    depotMode === 'ammo' ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-bold' : 'bg-slate-950 border-slate-700 text-slate-300'
+                  }">BUY AMMO</button>
                   <button data-depot-mode="sell" type="button" class="px-2.5 py-1 rounded text-[11px] border cursor-pointer ${
                     depotMode === 'sell' ? 'bg-sky-400 text-slate-950 border-sky-300 font-bold' : 'bg-slate-950 border-slate-700 text-slate-300'
                   }">SELL GEAR</button>
                 </div>
-                <select id="shop-storefront" aria-label="Storefront" class="rounded bg-slate-950 border border-sky-400/60 px-2 py-1 text-[11px] text-sky-200">
-                  <option value="hq" ${selectedStorefront === 'hq' ? 'selected' : ''}>NEO SUPPLY DEPOT (FULL)</option>
-                  ${ogStorefronts
-                    .map(
-                      (sf) =>
-                        `<option value="${sf.id}" ${selectedStorefront === sf.id ? 'selected' : ''}>${escapeHtml(sf.label)}</option>`
-                    )
-                    .join('')}
-                </select>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <button id="shop-pool" type="button" class="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-xs cursor-pointer">
@@ -369,7 +348,7 @@ export function renderInteractiveSalvationStation(
             </div>
             ${
               depotMode === 'gear'
-                ? `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                ? `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
                   ${activeCatalog
                     .map((item, idx) => {
                       const def = bundle.items.itemTypes[item.template.itemType];
@@ -403,36 +382,47 @@ export function renderInteractiveSalvationStation(
                     })
                     .join('')}
                 </div>`
-                : depotMode === 'supplies'
-                ? `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  ${supplies
-                    .map(
-                      (sup, idx) => `
-                    <div class="rounded-lg bg-slate-900/90 border border-slate-800 hover:border-emerald-400/50 p-3 flex flex-col justify-between gap-2">
-                      <div>
-                        <div class="flex items-center justify-between gap-2">
-                          <span class="font-bold text-xs text-emerald-200">${escapeHtml(sup.name)}</span>
-                          <span class="text-[11px] font-bold text-amber-300">${sup.price} CR</span>
-                        </div>
-                        <div class="text-[10px] text-slate-300 mt-0.5">${escapeHtml(sup.desc)}</div>
-                      </div>
-                      <button data-buy-sup="${idx}" type="button" ${
-                        buyer.credits < sup.price || buyer.inventory.length >= 16 ? 'disabled' : ''
-                      } class="w-full py-1.5 rounded text-[11px] font-bold cursor-pointer ${
-                        buyer.credits >= sup.price && buyer.inventory.length < 16
-                          ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
-                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                      }">${
-                        buyer.inventory.length >= 16
-                          ? 'PACK FULL'
-                          : buyer.credits >= sup.price
-                          ? 'BUY SUPPLY'
-                          : 'INSUFFICIENT CREDITS'
-                      }</button>
-                    </div>`
-                    )
-                    .join('')}
-                </div>`
+                : depotMode === 'ammo'
+                ? (() => {
+                    const ammoRows = buyer.inventory
+                      .map((it, wpnIdx) => {
+                        const clipQuote = getWeaponAmmoQuote(it, bundle.items, false);
+                        const fillQuote = getWeaponAmmoQuote(it, bundle.items, true);
+                        return clipQuote && fillQuote ? { it, wpnIdx, clipQuote, fillQuote } : null;
+                      })
+                      .filter((r): r is NonNullable<typeof r> => r !== null);
+                    if (ammoRows.length === 0) {
+                      return `<div class="rounded-lg bg-slate-900 border border-slate-800 p-4 text-xs text-slate-400">${escapeHtml(buyer.name)} has no ammo-fed weapons in their pack.</div>`;
+                    }
+                    return `<div class="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                      ${ammoRows
+                        .map(({ it, wpnIdx, clipQuote, fillQuote }) => {
+                          const isFull = clipQuote.amount <= 0;
+                          const canClip = !isFull && buyer.credits >= clipQuote.cost;
+                          const canFill = !isFull && buyer.credits >= fillQuote.cost;
+                          return `
+                          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/90 border border-slate-800 px-3.5 py-2.5 text-xs">
+                            <div class="min-w-0">
+                              <div class="font-bold text-emerald-200">${escapeHtml(it.name)} ${it.readied ? '<span class="text-[10px] text-amber-300 ml-1">[READIED]</span>' : ''}</div>
+                              <div class="text-[10px] text-slate-400">Ammo: <span class="text-sky-300 font-bold">${clipQuote.currentAmmo}/${clipQuote.maxAmmo}</span> rds • Clip: +${clipQuote.amount || (clipQuote.maxAmmo === 10 ? 1 : 10)} rds</div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                              <button data-ammo-clip="${wpnIdx}" type="button" ${canClip ? '' : 'disabled'} class="px-3 py-1.5 rounded text-[11px] font-bold cursor-pointer ${
+                                canClip
+                                  ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              }">${isFull ? 'FULL' : `+CLIP (${clipQuote.cost} CR)`}</button>
+                              <button data-ammo-fill="${wpnIdx}" type="button" ${canFill ? '' : 'disabled'} class="px-3 py-1.5 rounded text-[11px] font-bold border cursor-pointer ${
+                                canFill
+                                  ? 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/60 text-sky-200'
+                                  : 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
+                              }">${isFull ? 'MAX' : `FILL (${fillQuote.cost} CR)`}</button>
+                            </div>
+                          </div>`;
+                        })
+                        .join('')}
+                    </div>`;
+                  })()
                 : `<div class="space-y-1.5 max-h-64 overflow-y-auto pr-1">
                   ${
                     buyer.inventory.length === 0
@@ -873,14 +863,9 @@ export function renderInteractiveSalvationStation(
       selectedCharIdx = Number((e.target as HTMLSelectElement).value);
       render();
     });
-    mount.querySelector('#shop-storefront')?.addEventListener('change', (e) => {
-      const val = (e.target as HTMLSelectElement).value;
-      selectedStorefront = val === 'hq' ? 'hq' : Number(val);
-      render();
-    });
     mount.querySelectorAll<HTMLButtonElement>('[data-depot-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        depotMode = btn.dataset.depotMode as 'gear' | 'supplies' | 'sell';
+        depotMode = btn.dataset.depotMode as 'gear' | 'ammo' | 'sell';
         render();
       });
     });
@@ -943,36 +928,24 @@ export function renderInteractiveSalvationStation(
         render();
       });
     });
-    mount.querySelectorAll<HTMLButtonElement>('[data-buy-sup]').forEach((btn) => {
+    mount.querySelectorAll<HTMLButtonElement>('[data-ammo-clip]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const sup = supplies[Number(btn.dataset.buySup)];
-        if (!sup || buyer.credits < sup.price) return;
-        if (sup.id === 'supply_universal_ammo') {
-          const wpnIdx = buyer.inventory.findIndex((it) => it.readied && it.ammoClip);
-          const fallbackIdx = wpnIdx >= 0 ? wpnIdx : buyer.inventory.findIndex((it) => it.ammoClip);
-          if (fallbackIdx < 0) {
-            cb.onToast(`${buyer.name} has no ammo-fed weapon to reload!`);
-            return;
-          }
-          const clipRes = buyAmmoClipForWeapon(buyer, fallbackIdx, bundle.items, false);
-          if (!clipRes) {
-            cb.onToast('Weapon magazine is already full or insufficient credits.');
-            return;
-          }
-          cb.onLog(`Supply Depot: ${clipRes.log}`, 'info');
-          cb.onToast(clipRes.log);
-          cb.onRefreshHud();
-          render();
-          return;
-        }
-        const clone = { ...sup.item, nameIds: [...sup.item.nameIds], special: [...sup.item.special] };
-        if (!giveItemSafe(buyer, clone, 16)) {
-          cb.onToast(`${buyer.name}'s pack is full (16/16)!`);
-          return;
-        }
-        buyer.credits -= sup.price;
-        cb.onLog(`Supply Depot: ${buyer.name} bought ${sup.name} (-${sup.price} CR).`, 'info');
-        cb.onToast(`Purchased ${sup.name}!`);
+        const wpnIdx = Number(btn.dataset.ammoClip);
+        const res = buyAmmoClipForWeapon(buyer, wpnIdx, bundle.items, false);
+        if (!res) return;
+        cb.onLog(`Supply Depot: ${res.log}`, res.purchased > 0 ? 'info' : 'hazard');
+        cb.onToast(res.log);
+        cb.onRefreshHud();
+        render();
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-ammo-fill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const wpnIdx = Number(btn.dataset.ammoFill);
+        const res = buyAmmoClipForWeapon(buyer, wpnIdx, bundle.items, true);
+        if (!res) return;
+        cb.onLog(`Supply Depot: ${res.log}`, res.purchased > 0 ? 'info' : 'hazard');
+        cb.onToast(res.log);
         cb.onRefreshHud();
         render();
       });
