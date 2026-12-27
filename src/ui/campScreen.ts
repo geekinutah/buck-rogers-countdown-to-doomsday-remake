@@ -1526,6 +1526,7 @@ export function openLevelUpSkillDialog(
   let generalPointsLeft = LEVEL_UP_GENERAL_POINTS;
   let selectedWeaponSpec: number | null = null;
   let generalFilter = '';
+  let generalTrainedOnly = false;
   let doneCalled = false;
 
   const finishOnce = () => {
@@ -1778,11 +1779,19 @@ export function openLevelUpSkillDialog(
     const previewSkills = buildPreviewSkills();
     const previewChar = buildPreviewChar(previewSkills);
     const chosenNewGeneralSkillId = getChosenNewGeneralSkillId();
-    const filteredGeneral = generalFilter
-      ? generalSkills.filter((s) =>
-          s.name.toLowerCase().includes(generalFilter.trim().toLowerCase())
-        )
-      : generalSkills;
+    const q = generalFilter.trim().toLowerCase();
+    const filteredGeneral = generalSkills.filter((s) => {
+      if (generalTrainedOnly && (ch.skills[s.id] ?? 0) === 0 && (stagedDelta[s.id] ?? 0) === 0) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        getSkillInfo(s.id).shortHint.toLowerCase().includes(q)
+      );
+    });
+    const trainedGeneral = filteredGeneral.filter((s) => (ch.skills[s.id] ?? 0) > 0);
+    const untrainedGeneral = filteredGeneral.filter((s) => (ch.skills[s.id] ?? 0) === 0);
 
     const careerDefs: SkillDef[] = careerSkillIds
       .map((sid) => bundle.rules.skills.find((s) => s.id === sid))
@@ -1796,7 +1805,7 @@ export function openLevelUpSkillDialog(
     const totalPointsLeft = careerPointsLeft + generalPointsLeft;
 
     dlg.innerHTML = `
-      <form method="dialog" class="bg-slate-950 border-2 border-emerald-400/90 rounded-2xl p-4 sm:p-5 w-[min(96vw,920px)] max-h-[90vh] flex flex-col gap-4 text-slate-100 font-mono shadow-2xl shadow-emerald-500/20">
+      <form method="dialog" class="bg-slate-950 border-2 border-emerald-400/90 rounded-2xl p-4 sm:p-5 w-[min(96vw,1080px)] h-[min(92vh,840px)] flex flex-col gap-3.5 text-slate-100 font-mono shadow-2xl shadow-emerald-500/20">
         <!-- Promotion Header -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 shrink-0">
           <div class="flex items-center gap-3">
@@ -1842,16 +1851,16 @@ export function openLevelUpSkillDialog(
           </div>
         </div>
 
-        <!-- Skill Allocation Columns -->
-        <div data-scroll-key="lvl-body" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1 space-y-4">
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <!-- Skill Allocation Columns (Full Matched Height) -->
+        <div class="flex-1 min-h-0 flex flex-col gap-3">
+          <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 gap-4">
             <!-- Career Skills -->
-            <div class="rounded-xl bg-slate-900/90 border border-amber-400/40 p-3 space-y-2">
-              <div class="flex items-center justify-between text-[11px]">
+            <div class="rounded-xl bg-slate-900/90 border border-amber-400/40 p-3 flex flex-col gap-2 min-h-0">
+              <div class="flex items-center justify-between text-[11px] shrink-0">
                 <span class="font-bold text-amber-300 uppercase">CAREER SKILLS (${careerDefs.length})</span>
                 <span class="text-amber-200 font-bold">${careerPointsLeft} PTS LEFT</span>
               </div>
-              <div class="space-y-1.5">
+              <div data-scroll-key="lvl-career" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1 space-y-1.5">
                 ${careerDefs
                   .map((sk) =>
                     renderSkillRow(
@@ -1868,31 +1877,62 @@ export function openLevelUpSkillDialog(
             </div>
 
             <!-- General Skills -->
-            <div class="rounded-xl bg-slate-900/90 border border-sky-400/40 p-3 flex flex-col gap-2">
-              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="rounded-xl bg-slate-900/90 border border-sky-400/40 p-3 flex flex-col gap-2 min-h-0">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
                 <span class="font-bold text-sky-300 uppercase">GENERAL SKILLS (${generalPointsLeft} PTS • ${
                   chosenNewGeneralSkillId !== null ? '1/1' : '0/1'
                 } NEW)</span>
-                <input id="lvl-general-filter" type="search" value="${escapeHtml(
-                  generalFilter
-                )}" placeholder="Filter or learn new..." aria-label="Filter general skills" class="w-40 rounded bg-slate-950 border border-slate-700 focus:border-sky-400 px-2 py-0.5 text-[11px] text-slate-100 outline-none" />
+                <div class="flex items-center gap-1.5">
+                  <button id="lvl-general-trained-toggle" type="button" class="px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                    generalTrainedOnly
+                      ? 'bg-sky-400 text-slate-950 border-sky-300'
+                      : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-sky-400'
+                  }">${generalTrainedOnly ? 'TRAINED ONLY' : 'ALL SKILLS'}</button>
+                  <input id="lvl-general-filter" type="search" value="${escapeHtml(
+                    generalFilter
+                  )}" placeholder="Filter skills..." aria-label="Filter general skills" class="w-36 sm:w-44 rounded bg-slate-950 border border-slate-700 focus:border-sky-400 px-2 py-0.5 text-[11px] text-slate-100 outline-none" />
+                </div>
               </div>
-              <div data-scroll-key="lvl-general" class="space-y-1.5 max-h-72 overflow-y-auto dialogue-scrollbox pr-1">
+              <div data-scroll-key="lvl-general" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1 space-y-1.5">
                 ${
                   filteredGeneral.length === 0
-                    ? `<div class="text-xs text-slate-500 py-4 text-center">No matching general skills.</div>`
-                    : filteredGeneral
-                        .map((sk) =>
-                          renderSkillRow(
-                            sk,
-                            'general',
-                            previewSkills,
-                            previewChar,
-                            'text-sky-300',
-                            chosenNewGeneralSkillId
-                          )
-                        )
-                        .join('')
+                    ? `<div class="text-xs text-slate-500 py-6 text-center">No matching general skills.</div>`
+                    : `${
+                        trainedGeneral.length > 0
+                          ? `<div class="text-[10px] font-bold tracking-wider text-sky-300/90 uppercase px-1 pt-0.5">ALREADY TRAINED (${trainedGeneral.length})</div>
+                             ${trainedGeneral
+                               .map((sk) =>
+                                 renderSkillRow(
+                                   sk,
+                                   'general',
+                                   previewSkills,
+                                   previewChar,
+                                   'text-sky-300',
+                                   chosenNewGeneralSkillId
+                                 )
+                               )
+                               .join('')}`
+                          : ''
+                      }
+                      ${
+                        untrainedGeneral.length > 0
+                          ? `<div class="text-[10px] font-bold tracking-wider text-slate-400 uppercase px-1 ${
+                              trainedGeneral.length > 0 ? 'pt-2.5 border-t border-slate-800/90 mt-2' : 'pt-0.5'
+                            }">LEARN NEW SKILL — MAX 1 PER LEVEL (${untrainedGeneral.length})</div>
+                             ${untrainedGeneral
+                               .map((sk) =>
+                                 renderSkillRow(
+                                   sk,
+                                   'general',
+                                   previewSkills,
+                                   previewChar,
+                                   'text-sky-300',
+                                   chosenNewGeneralSkillId
+                                 )
+                               )
+                               .join('')}`
+                          : ''
+                      }`
                 }
               </div>
             </div>
@@ -1902,7 +1942,7 @@ export function openLevelUpSkillDialog(
             canPickWeaponSpec
               ? `
             <!-- Warrior Even-Level Weapon Specialization (max 3x per weapon) -->
-            <div class="rounded-xl bg-amber-950/25 border border-amber-400/50 p-3.5 space-y-2">
+            <div class="rounded-xl bg-amber-950/25 border border-amber-400/50 p-3 space-y-2 shrink-0">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div class="text-xs font-black text-amber-300 uppercase">WARRIOR WEAPON SPECIALIZATION (EVEN LEVEL ${ch.level})</div>
@@ -2034,6 +2074,11 @@ export function openLevelUpSkillDialog(
         }
         render();
       });
+    });
+
+    dlg.querySelector('#lvl-general-trained-toggle')?.addEventListener('click', () => {
+      generalTrainedOnly = !generalTrainedOnly;
+      render();
     });
 
     const filterInput = dlg.querySelector<HTMLInputElement>('#lvl-general-filter');
