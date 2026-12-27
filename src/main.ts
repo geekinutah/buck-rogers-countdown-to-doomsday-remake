@@ -1765,23 +1765,27 @@ class BuckRogersRemakeApp {
   }
 
   private getCurrentLocationLabel(): string {
-    if (this.hubLocation === 'salvation_hub') return 'Salvation Station HQ';
-    if (this.hubLocation === 'solar_map') return 'Solar System Helm';
-    if (this.hubLocation === 'mars_overland') return 'Mars Surface Overland';
-    if (this.hubLocation === 'venus_overland') return 'Venus Lowlands Overland';
+    const combatSuffix =
+      this.mode === 'combat_iso' && this.combat && this.combat.outcome === 'ongoing'
+        ? ` • COMBAT R${this.combat.round}`
+        : '';
+    if (this.hubLocation === 'salvation_hub') return `Salvation Station HQ${combatSuffix}`;
+    if (this.hubLocation === 'solar_map') return `Solar System Helm${combatSuffix}`;
+    if (this.hubLocation === 'mars_overland') return `Mars Surface Overland${combatSuffix}`;
+    if (this.hubLocation === 'venus_overland') return `Venus Lowlands Overland${combatSuffix}`;
     if (
       this.shipBoardingState?.active &&
       this.exploration?.sector?.eclKey === 'ECL3_B52'
     ) {
-      return `${this.shipBoardingState.profile.deckTitle} — ${getBoardingProgressSummary(this.shipBoardingState)}`;
+      return `${this.shipBoardingState.profile.deckTitle} — ${getBoardingProgressSummary(this.shipBoardingState)}${combatSuffix}`;
     }
     if (
       this.activeBoardingContext &&
       this.exploration?.sector?.eclKey === this.activeBoardingContext.profile.eclKey
     ) {
-      return this.activeBoardingContext.profile.deckTitle;
+      return `${this.activeBoardingContext.profile.deckTitle}${combatSuffix}`;
     }
-    return this.exploration?.sector?.label ?? 'SECTOR 1-16';
+    return `${this.exploration?.sector?.label ?? 'SECTOR 1-16'}${combatSuffix}`;
   }
 
   private getSectorReturnHub(eclKey: string): Exclude<HubLocation, 'explore_3d'> | null {
@@ -4590,6 +4594,21 @@ class BuckRogersRemakeApp {
 
   private saveToSlot(slot: number, silent = false): void {
     if (!this.exploration || this.party.length === 0) return;
+    let combatSnapshot: import('./engine/campaignState').SerializedCombatSnapshot | null = null;
+    if (this.mode === 'combat_iso' && this.combat && this.combat.outcome === 'ongoing') {
+      const { doorCells, ...restCombat } = this.combat;
+      combatSnapshot = {
+        state: {
+          ...structuredClone(restCombat),
+          doorCells: doorCells ? Array.from(doorCells) : undefined,
+        },
+        pendingEclVmCombat: this.pendingEclVmCombat,
+        pendingEclVmLoot: this.pendingEclVmLoot ? structuredClone(this.pendingEclVmLoot) : null,
+        pendingObjectiveEclKey: this.pendingObjectiveAfterCombat?.eclKey ?? null,
+        pendingAuxId: this.pendingAuxAfterCombat?.eclKey ?? null,
+        lastCombatMonsters: structuredClone(this.lastCombatMonsters),
+      };
+    }
     saveCampaignSlot(slot, {
       version: 1,
       savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -4615,6 +4634,7 @@ class BuckRogersRemakeApp {
       eclVmSnapshot: this.eclVm?.serialize(),
       coreReactorCountdown: this.coreReactorCountdown,
       psycheCountdown: this.psycheCountdown,
+      combatSnapshot,
     });
     if (!silent) {
       this.showToast(`Campaign saved to Slot ${slot}!`);
@@ -4628,6 +4648,10 @@ class BuckRogersRemakeApp {
       this.showToast(`Slot ${slot} is empty.`);
       return;
     }
+    this.clearCombatAiTimer();
+    this.autoQuickCombat = false;
+    this.grenadeMode = null;
+    this.selectedEnemyUid = null;
     this.party = saved.party;
     this.campaignFlags = saved.flags;
     this.shipState = saved.shipState ?? createInitialShipState();
@@ -4671,13 +4695,55 @@ class BuckRogersRemakeApp {
       vm.deserialize(saved.eclVmSnapshot);
     }
 
+    // Restore full mid-combat isometric battlefield state when loading a save made during ISO combat
+    const cSnap = saved.combatSnapshot;
+    const restoringCombat = Boolean(cSnap && cSnap.state && cSnap.state.outcome === 'ongoing');
+    if (restoringCombat && cSnap) {
+      const { doorCells, ...restState } = cSnap.state;
+      const hydratedCombat: CombatState = {
+        ...structuredClone(restState),
+        doorCells: Array.isArray(doorCells) ? new Set(doorCells) : undefined,
+      };
+      // Re-link party combatants to live this.party object references so HP/gear/debuffs stay in sync
+      for (const unit of hydratedCombat.combatants) {
+        if (unit.character.side === 0 && !unit.character.isCompanion && !unit.character.isNpc) {
+          const pIdx = this.party.findIndex((p) => p.uid === unit.character.uid);
+          if (pIdx >= 0) {
+            this.party[pIdx] = unit.character;
+          }
+        }
+      }
+      if (vm) vm.setParty(this.party);
+      this.combat = hydratedCombat;
+      this.pendingEclVmCombat = Boolean(cSnap.pendingEclVmCombat);
+      this.pendingEclVmLoot = cSnap.pendingEclVmLoot ? structuredClone(cSnap.pendingEclVmLoot) : null;
+      this.eclVmBusy = this.pendingEclVmCombat;
+      if (cSnap.pendingObjectiveEclKey && SECTOR_OBJECTIVES[cSnap.pendingObjectiveEclKey]) {
+        this.pendingObjectiveAfterCombat = SECTOR_OBJECTIVES[cSnap.pendingObjectiveEclKey];
+      }
+      if (cSnap.pendingAuxId) {
+        this.pendingAuxAfterCombat = AUXILIARY_MISSIONS.find((m) => m.eclKey === cSnap.pendingAuxId) ?? null;
+      }
+      if (Array.isArray(cSnap.lastCombatMonsters)) {
+        this.lastCombatMonsters = structuredClone(cSnap.lastCombatMonsters);
+      }
+    }
+
+    const targetMode = restoringCombat ? 'combat_iso' : 'explore_3d';
     if (this.mode === 'title' || this.mode === 'party_create' || !this.pixiApp) {
-      await this.enterGameWorkspace('explore_3d');
+      await this.enterGameWorkspace(targetMode);
     } else {
       const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
       if (sel) sel.value = saved.sectorEclKey;
-      this.switchMode('explore_3d');
-      this.renderActiveHub();
+      this.switchMode(targetMode);
+      if (!restoringCombat) {
+        this.renderActiveHub();
+      }
+    }
+    if (restoringCombat && this.combat) {
+      this.isoRenderer?.resetCameraForEncounter(this.combat);
+      this.refreshHud();
+      this.driveAiTurnsIfNeeded();
     }
     this.showToast(`Loaded ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}: ${saved.locationLabel}`);
     this.appendLog(`Loaded campaign from ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}.`, 'victory');

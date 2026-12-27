@@ -5,6 +5,7 @@ import type { SolarNavState } from './solarNavigation';
 import type { GameClockState } from './logbookAndWorld';
 import type { DoorMutationRecord } from './eclDoorEvents';
 import type { EclVmSnapshot } from './eclVm';
+import type { CombatState } from './combatEngine';
 import { abilityLookup, rollDice } from './rulesEngine';
 
 /** Muted looping Flow MP4s automatically paired with DAX picture keys when played in DialogueOverlay */
@@ -101,6 +102,15 @@ export interface SaveSlotSummary {
   actsCleared: number;
 }
 
+export interface SerializedCombatSnapshot {
+  state: Omit<CombatState, 'doorCells'> & { doorCells?: string[] };
+  pendingEclVmCombat: boolean;
+  pendingEclVmLoot: { credits: number; itemTypes: number[] } | null;
+  pendingObjectiveEclKey?: string | null;
+  pendingAuxId?: string | null;
+  lastCombatMonsters?: MonsterRecord[];
+}
+
 export interface SavedCampaignPayload {
   version: 1;
   savedAt: string;
@@ -129,6 +139,7 @@ export interface SavedCampaignPayload {
   eclVmSnapshot?: EclVmSnapshot;
   coreReactorCountdown?: number | null;
   psycheCountdown?: number | null;
+  combatSnapshot?: SerializedCombatSnapshot | null;
 }
 
 export function createInitialCampaignFlags(): CampaignFlags {

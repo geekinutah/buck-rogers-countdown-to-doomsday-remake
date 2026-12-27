@@ -197,6 +197,15 @@ export interface EclVmSnapshot {
   vars0Base64: string;
   vars1Base64: string;
   vars2Base64: string;
+  // Optional mid-combat continuation state so loading a mid-combat save resumes EclVm seamlessly
+  pc?: number;
+  gosub?: number[];
+  flags?: boolean[];
+  phase?: RunPhase;
+  pendingResume?: PendingResume | null;
+  curCharIdx?: number;
+  savedCurCharIdx?: number;
+  stop?: boolean;
 }
 
 type PendingResume =
@@ -474,7 +483,7 @@ export class EclVm {
   }
 
   public serialize(): EclVmSnapshot {
-    return {
+    const snap: EclVmSnapshot = {
       version: 1,
       eclFile: this.eclFile,
       blockId: this.blockId,
@@ -488,6 +497,17 @@ export class EclVm {
       vars1Base64: bytesToBase64(this.vars1),
       vars2Base64: bytesToBase64(this.vars2),
     };
+    if (this.pendingResume?.kind === 'combat') {
+      snap.pc = this.pc;
+      snap.gosub = [...this.gosubStack];
+      snap.flags = [...this.flags];
+      snap.phase = { ...this.phase };
+      snap.pendingResume = { ...this.pendingResume };
+      snap.curCharIdx = this.curCharIdx;
+      snap.savedCurCharIdx = this.savedCurCharIdx;
+      snap.stop = this.stop;
+    }
+    return snap;
   }
 
   public deserialize(snap: EclVmSnapshot): void {
@@ -506,8 +526,21 @@ export class EclVm {
       this.loadGeoById(snap.geoId);
     }
     this.refreshMapByte();
-    this.phase = { kind: 'idle' };
-    this.pendingResume = null;
+    if (snap.pendingResume?.kind === 'combat' && typeof snap.pc === 'number') {
+      this.pc = snap.pc & 0xffff;
+      this.gosubStack = Array.isArray(snap.gosub) ? [...snap.gosub] : [];
+      this.flags = Array.isArray(snap.flags) && snap.flags.length === 6
+        ? (snap.flags as [boolean, boolean, boolean, boolean, boolean, boolean])
+        : [false, false, false, false, false, false];
+      this.phase = snap.phase ? { ...snap.phase } : { kind: 'idle' };
+      this.pendingResume = { ...snap.pendingResume };
+      if (typeof snap.curCharIdx === 'number') this.curCharIdx = snap.curCharIdx;
+      if (typeof snap.savedCurCharIdx === 'number') this.savedCurCharIdx = snap.savedCurCharIdx;
+      this.stop = Boolean(snap.stop);
+    } else {
+      this.phase = { kind: 'idle' };
+      this.pendingResume = null;
+    }
   }
 
   private resolveBlock(blockId: number): EclBytecodeBlock | null {
