@@ -197,15 +197,23 @@ export interface EclVmSnapshot {
   vars0Base64: string;
   vars1Base64: string;
   vars2Base64: string;
-  // Optional mid-combat continuation state so loading a mid-combat save resumes EclVm seamlessly
+  // Mid-execution continuation state (mid-dialog, mid-prompt, mid-combat, mid-shop)
   pc?: number;
   gosub?: number[];
   flags?: boolean[];
+  loopPc?: number;
   phase?: RunPhase;
   pendingResume?: PendingResume | null;
   curCharIdx?: number;
   savedCurCharIdx?: number;
+  setCharActive?: boolean;
+  noChar?: boolean;
   stop?: boolean;
+  newBlock?: boolean;
+  pendingMonsters?: EclQueuedMonster[];
+  lootCredits?: number;
+  lootItemTypes?: number[];
+  sprite?: EclSpriteState;
 }
 
 type PendingResume =
@@ -497,15 +505,23 @@ export class EclVm {
       vars1Base64: bytesToBase64(this.vars1),
       vars2Base64: bytesToBase64(this.vars2),
     };
-    if (this.pendingResume?.kind === 'combat') {
+    if (this.pendingResume !== null) {
       snap.pc = this.pc;
       snap.gosub = [...this.gosubStack];
       snap.flags = [...this.flags];
+      snap.loopPc = this.loopPc;
       snap.phase = { ...this.phase };
       snap.pendingResume = { ...this.pendingResume };
       snap.curCharIdx = this.curCharIdx;
       snap.savedCurCharIdx = this.savedCurCharIdx;
+      snap.setCharActive = this.setCharActive;
+      snap.noChar = this.noChar;
       snap.stop = this.stop;
+      snap.newBlock = this.newBlock;
+      snap.pendingMonsters = this.pendingMonsters.map((m) => ({ ...m }));
+      snap.lootCredits = this.lootCredits;
+      snap.lootItemTypes = [...this.lootItemTypes];
+      snap.sprite = { ...this.sprite };
     }
     return snap;
   }
@@ -526,20 +542,36 @@ export class EclVm {
       this.loadGeoById(snap.geoId);
     }
     this.refreshMapByte();
-    if (snap.pendingResume?.kind === 'combat' && typeof snap.pc === 'number') {
+    if (snap.pendingResume && typeof snap.pc === 'number') {
       this.pc = snap.pc & 0xffff;
       this.gosubStack = Array.isArray(snap.gosub) ? [...snap.gosub] : [];
       this.flags = Array.isArray(snap.flags) && snap.flags.length === 6
         ? (snap.flags as [boolean, boolean, boolean, boolean, boolean, boolean])
         : [false, false, false, false, false, false];
+      this.loopPc = typeof snap.loopPc === 'number' ? snap.loopPc & 0xffff : ECL_BASE;
       this.phase = snap.phase ? { ...snap.phase } : { kind: 'idle' };
       this.pendingResume = { ...snap.pendingResume };
       if (typeof snap.curCharIdx === 'number') this.curCharIdx = snap.curCharIdx;
       if (typeof snap.savedCurCharIdx === 'number') this.savedCurCharIdx = snap.savedCurCharIdx;
+      this.setCharActive = Boolean(snap.setCharActive);
+      this.noChar = Boolean(snap.noChar);
       this.stop = Boolean(snap.stop);
+      this.newBlock = Boolean(snap.newBlock);
+      this.pendingMonsters = Array.isArray(snap.pendingMonsters)
+        ? snap.pendingMonsters.map((m) => ({ ...m }))
+        : [];
+      this.lootCredits = typeof snap.lootCredits === 'number' ? snap.lootCredits : 0;
+      this.lootItemTypes = Array.isArray(snap.lootItemTypes) ? [...snap.lootItemTypes] : [];
+      this.sprite = snap.sprite
+        ? { ...snap.sprite }
+        : { active: false, spriteId: 0, spritePic: 255, maxDist: 0, currentDist: 0, approachMask: 0 };
     } else {
       this.phase = { kind: 'idle' };
       this.pendingResume = null;
+      this.pendingMonsters = [];
+      this.lootCredits = 0;
+      this.lootItemTypes = [];
+      this.sprite = { active: false, spriteId: 0, spritePic: 255, maxDist: 0, currentDist: 0, approachMask: 0 };
     }
   }
 

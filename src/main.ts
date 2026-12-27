@@ -129,6 +129,7 @@ import {
   saveCampaignSlot,
   SECTOR_OBJECTIVES,
   type SectorObjective,
+  type SerializedDialogSnapshot,
 } from './engine/campaignState';
 import {
   buildZoneChoicePrompt,
@@ -225,7 +226,11 @@ import {
   openPasscodeDialog,
 } from './ui/logbookAndPasscodeModals';
 import { openCampScreenDialog, openCharacterSheetDialog } from './ui/campScreen';
-import { openExplorationChoiceDialog } from './ui/choiceModal';
+import {
+  dismissActiveChoiceDialog,
+  openExplorationChoiceDialog,
+  setChoiceDialogSaveLoadHandler,
+} from './ui/choiceModal';
 import { openShipDrydockDialog, openTransitInterceptDialog } from './ui/shipDockModal';
 
 class BuckRogersRemakeApp {
@@ -301,6 +306,7 @@ class BuckRogersRemakeApp {
   private pendingEclVmSpaceCombat = false;
   private pendingEclVmLoot: { credits: number; itemTypes: number[] } | null = null;
   private eclVmActivePictureKey: string | null = null;
+  private activeEclDialogState: { yield: EclVmYield; stage: 'dialogue' | 'prompt' } | null = null;
   private pendingOrbitalLaunchToSalvation = false;
   private coreReactorCountdown: number | null = null;
   private psycheCountdown: number | null = null;
@@ -373,6 +379,8 @@ class BuckRogersRemakeApp {
     this.applyGameSettings(this.settings, false);
     this.audio.bindAutoplayUnlock();
     this.dialogueOverlay.setVoiceManifest(this.bundle.voiceManifest);
+    this.dialogueOverlay.setSaveLoadHandler(() => this.openSaveLoadModal());
+    setChoiceDialogSaveLoadHandler(() => this.openSaveLoadModal());
     this.party = createDefaultNeoSquad(this.bundle.rules, this.bundle.items);
     this.exploration = loadSector(this.bundle, 'ECL1_B16');
 
@@ -868,6 +876,7 @@ class BuckRogersRemakeApp {
     this.doorMutations = [];
     this.unlockedDoorZones = new Set();
     this.pendingDoorSealAfterCombat = null;
+    this.dismissAllActiveDialogs();
     this.hubLocation = 'explore_3d';
     this.searchMode = false;
     this.pendingObjectiveAfterCombat = null;
@@ -1770,23 +1779,28 @@ class BuckRogersRemakeApp {
       this.mode === 'combat_iso' && this.combat && this.combat.outcome === 'ongoing'
         ? ` • COMBAT R${this.combat.round}`
         : '';
-    if (this.hubLocation === 'salvation_hub') return `Salvation Station HQ${combatSuffix}`;
-    if (this.hubLocation === 'solar_map') return `Solar System Helm${combatSuffix}`;
-    if (this.hubLocation === 'mars_overland') return `Mars Surface Overland${combatSuffix}`;
-    if (this.hubLocation === 'venus_overland') return `Venus Lowlands Overland${combatSuffix}`;
+    const dialogSuffix =
+      !combatSuffix && (this.activeEclDialogState !== null || this.dialogueOverlay.isOpen())
+        ? ' • DIALOG'
+        : '';
+    const stateSuffix = combatSuffix || dialogSuffix;
+    if (this.hubLocation === 'salvation_hub') return `Salvation Station HQ${stateSuffix}`;
+    if (this.hubLocation === 'solar_map') return `Solar System Helm${stateSuffix}`;
+    if (this.hubLocation === 'mars_overland') return `Mars Surface Overland${stateSuffix}`;
+    if (this.hubLocation === 'venus_overland') return `Venus Lowlands Overland${stateSuffix}`;
     if (
       this.shipBoardingState?.active &&
       this.exploration?.sector?.eclKey === 'ECL3_B52'
     ) {
-      return `${this.shipBoardingState.profile.deckTitle} — ${getBoardingProgressSummary(this.shipBoardingState)}${combatSuffix}`;
+      return `${this.shipBoardingState.profile.deckTitle} — ${getBoardingProgressSummary(this.shipBoardingState)}${stateSuffix}`;
     }
     if (
       this.activeBoardingContext &&
       this.exploration?.sector?.eclKey === this.activeBoardingContext.profile.eclKey
     ) {
-      return `${this.activeBoardingContext.profile.deckTitle}${combatSuffix}`;
+      return `${this.activeBoardingContext.profile.deckTitle}${stateSuffix}`;
     }
-    return `${this.exploration?.sector?.label ?? 'SECTOR 1-16'}${combatSuffix}`;
+    return `${this.exploration?.sector?.label ?? 'SECTOR 1-16'}${stateSuffix}`;
   }
 
   private getSectorReturnHub(eclKey: string): Exclude<HubLocation, 'explore_3d'> | null {
@@ -2255,9 +2269,12 @@ class BuckRogersRemakeApp {
           autofocus
           class="w-full rounded-lg bg-slate-900 border border-sky-400/60 focus:border-amber-400 px-3 py-2 text-base text-white outline-none"
         />
-        <div class="flex justify-end gap-2">
-          <button id="ecl-vm-cancel" type="button" class="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs text-slate-200 cursor-pointer">CANCEL</button>
-          <button id="ecl-vm-ok" type="submit" class="px-4 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase cursor-pointer">CONFIRM [ENTER]</button>
+        <div class="flex items-center justify-between gap-2">
+          <button id="ecl-vm-saveload" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-xs font-bold text-sky-200 cursor-pointer">💾 SAVE / LOAD</button>
+          <div class="flex items-center gap-2">
+            <button id="ecl-vm-cancel" type="button" class="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs text-slate-200 cursor-pointer">CANCEL</button>
+            <button id="ecl-vm-ok" type="submit" class="px-4 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase cursor-pointer">CONFIRM [ENTER]</button>
+          </div>
         </div>
       </form>
     `;
@@ -2269,6 +2286,9 @@ class BuckRogersRemakeApp {
       dlg.remove();
       onSubmit(raw);
     };
+    dlg.querySelector('#ecl-vm-saveload')?.addEventListener('click', () => {
+      this.openSaveLoadModal();
+    });
     dlg.querySelector('form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const inp = dlg.querySelector<HTMLInputElement>('#ecl-vm-inp');
@@ -2518,11 +2538,47 @@ class BuckRogersRemakeApp {
     }
   }
 
-  private handleLiveEclVmYield(y: EclVmYield): void {
+  private dismissAllActiveDialogs(): void {
+    this.activeEclDialogState = null;
+    this.dialogueOverlay.forceDismiss();
+    dismissActiveChoiceDialog();
+    const inp = document.querySelector<HTMLDialogElement>('#ecl-vm-input-dialog');
+    if (inp) {
+      if (inp.open) inp.close();
+      inp.remove();
+    }
+  }
+
+  private restoreCorridorSpriteFromVm(vm: EclVm): void {
+    if (!vm.sprite.active || !this.corridorRenderer) return;
+    const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
+      (e) =>
+        (e.sprite_key && e.sprite_key.endsWith(`#${vm.sprite.spriteId}`)) ||
+        e.sprite_id === vm.sprite.spriteId
+    );
+    if (enc && enc.canonical_sprite) {
+      this.corridorRenderer.setCorridorSprite(
+        enc.canonical_sprite,
+        enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${vm.sprite.spriteId}`,
+        Math.max(0, Math.min(2, vm.sprite.currentDist || 1)),
+        false,
+        enc.sprite_key ?? `SPRIT #${vm.sprite.spriteId}`
+      );
+    }
+  }
+
+  private handleLiveEclVmYield(
+    y: EclVmYield,
+    opts?: { restoring?: boolean; startStage?: 'dialogue' | 'prompt'; startLineIdx?: number }
+  ): void {
     const vm = this.eclVm;
     if (!vm) return;
 
-    this.applyEclVmSideEffects(y);
+    if (!opts?.restoring) {
+      this.applyEclVmSideEffects(y);
+    } else {
+      this.restoreCorridorSpriteFromVm(vm);
+    }
 
     // When EclVm hands off into a visual OVA station/solar/overland hub (ECL1_B17, ECL2_B34, ECL4_B64, ECL5_B80),
     // let the rich hub UI drive interactions instead of popping raw Gold Box "WHERE DO YOU WISH TO GO?" text modals!
@@ -2530,6 +2586,7 @@ class BuckRogersRemakeApp {
       if (vm.eclKey === 'ECL1_B17' && this.hubLocation !== 'salvation_hub') {
         this.enterSalvationStationFromEcl();
       }
+      this.activeEclDialogState = null;
       this.eclVmBusy = false;
       this.corridorRenderer?.clearCorridorSprite();
       this.refreshHud();
@@ -2641,13 +2698,18 @@ class BuckRogersRemakeApp {
     });
 
     if (y.kind === 'idle') {
+      this.activeEclDialogState = null;
       this.eclVmBusy = false;
       this.corridorRenderer?.clearCorridorSprite();
-      this.saveToSlot(0, true);
+      if (!opts?.restoring) {
+        this.saveToSlot(0, true);
+      }
       this.refreshHud();
       if (lines.length > 0) {
-        for (const l of lines) {
-          if (l.text) this.appendLog(l.text.replace(/\n+/g, ' • '), 'info');
+        if (!opts?.restoring) {
+          for (const l of lines) {
+            if (l.text) this.appendLog(l.text.replace(/\n+/g, ' • '), 'info');
+          }
         }
         // Show authentic OG non-WAIT signs / room plaques (PRINT_CLEAR ... EXIT) in the bottom dialogue box
         const picKey = this.eclVmActivePictureKey;
@@ -2665,7 +2727,10 @@ class BuckRogersRemakeApp {
         };
         this.dialogueOverlay.showBeat(
           beat,
-          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules)
+          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+          undefined,
+          undefined,
+          opts?.startLineIdx ?? 0
         );
       }
       return;
@@ -2675,13 +2740,16 @@ class BuckRogersRemakeApp {
 
     const dispatchAfterText = () => {
       if (y.kind === 'wait') {
+        this.activeEclDialogState = null;
         this.handleLiveEclVmYield(vm.resumeWait());
       } else if (y.kind === 'menu') {
         // On ECL2_B34 / ECL6_B99 hub menus, if the UI already switched to a rich hub, don't trap with modal
         if (this.hubLocation !== 'explore_3d') {
+          this.activeEclDialogState = null;
           this.eclVmBusy = false;
           return;
         }
+        this.activeEclDialogState = { yield: y, stage: 'prompt' };
         openExplorationChoiceDialog(
           {
             id: `vm_menu_${y.addrHex}`,
@@ -2697,11 +2765,13 @@ class BuckRogersRemakeApp {
             })),
           },
           (ans) => {
+            this.activeEclDialogState = null;
             const idx = Number(ans.id.replace('m_', '')) || 0;
             this.handleLiveEclVmYield(vm.resumeMenu(idx));
           }
         );
       } else if (y.kind === 'yes_no') {
+        this.activeEclDialogState = { yield: y, stage: 'prompt' };
         openExplorationChoiceDialog(
           {
             id: `vm_yn_${y.addrHex}`,
@@ -2715,29 +2785,35 @@ class BuckRogersRemakeApp {
             ],
           },
           (ans) => {
+            this.activeEclDialogState = null;
             this.handleLiveEclVmYield(vm.resumeYesNo(ans.id === 'yes'));
           }
         );
       } else if (y.kind === 'input_number') {
+        this.activeEclDialogState = { yield: y, stage: 'prompt' };
         this.openEclVmInputModal(
           'number',
           `${this.exploration.sector.label} // NUMERIC INPUT`,
           lines[lines.length - 1]?.text ?? 'Enter a number:',
           (raw) => {
+            this.activeEclDialogState = null;
             const parsed = Math.max(0, Math.min(999999, parseInt(raw, 10) || 0));
             this.handleLiveEclVmYield(vm.resumeInputNumber(parsed));
           }
         );
       } else if (y.kind === 'input_string') {
+        this.activeEclDialogState = { yield: y, stage: 'prompt' };
         this.openEclVmInputModal(
           'text',
           `${this.exploration.sector.label} // TERMINAL INPUT`,
           lines[lines.length - 1]?.text ?? 'Enter text:',
           (raw) => {
+            this.activeEclDialogState = null;
             this.handleLiveEclVmYield(vm.resumeInputString(raw.trim().toUpperCase()));
           }
         );
       } else if (y.kind === 'pick_character') {
+        this.activeEclDialogState = { yield: y, stage: 'prompt' };
         openExplorationChoiceDialog(
           {
             id: `vm_pick_${y.addrHex}`,
@@ -2753,11 +2829,13 @@ class BuckRogersRemakeApp {
             })),
           },
           (ans) => {
+            this.activeEclDialogState = null;
             const idx = Number(ans.id.replace('c_', '')) || 0;
             this.handleLiveEclVmYield(vm.resumePickCharacter(idx));
           }
         );
       } else if (y.kind === 'combat') {
+        this.activeEclDialogState = null;
         const awardBooty = (cr: number, itemIds: number[]) => {
           if (cr > 0) divvyCredits(this.party, cr);
           const names: string[] = [];
@@ -2800,6 +2878,7 @@ class BuckRogersRemakeApp {
           soloChampionUid: soloChar?.uid,
         });
       } else if (y.kind === 'space_combat') {
+        this.activeEclDialogState = null;
         const enemies = this.bundle.ships.enemyShips;
         const chosenIdx = Math.max(0, Math.min(enemies.length - 1, (y.enemyType - 1) % Math.max(1, enemies.length)));
         const enemy = enemies[chosenIdx] ?? enemies[0];
@@ -2808,11 +2887,13 @@ class BuckRogersRemakeApp {
         this.spaceCombat = createSpaceCombat(partyShip, enemy, this.party, this.bundle.rules);
         this.switchMode('space_combat');
       } else if (y.kind === 'logbook') {
+        this.activeEclDialogState = null;
         unlockLogbookEntries(this.unlockedLogbookIds, [y.entryId]);
         this.appendLog(`LOGBOOK ENTRY #${y.entryId} unlocked!`, 'victory');
         this.showToast(`Logbook Entry #${y.entryId} unlocked!`);
         this.handleLiveEclVmYield(vm.resumeModal());
       } else if (y.kind === 'shop') {
+        this.activeEclDialogState = null;
         // Exact OG interp.cpp:1211: block VM execution until the player exits Shop #y.shopId!
         this.openSpaceportDistrictsModal(
           `SUPPLY DEPOT — SHOP #${y.shopId}`,
@@ -2820,14 +2901,21 @@ class BuckRogersRemakeApp {
           () => this.handleLiveEclVmYield(vm.resumeModal())
         );
       } else if (y.kind === 'team_menu') {
+        this.activeEclDialogState = null;
         if (y.menuMode === 9) this.handleCampRest();
         this.handleLiveEclVmYield(vm.resumeModal());
       } else if (y.kind === 'party_lost') {
+        this.activeEclDialogState = null;
         this.eclVmBusy = false;
         this.appendLog('ALL OPERATIVES INCAPACITATED — Reload a saved game from SAVE / LOAD.', 'hazard');
         this.showToast('SQUAD LOST — Open SAVE / LOAD to restore a slot.');
       }
     };
+
+    if (opts?.restoring && opts.startStage === 'prompt') {
+      dispatchAfterText();
+      return;
+    }
 
     // For YES/NO and MENU prompts where the only line is the question itself, pass straight into the choice modal
     const suppressRedundantOverlay =
@@ -2853,10 +2941,13 @@ class BuckRogersRemakeApp {
         lines,
         matchedCutscene: matchedCs,
       };
+      this.activeEclDialogState = { yield: y, stage: 'dialogue' };
       this.dialogueOverlay.showBeat(
         beat,
         (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        dispatchAfterText
+        dispatchAfterText,
+        undefined,
+        opts?.startLineIdx ?? 0
       );
     } else {
       dispatchAfterText();
@@ -4612,6 +4703,7 @@ class BuckRogersRemakeApp {
   }
 
   private openSaveLoadModal(): void {
+    this.dialogueOverlay.pauseForModal();
     openSaveLoadDialog(
       (slot) => this.saveToSlot(slot, false),
       (slot) => this.loadFromSlot(slot),
@@ -4633,6 +4725,11 @@ class BuckRogersRemakeApp {
             }
           );
         },
+        onClosed: (didLoad) => {
+          if (!didLoad) {
+            this.dialogueOverlay.resumeFromModal();
+          }
+        },
       }
     );
   }
@@ -4653,6 +4750,29 @@ class BuckRogersRemakeApp {
         pendingAuxId: this.pendingAuxAfterCombat?.eclKey ?? null,
         lastCombatMonsters: structuredClone(this.lastCombatMonsters),
       };
+    }
+    let dialogSnapshot: SerializedDialogSnapshot | null = null;
+    if (!combatSnapshot) {
+      if (this.activeEclDialogState && this.mode === 'explore_3d' && this.hubLocation === 'explore_3d') {
+        const dlgState = this.dialogueOverlay.getActiveState();
+        dialogSnapshot = {
+          kind: 'ecl_yield',
+          pendingYield: structuredClone(this.activeEclDialogState.yield),
+          stage: this.activeEclDialogState.stage,
+          activePictureKey: this.eclVmActivePictureKey,
+          lineIndex: dlgState?.currentLineIdx ?? 0,
+        };
+      } else if (this.dialogueOverlay.isOpen()) {
+        const dlgState = this.dialogueOverlay.getActiveState();
+        if (dlgState) {
+          dialogSnapshot = {
+            kind: 'standalone_beat',
+            activePictureKey: this.eclVmActivePictureKey,
+            beat: dlgState.beat,
+            lineIndex: dlgState.currentLineIdx,
+          };
+        }
+      }
     }
     saveCampaignSlot(slot, {
       version: 1,
@@ -4680,6 +4800,7 @@ class BuckRogersRemakeApp {
       coreReactorCountdown: this.coreReactorCountdown,
       psycheCountdown: this.psycheCountdown,
       combatSnapshot,
+      dialogSnapshot,
     });
     if (!silent) {
       this.showToast(`Campaign saved to Slot ${slot}!`);
@@ -4693,6 +4814,7 @@ class BuckRogersRemakeApp {
       this.showToast(`Slot ${slot} is empty.`);
       return;
     }
+    this.dismissAllActiveDialogs();
     this.clearCombatAiTimer();
     this.autoQuickCombat = false;
     this.grenadeMode = null;
@@ -4794,6 +4916,25 @@ class BuckRogersRemakeApp {
       this.isoRenderer?.resetCameraForEncounter(this.combat);
       this.refreshHud();
       this.driveAiTurnsIfNeeded();
+    } else if (saved.dialogSnapshot) {
+      const dSnap = saved.dialogSnapshot;
+      this.eclVmActivePictureKey = dSnap.activePictureKey ?? null;
+      if (dSnap.kind === 'ecl_yield' && dSnap.pendingYield && vm) {
+        this.restoreCorridorSpriteFromVm(vm);
+        this.handleLiveEclVmYield(structuredClone(dSnap.pendingYield), {
+          restoring: true,
+          startStage: dSnap.stage ?? 'dialogue',
+          startLineIdx: dSnap.lineIndex ?? 0,
+        });
+      } else if (dSnap.kind === 'standalone_beat' && dSnap.beat) {
+        this.dialogueOverlay.showBeat(
+          structuredClone(dSnap.beat),
+          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+          undefined,
+          undefined,
+          dSnap.lineIndex ?? 0
+        );
+      }
     }
     this.showToast(`Loaded ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}: ${saved.locationLabel}`);
     this.appendLog(`Loaded campaign from ${slot === 0 ? 'Auto-Save' : `Slot ${slot}`}.`, 'victory');

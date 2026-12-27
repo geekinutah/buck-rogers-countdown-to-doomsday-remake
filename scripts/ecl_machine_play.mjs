@@ -334,6 +334,46 @@ async function runVerifyAll({ EclVm, createDefaultNeoSquad }, data) {
     }
   }
 
+  // 9. Mid-dialog save/restore verification (WAIT & MENU snapshot roundtrip across fresh VM instance)
+  {
+    const partyA = createDefaultNeoSquad(data.rules, data.items);
+    const vmA = new EclVm(data.bytecode, data.maps, data.rules, partyA, 0x223344);
+    const yWait = vmA.enterBlock(1, 16);
+    const waitSnap = vmA.serialize();
+    const vmB = new EclVm(data.bytecode, data.maps, data.rules, structuredClone(partyA), 0x111111);
+    vmB.deserialize(waitSnap);
+    const nextA = vmA.resumeWait();
+    const nextB = vmB.resumeWait();
+    const waitMatch =
+      yWait.kind === 'wait' &&
+      nextA.kind === nextB.kind &&
+      nextA.textBuffer.map((c) => c.lineId).join('|') === nextB.textBuffer.map((c) => c.lineId).join('|');
+
+    // Also test mid-MENU save/restore on ECL3_B52 ship lift!
+    const vmMenuA = new EclVm(data.bytecode, data.maps, data.rules, structuredClone(partyA), 0x352001);
+    vmMenuA.setVar0(0x4c61, 1); // Hubble
+    vmMenuA.setVar0(0x4d70, 50);
+    vmMenuA.setVar0(0x4d76, 50);
+    let yM = vmMenuA.enterBlock(3, 52);
+    autoSettle(vmMenuA, yM, { maxTurns: 25, menuChoice: (m) => m.items.length - 1 });
+    vmMenuA.setPosition(3, 3); // Lift tile
+    yM = vmMenuA.playerSearch();
+    let guardM = 0;
+    while (yM.kind === 'wait' && guardM++ < 10) yM = vmMenuA.resumeWait();
+    const menuSnap = vmMenuA.serialize();
+    const vmMenuB = new EclVm(data.bytecode, data.maps, data.rules, structuredClone(partyA), 0x999999);
+    vmMenuB.deserialize(menuSnap);
+    const bridgeIdx = yM.kind === 'menu' ? yM.items.findIndex((t) => t.toUpperCase().includes('BRIDGE')) : -1;
+    const afterMenuB = vmMenuB.resumeMenu(bridgeIdx >= 0 ? bridgeIdx : 0);
+    autoSettle(vmMenuB, afterMenuB, { maxTurns: 10 });
+    const menuMatch = yM.kind === 'menu' && vmMenuB.x === 7 && vmMenuB.y === 7;
+
+    summary.midDialogSnapshotVerified = waitMatch && menuMatch;
+    if (!summary.midDialogSnapshotVerified) {
+      summary.failures.push(`Mid-dialog snapshot roundtrip failed: waitMatch=${waitMatch}, menuMatch=${menuMatch}`);
+    }
+  }
+
   console.log(JSON.stringify(summary, null, 2));
   if (summary.failures.length > 0 || summary.bootedCleanly !== summary.totalBlocks) {
     process.exit(1);

@@ -80,6 +80,8 @@ export class DialogueOverlay {
   private onComplete: (() => void) | null = null;
   private onSkipSequence: (() => void) | null = null;
   private onLaunchCutscene: ((cs: CutsceneEntry) => void) | null = null;
+  private onOpenSaveLoad: (() => void) | null = null;
+  private pausedForModal = false;
 
   constructor(private audio: BuckRogersAudioEngine) {
     this.dialog = document.createElement('dialog');
@@ -126,11 +128,75 @@ export class DialogueOverlay {
     return this.textSpeed;
   }
 
+  public setSaveLoadHandler(fn: () => void): void {
+    this.onOpenSaveLoad = fn;
+  }
+
+  public getActiveState(): { beat: ActiveDialogueBeat; currentLineIdx: number } | null {
+    if (!this.dialog.open || !this.beat) return null;
+    return {
+      beat: structuredClone(this.beat),
+      currentLineIdx: this.currentLineIdx,
+    };
+  }
+
+  public pauseForModal(): void {
+    if (!this.dialog.open) return;
+    this.pausedForModal = true;
+    if (this.nextLineTimer !== null) {
+      window.clearTimeout(this.nextLineTimer);
+      this.nextLineTimer = null;
+    }
+    if (this.fallbackSpeechTimer !== null) {
+      window.clearTimeout(this.fallbackSpeechTimer);
+      this.fallbackSpeechTimer = null;
+    }
+    if (this.autoContinueTimer !== null) {
+      window.clearTimeout(this.autoContinueTimer);
+      this.autoContinueTimer = null;
+    }
+    this.audio.stopVoice();
+    this.isSpeaking = false;
+    const sv = this.dialog.querySelector<HTMLVideoElement>('#dlg-spoken-video');
+    if (sv && !sv.paused) {
+      try { sv.pause(); } catch { /* ignore */ }
+    }
+  }
+
+  public resumeFromModal(): void {
+    if (!this.pausedForModal) return;
+    this.pausedForModal = false;
+    if (!this.dialog.open || !this.beat) return;
+    const sv = this.dialog.querySelector<HTMLVideoElement>('#dlg-spoken-video');
+    if (sv && sv.paused && !sv.ended) {
+      sv.play().catch(() => {});
+      return;
+    }
+    if (this.beatFinishedSpeaking && this.beat.autoContinue) {
+      this.scheduleAutoContinue(AUTO_CONTINUE_DELAY_MS);
+    }
+  }
+
+  public forceDismiss(): void {
+    this.pausedForModal = false;
+    this.clearAllTimers();
+    this.stopEmbeddedVideos();
+    this.audio.stopVoice();
+    this.isSpeaking = false;
+    this.audio.setCutsceneDucking(false);
+    if (this.dialog.open) this.dialog.close();
+    this.beat = null;
+    this.onComplete = null;
+    this.onSkipSequence = null;
+    this.onLaunchCutscene = null;
+  }
+
   public showBeat(
     beat: ActiveDialogueBeat,
     onLaunchCutscene?: (cs: CutsceneEntry) => void,
     onComplete?: () => void,
-    onSkipSequence?: () => void
+    onSkipSequence?: () => void,
+    startLineIdx = 0
   ): void {
     const cleanLines = beat.lines.filter((l) => l.text && l.text.trim().length > 0);
     if (cleanLines.length === 0 && !beat.pictureKey && !beat.spokenVideoUrl && !beat.loopVideoUrl) {
@@ -182,6 +248,7 @@ export class DialogueOverlay {
     this.onSkipSequence = onSkipSequence ?? null;
     this.audio.setCutsceneDucking(true);
 
+    this.pausedForModal = false;
     this.renderShell();
     const shouldDockBottom = Boolean(
       this.beat.dockBottom ||
@@ -191,7 +258,23 @@ export class DialogueOverlay {
     if (!this.dialog.open) this.dialog.showModal();
 
     if (!this.beat.spokenVideoUrl) {
-      this.revealAndSpeakLine(0);
+      const clampedStart = Math.max(0, Math.min(this.beat.lines.length - 1, Math.floor(startLineIdx || 0)));
+      if (clampedStart > 0) {
+        const list = this.dialog.querySelector<HTMLElement>('#dlg-transcript-list');
+        if (list) {
+          for (let i = 0; i < clampedStart; i++) {
+            const prevLine = this.beat.lines[i];
+            if (!prevLine) continue;
+            const entry = document.createElement('div');
+            entry.dataset.lineEntry = String(i);
+            entry.className = 'transition-colors duration-300 text-slate-400 opacity-65';
+            entry.innerHTML = `<p class="font-mono text-sm md:text-[15px] leading-relaxed whitespace-pre-line">${escapeHtml(prevLine.text ?? '')}</p>`;
+            list.appendChild(entry);
+          }
+          this.revealedCount = clampedStart;
+        }
+      }
+      this.revealAndSpeakLine(clampedStart);
     }
   }
 
@@ -639,7 +722,14 @@ export class DialogueOverlay {
           </div>
 
           <div class="px-4 py-3 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
-            <span data-dev-only class="${devHidden}text-slate-400 text-[11px]">UNMUTED FLOW DIALOGUE • GAME MUSIC DUCKED</span>
+            <div class="flex items-center gap-2">
+              ${
+                this.onOpenSaveLoad
+                  ? `<button id="dlg-saveload" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 font-bold cursor-pointer">💾 SAVE / LOAD</button>`
+                  : ''
+              }
+              <span data-dev-only class="${devHidden}text-slate-400 text-[11px]">UNMUTED FLOW DIALOGUE • GAME MUSIC DUCKED</span>
+            </div>
             <div class="flex items-center gap-2 ml-auto">
               ${
                 this.onSkipSequence
@@ -666,6 +756,7 @@ export class DialogueOverlay {
           }
         });
       }
+      this.dialog.querySelector('#dlg-saveload')?.addEventListener('click', () => this.onOpenSaveLoad?.());
       this.dialog.querySelector('#dlg-next')?.addEventListener('click', () => this.close(false));
       this.dialog.querySelector('#dlg-skip-seq')?.addEventListener('click', () => this.close(true));
       return;
@@ -803,12 +894,17 @@ export class DialogueOverlay {
               </div>
             </div>
 
-            <!-- 3 Clean Player Controls -->
+            <!-- Player Controls -->
             <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <button id="dlg-voice-mute" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">
                   ${this.audio.isVoiceMuted() ? '🔇 VOICE OFF' : '🔊 VOICE ON'}
                 </button>
+                ${
+                  this.onOpenSaveLoad
+                    ? `<button id="dlg-saveload" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 font-bold cursor-pointer">💾 SAVE / LOAD</button>`
+                    : ''
+                }
                 ${
                   hasVideoCutscene
                     ? `<button id="dlg-play-video" type="button" class="px-3 py-1.5 rounded bg-indigo-900/90 hover:bg-indigo-800 border border-sky-400/70 text-sky-100 font-bold cursor-pointer">▶ PLAY OVA CUTSCENE</button>`
@@ -885,6 +981,7 @@ export class DialogueOverlay {
       const btn = this.dialog.querySelector<HTMLButtonElement>('#dlg-toggle-og');
       if (btn) btn.textContent = this.useOgCels ? 'VIEW: 1990 OG CELS' : 'VIEW: 1988 OVA ANIM';
     });
+    this.dialog.querySelector('#dlg-saveload')?.addEventListener('click', () => this.onOpenSaveLoad?.());
     this.dialog.querySelector('#dlg-next')?.addEventListener('click', () => this.handleManualNext());
     this.dialog.querySelector('#dlg-close')?.addEventListener('click', () => this.close(false));
     this.dialog.querySelector('#dlg-skip-seq')?.addEventListener('click', () => this.close(true));

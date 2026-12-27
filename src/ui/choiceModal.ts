@@ -5,6 +5,22 @@ import type {
 
 const DIALOG_ID = 'ova-exploration-choice-dialog';
 
+let choiceSaveLoadHandler: (() => void) | null = null;
+
+export function setChoiceDialogSaveLoadHandler(fn: () => void): void {
+  choiceSaveLoadHandler = fn;
+}
+
+export function dismissActiveChoiceDialog(): void {
+  const existing = document.getElementById(DIALOG_ID);
+  if (existing) {
+    if (existing instanceof HTMLDialogElement && existing.open) {
+      existing.close();
+    }
+    existing.remove();
+  }
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -139,9 +155,18 @@ export function openExplorationChoiceDialog(
             ${escapeHtml(prompt.subtitle)}
           </span>
         </div>
-        <span class="text-[10px] text-slate-400 tracking-wider uppercase shrink-0">
-          HOTKEYS [1${prompt.options.length > 1 ? `–${prompt.options.length}` : ''}]
-        </span>
+        <div class="flex items-center gap-2 shrink-0">
+          ${
+            choiceSaveLoadHandler
+              ? `<button id="ova-choice-saveload" type="button" class="px-2.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/55 text-sky-200 text-[10px] font-bold tracking-wider uppercase cursor-pointer">
+                  💾 SAVE / LOAD
+                </button>`
+              : ''
+          }
+          <span class="text-[10px] text-slate-400 tracking-wider uppercase shrink-0">
+            HOTKEYS [1${prompt.options.length > 1 ? `–${prompt.options.length}` : ''}]
+          </span>
+        </div>
       </div>
 
       ${
@@ -221,6 +246,10 @@ export function openExplorationChoiceDialog(
     if (safeFallback) {
       cleanupAndSelect(safeFallback);
     }
+  });
+
+  dialog.querySelector('#ova-choice-saveload')?.addEventListener('click', () => {
+    choiceSaveLoadHandler?.();
   });
 
   buttons.forEach((btn, idx) => {

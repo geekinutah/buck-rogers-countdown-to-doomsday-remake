@@ -1302,12 +1302,24 @@ export function openSaveLoadDialog(
   io?: {
     onExport: (slot: number) => void;
     onImport: (slot: number, onDone: () => void) => void;
+    onClosed?: (didLoad: boolean) => void;
   }
 ): void {
   document.querySelector('#save-load-dialog')?.remove();
   const dlg = document.createElement('dialog');
   dlg.id = 'save-load-dialog';
   dlg.className = 'ova-dialog';
+  let didLoad = false;
+  let notifiedClose = false;
+  const finishClose = () => {
+    if (notifiedClose) return;
+    notifiedClose = true;
+    io?.onClosed?.(didLoad);
+  };
+  dlg.addEventListener('cancel', () => {
+    dlg.remove();
+    finishClose();
+  });
 
   const render = () => {
     const slots = listSaveSlots();
@@ -1373,6 +1385,7 @@ export function openSaveLoadDialog(
     dlg.querySelector('#sl-close')?.addEventListener('click', () => {
       dlg.close();
       dlg.remove();
+      finishClose();
     });
     dlg.querySelectorAll<HTMLButtonElement>('[data-save-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1382,9 +1395,11 @@ export function openSaveLoadDialog(
     });
     dlg.querySelectorAll<HTMLButtonElement>('[data-load-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        onLoad(Number(btn.dataset.loadSlot));
+        didLoad = true;
         dlg.close();
         dlg.remove();
+        finishClose();
+        onLoad(Number(btn.dataset.loadSlot));
       });
     });
     dlg.querySelectorAll<HTMLButtonElement>('[data-export-slot]').forEach((btn) => {

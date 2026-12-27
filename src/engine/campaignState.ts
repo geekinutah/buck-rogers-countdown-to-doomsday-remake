@@ -4,7 +4,8 @@ import type { OverlandTrekState } from './overlandTrek';
 import type { SolarNavState } from './solarNavigation';
 import type { GameClockState } from './logbookAndWorld';
 import type { DoorMutationRecord } from './eclDoorEvents';
-import type { EclVmSnapshot } from './eclVm';
+import type { EclVmSnapshot, EclVmYield } from './eclVm';
+import type { ActiveDialogueBeat } from '../ui/dialogueOverlay';
 import type { CombatState } from './combatEngine';
 import { abilityLookup, rollDice } from './rulesEngine';
 
@@ -111,6 +112,15 @@ export interface SerializedCombatSnapshot {
   lastCombatMonsters?: MonsterRecord[];
 }
 
+export interface SerializedDialogSnapshot {
+  kind: 'ecl_yield' | 'standalone_beat';
+  pendingYield?: EclVmYield;
+  stage?: 'dialogue' | 'prompt';
+  activePictureKey?: string | null;
+  beat?: ActiveDialogueBeat | null;
+  lineIndex?: number;
+}
+
 export interface SavedCampaignPayload {
   version: 1;
   savedAt: string;
@@ -140,6 +150,7 @@ export interface SavedCampaignPayload {
   coreReactorCountdown?: number | null;
   psycheCountdown?: number | null;
   combatSnapshot?: SerializedCombatSnapshot | null;
+  dialogSnapshot?: SerializedDialogSnapshot | null;
 }
 
 export function createInitialCampaignFlags(): CampaignFlags {
