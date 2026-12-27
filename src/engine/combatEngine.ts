@@ -3841,7 +3841,7 @@ export function performCombatDelay(
   if (idx <= state.turnIndex) {
     state.turnIndex = Math.max(-1, state.turnIndex - 1);
   }
-  const log = `${actor.character.name} delays action until later in Round ${state.round}.`;
+  const log = `${actor.character.name} waits until later in Round ${state.round}.`;
   state.log.push({ text: log, tone: 'info' });
   return { delayed: true, log };
 }
