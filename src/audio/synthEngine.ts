@@ -971,6 +971,150 @@ export class BuckRogersAudioEngine {
     };
   }
 
+  /** Deep sub-bass hull lurch / explosion rumble SFX for screen-shake beats */
+  public playHullShakeRumble(intensity: 'mild' | 'heavy' = 'heavy'): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return;
+    const now = ctx.currentTime;
+    const dur = intensity === 'heavy' ? 1.15 : 0.7;
+
+    // Deep sub-bass hull thud
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = this.mode === 'opl2' ? 'triangle' : 'sine';
+    sub.frequency.setValueAtTime(intensity === 'heavy' ? 82 : 64, now);
+    sub.frequency.exponentialRampToValueAtTime(24, now + dur);
+    subGain.gain.setValueAtTime(intensity === 'heavy' ? 0.45 : 0.24, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    sub.connect(subGain);
+    subGain.connect(this.sfxBus);
+    sub.start(now);
+    sub.stop(now + dur + 0.05);
+
+    // Filtered rumble noise burst (weapons recoil / bulkhead tremor)
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(intensity === 'heavy' ? 420 : 280, now);
+    lp.frequency.exponentialRampToValueAtTime(65, now + dur);
+    lp.Q.value = 2.4;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(intensity === 'heavy' ? 0.34 : 0.18, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(lp);
+    lp.connect(ng);
+    ng.connect(this.sfxBus);
+    noise.start(now);
+  }
+
+  /** Procedural 1988 Anime OVA rocket thruster ignition & launch bay roar */
+  public playRocketLaunchRumble(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return;
+    const now = ctx.currentTime;
+    const dur = 2.4;
+
+    // Low-end rocket afterburner thrust noise
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.setValueAtTime(160, now);
+    bp.frequency.exponentialRampToValueAtTime(980, now + 0.75);
+    bp.frequency.exponentialRampToValueAtTime(240, now + dur);
+    bp.Q.value = 1.6;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.01, now);
+    ng.gain.linearRampToValueAtTime(0.36, now + 0.35);
+    ng.gain.setValueAtTime(0.32, now + 1.3);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.sfxBus);
+    noise.start(now);
+
+    // Rising turbine spool whine
+    const turbine = ctx.createOscillator();
+    const tg = ctx.createGain();
+    turbine.type = this.mode === 'opl2' ? 'square' : 'sawtooth';
+    turbine.frequency.setValueAtTime(110, now);
+    turbine.frequency.exponentialRampToValueAtTime(460, now + 1.1);
+    turbine.frequency.exponentialRampToValueAtTime(280, now + dur);
+    const tlp = ctx.createBiquadFilter();
+    tlp.type = 'lowpass';
+    tlp.frequency.value = 800;
+    tg.gain.setValueAtTime(0.005, now);
+    tg.gain.linearRampToValueAtTime(0.09, now + 0.4);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    turbine.connect(tlp);
+    tlp.connect(tg);
+    tg.connect(this.sfxBus);
+    turbine.start(now);
+    turbine.stop(now + dur + 0.05);
+
+    // Sub-bass ignition whoom
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(55, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + dur);
+    sg.gain.setValueAtTime(0.01, now);
+    sg.gain.linearRampToValueAtTime(0.34, now + 0.25);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    sub.connect(sg);
+    sg.connect(this.sfxBus);
+    sub.start(now);
+    sub.stop(now + dur + 0.05);
+  }
+
+  /** Metallic docking clamp + pneumatic airlock seal SFX */
+  public playAirlockDockSfx(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return;
+    const now = ctx.currentTime;
+
+    // Metallic clamp clunk
+    const clunk = ctx.createOscillator();
+    const cg = ctx.createGain();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime(145, now);
+    clunk.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+    cg.gain.setValueAtTime(0.32, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    clunk.connect(cg);
+    cg.connect(this.sfxBus);
+    clunk.start(now);
+    clunk.stop(now + 0.2);
+
+    // Pneumatic airlock hiss
+    const dur = 0.55;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = buf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3400, now + 0.14);
+    hp.frequency.exponentialRampToValueAtTime(1400, now + 0.14 + dur);
+    hp.Q.value = 1.8;
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.001, now);
+    hg.gain.setValueAtTime(0.14, now + 0.14);
+    hg.gain.exponentialRampToValueAtTime(0.001, now + 0.14 + dur);
+    hiss.connect(hp);
+    hp.connect(hg);
+    hg.connect(this.sfxBus);
+    hiss.start(now + 0.14);
+  }
+
   public async playVoiceClips(
     clips: VoiceClipRef[],
     pauseMs = 150,

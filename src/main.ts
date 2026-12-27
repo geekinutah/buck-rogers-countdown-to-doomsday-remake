@@ -380,6 +380,7 @@ class BuckRogersRemakeApp {
     this.audio.bindAutoplayUnlock();
     this.dialogueOverlay.setVoiceManifest(this.bundle.voiceManifest);
     this.dialogueOverlay.setSaveLoadHandler(() => this.openSaveLoadModal());
+    this.dialogueOverlay.setLineRevealHandler((line) => this.handleDialogueLineShakeCue(line.id));
     setChoiceDialogSaveLoadHandler(() => this.openSaveLoadModal());
     this.party = createDefaultNeoSquad(this.bundle.rules, this.bundle.items);
     this.exploration = loadSector(this.bundle, 'ECL1_B16');
@@ -1856,6 +1857,159 @@ class BuckRogersRemakeApp {
     }
   }
 
+  private static readonly HEAVY_SHAKE_LINE_IDS = new Set<string>([
+    'ECL1_B16_9531',
+    'ECL1_B16_9580',
+    'ECL1_B16_9A37',
+    'ECL2_B32_8255',
+    'ECL2_B32_A390',
+    'ECL2_B33_819A',
+    'ECL2_B33_A0D7',
+    'ECL2_B33_A395',
+    'ECL2_B35_812A',
+    'ECL2_B35_8853',
+    'ECL3_B49_997D',
+    'ECL3_B50_8824',
+    'ECL3_B50_884A',
+    'ECL4_B65_9753',
+    'ECL4_B66_9AC2',
+    'ECL4_B67_9848',
+    'ECL5_B83_919D',
+    'ECL6_B96_9A82',
+    'ECL6_B97_A105',
+    'ECL6_B98_83BD',
+    'ECL6_B98_847E',
+    'ECL6_B98_8F85',
+    'ECL6_B98_9642',
+  ]);
+
+  private static readonly MILD_SHAKE_LINE_IDS = new Set<string>([
+    'ECL3_B48_93F2',
+    'ECL5_B82_8B7F',
+  ]);
+
+  private handleDialogueLineShakeCue(lineId: string): void {
+    const baseId = lineId.replace(/__merged$/, '');
+    if (baseId === 'ECL1_B17_9283' || baseId === 'ECL1_B17_9291') {
+      this.audio.playRocketLaunchRumble();
+      this.triggerScreenShake('mild', false);
+      return;
+    }
+    if (BuckRogersRemakeApp.HEAVY_SHAKE_LINE_IDS.has(baseId)) {
+      this.triggerScreenShake('heavy', true);
+      return;
+    }
+    if (BuckRogersRemakeApp.MILD_SHAKE_LINE_IDS.has(baseId)) {
+      this.triggerScreenShake('mild', true);
+    }
+  }
+
+  private triggerScreenShake(intensity: 'mild' | 'heavy' = 'heavy', playRumble = true): void {
+    if (playRumble) {
+      this.audio.playHullShakeRumble(intensity);
+    }
+    const cls = intensity === 'heavy' ? 'ova-shake-heavy' : 'ova-shake-mild';
+    const durMs = intensity === 'heavy' ? 920 : 740;
+    const targets: HTMLElement[] = [this.root];
+    document.querySelectorAll<HTMLElement>('dialog.ova-dialog[open] > div').forEach((card) => {
+      targets.push(card);
+    });
+    for (const el of targets) {
+      el.classList.remove('ova-shake-heavy', 'ova-shake-mild');
+      void el.offsetWidth;
+      el.classList.add(cls);
+      window.setTimeout(() => el.classList.remove(cls), durMs);
+    }
+    if (intensity === 'heavy') {
+      const flash = document.createElement('div');
+      flash.className =
+        'ova-impact-flash pointer-events-none fixed inset-0 z-[9999] bg-[radial-gradient(circle_at_center,transparent_48%,rgba(244,63,94,0.42)_100%)]';
+      document.body.appendChild(flash);
+      window.setTimeout(() => flash.remove(), 680);
+    }
+  }
+
+  private playDerelictTugLaunchSequence(): void {
+    // Authentic 1990 ECL1_B17 (0x915D..0x940E) Tug Launch -> Earth Orbit Debris Search -> Derelict Docking!
+    const getLines = (ids: string[]) =>
+      ids
+        .map((id) => this.bundle.dialogueLineById.get(id))
+        .filter((l): l is NonNullable<typeof l> => Boolean(l && l.text));
+
+    const launchLines = getLines([
+      'ECL1_B17_915D',
+      'ECL1_B17_9180',
+      'ECL1_B17_91C0',
+      'ECL1_B17_91FB',
+      'ECL1_B17_9223',
+      'ECL1_B17_9283',
+      'ECL1_B17_9291',
+    ]);
+    const transitLines = getLines([
+      'ECL1_B17_92E6',
+      'ECL1_B17_934C',
+      'ECL1_B17_9377',
+      'ECL1_B17_93AF',
+      'ECL1_B17_940E',
+    ]);
+
+    const dockAndEnterDerelict = () => {
+      advanceGameClock(this.gameClock, 2880); // "AFTER A COUPLE OF DAYS..."
+      this.audio.playAirlockDockSfx();
+      this.appendLog('ORBITAL TRANSIT COMPLETE: NEO tug docked to Derelict Vessel (Sector 2-32).', 'victory');
+      this.enterDungeonSector('ECL2_B32');
+    };
+
+    if (launchLines.length === 0 && transitLines.length === 0) {
+      dockAndEnterDerelict();
+      return;
+    }
+
+    const playTransitBeat = () => {
+      if (transitLines.length === 0) {
+        dockAndEnterDerelict();
+        return;
+      }
+      this.audio.playTrack('OST_SOLAR_CRUISE');
+      this.dialogueOverlay.showBeat(
+        {
+          id: 'ECL1_B17_DERELICT_TRANSIT',
+          ecl: 'ECL1_B17',
+          addr: '0x92E6',
+          pictureKey: 'PIC8.DAX#74',
+          pictureKind: 'bigpic',
+          loopVideoUrl: '/hd_assets/cutscenes/CS_ORBIT_ASTEROID_BELT.mp4',
+          titleOverride: 'EARTH ORBIT DEBRIS FIELD // SALVAGE TRANSIT',
+          autoContinue: true,
+          lines: transitLines,
+          matchedCutscene: null,
+        },
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        dockAndEnterDerelict,
+        dockAndEnterDerelict
+      );
+    };
+
+    this.audio.playSfx(10, 0);
+    this.dialogueOverlay.showBeat(
+      {
+        id: 'ECL1_B17_TUG_LAUNCH',
+        ecl: 'ECL1_B17',
+        addr: '0x915D',
+        pictureKey: 'PIC1.DAX#65',
+        pictureKind: 'bigpic',
+        loopVideoUrl: '/hd_assets/cutscenes/CS_ECL1_B17_ORBITAL_LAUNCH.mp4',
+        titleOverride: 'SALVATION LAUNCH BAY // NEO TUG DEPARTURE',
+        autoContinue: true,
+        lines: launchLines,
+        matchedCutscene: null,
+      },
+      (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+      playTransitBeat,
+      dockAndEnterDerelict
+    );
+  }
+
   private playSalvationArrivalBriefing(): void {
     // Authentic OG ECL1_B17 (0x8069..0x80E2): Commander Turabian greets you at Salvation Station,
     // delivers LOGBOOK entry #41 ("HIS SPEECH" -> LOG_01), and assigns your tug to the Derelict Vessel (Sector 2-32).
@@ -1965,7 +2119,7 @@ class BuckRogersRemakeApp {
 
     if (this.hubLocation === 'salvation_hub') {
       renderInteractiveSalvationStation(mount, this.bundle, this.party, this.campaignFlags, this.shipState, {
-        onLaunchDerelict: () => this.enterDungeonSector('ECL2_B32'),
+        onLaunchDerelict: () => this.playDerelictTugLaunchSequence(),
         onLaunchSolarSystem: () => {
           placeShipAtBody(this.solarNav, 'earth');
           this.openHub('solar_map');
@@ -2488,6 +2642,7 @@ class BuckRogersRemakeApp {
           const totalDmg = Number(eff.data.totalDmg ?? 0);
           if (totalDmg > 0) {
             this.audio.playSfx(9, 0);
+            this.triggerScreenShake('heavy', false);
             this.appendLog(`HAZARD DAMAGE: Squad took ${totalDmg} HP damage!`, 'hazard');
           }
           break;

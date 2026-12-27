@@ -194,3 +194,54 @@ dialog.ova-dialog.ova-dialog--bottom[open]::backdrop {
 .dialogue-scrollbox::-webkit-scrollbar-thumb:hover {
   background: rgba(251, 191, 36, 0.8);
 }
+
+/* Cinematic 1988 OVA Screen Shake & Hull-Impact Flash */
+@keyframes ovaScreenShakeHeavy {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg); }
+  10%  { transform: translate3d(-10px, -6px, 0) rotate(-0.75deg); }
+  20%  { transform: translate3d(11px, 7px, 0) rotate(0.7deg); }
+  30%  { transform: translate3d(-9px, 5px, 0) rotate(-0.55deg); }
+  42%  { transform: translate3d(8px, -6px, 0) rotate(0.5deg); }
+  54%  { transform: translate3d(-6px, 4px, 0) rotate(-0.35deg); }
+  66%  { transform: translate3d(5px, -3px, 0) rotate(0.25deg); }
+  78%  { transform: translate3d(-3px, 2px, 0) rotate(-0.12deg); }
+  90%  { transform: translate3d(2px, -1px, 0) rotate(0.06deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+}
+
+@keyframes ovaScreenShakeMild {
+  0%   { transform: translate3d(0, 0, 0); }
+  15%  { transform: translate3d(-3px, 2px, 0); }
+  30%  { transform: translate3d(3px, -2px, 0); }
+  45%  { transform: translate3d(-2px, -2px, 0); }
+  60%  { transform: translate3d(2px, 2px, 0); }
+  75%  { transform: translate3d(-1.5px, 1px, 0); }
+  90%  { transform: translate3d(1px, -1px, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes ovaImpactFlash {
+  0%   { opacity: 0.72; }
+  35%  { opacity: 0.32; }
+  100% { opacity: 0; }
+}
+
+.ova-shake-heavy {
+  animation: ovaScreenShakeHeavy 0.9s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.ova-shake-mild {
+  animation: ovaScreenShakeMild 0.72s ease-in-out both;
+}
+
+.ova-impact-flash {
+  animation: ovaImpactFlash 0.65s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ova-shake-heavy,
+  .ova-shake-mild,
+  .ova-impact-flash {
+    animation: none;
+  }
+}

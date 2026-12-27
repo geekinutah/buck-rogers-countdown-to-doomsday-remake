@@ -81,6 +81,7 @@ export class DialogueOverlay {
   private onSkipSequence: (() => void) | null = null;
   private onLaunchCutscene: ((cs: CutsceneEntry) => void) | null = null;
   private onOpenSaveLoad: (() => void) | null = null;
+  private onLineReveal: ((line: DialogueLine, idx: number) => void) | null = null;
   private pausedForModal = false;
 
   constructor(private audio: BuckRogersAudioEngine) {
@@ -130,6 +131,10 @@ export class DialogueOverlay {
 
   public setSaveLoadHandler(fn: () => void): void {
     this.onOpenSaveLoad = fn;
+  }
+
+  public setLineRevealHandler(fn: (line: DialogueLine, idx: number) => void): void {
+    this.onLineReveal = fn;
   }
 
   public getActiveState(): { beat: ActiveDialogueBeat; currentLineIdx: number } | null {
@@ -372,6 +377,7 @@ export class DialogueOverlay {
 
     this.currentLineIdx = idx;
     this.beatFinishedSpeaking = false;
+    this.onLineReveal?.(line, idx);
     if (this.nextLineTimer !== null) {
       window.clearTimeout(this.nextLineTimer);
       this.nextLineTimer = null;
@@ -914,7 +920,9 @@ export class DialogueOverlay {
               <div class="flex items-center gap-2">
                 ${
                   this.onSkipSequence
-                    ? `<button id="dlg-skip-seq" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 cursor-pointer">SKIP BRIEFING</button>`
+                    ? `<button id="dlg-skip-seq" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 cursor-pointer">${
+                        this.beat.id.includes('LAUNCH') || this.beat.id.includes('TRANSIT') ? 'SKIP LAUNCH' : 'SKIP BRIEFING'
+                      }</button>`
                     : `<button id="dlg-close" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 cursor-pointer">CLOSE [ESC]</button>`
                 }
                 <button id="dlg-next" type="button" autofocus class="px-4 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold cursor-pointer">
