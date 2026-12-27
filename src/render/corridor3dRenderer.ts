@@ -235,6 +235,7 @@ export class Corridor3DRenderer {
     ) {
       return 'lift';
     } else if (eclKey === 'ECL2_B32') {
+      if (ev === 2) return 'console';
       if (ev === 5 || ev === 6) return 'airshaft';
       if (ev === 4 || ev === 7 || ev === 8 || ev === 9 || ev === 10) return 'ladder';
     }
@@ -707,6 +708,52 @@ export class Corridor3DRenderer {
           g.moveTo(s0.x, s0.y)
             .lineTo(s1.x, s1.y)
             .stroke({ color: 0x38bdf8, width: Math.max(1.1, 1.8 * depthShade), alpha: 0.78 });
+        }
+      } else if (landmark === 'console') {
+        // Wall-mounted tactical scanner & turret control console (CRT scope + status LEDs + control deck)
+        const f0 = bilerp(0.16, 0.2);
+        const f1 = bilerp(0.84, 0.2);
+        const f2 = bilerp(0.84, 0.8);
+        const f3 = bilerp(0.16, 0.8);
+        g.poly([f0.x, f0.y, f1.x, f1.y, f2.x, f2.y, f3.x, f3.y])
+          .fill({ color: 0x0b1224, alpha: 0.94 })
+          .stroke({ color: 0x38bdf8, width: Math.max(1.4, 2.2 * depthShade), alpha: 0.88 });
+
+        // Recessed scanner CRT screen
+        const sc0 = bilerp(0.22, 0.25);
+        const sc1 = bilerp(0.78, 0.25);
+        const sc2 = bilerp(0.78, 0.56);
+        const sc3 = bilerp(0.22, 0.56);
+        g.poly([sc0.x, sc0.y, sc1.x, sc1.y, sc2.x, sc2.y, sc3.x, sc3.y])
+          .fill({ color: 0x04131c, alpha: 0.96 })
+          .stroke({ color: 0x22d3ee, width: Math.max(1.1, 1.8 * depthShade), alpha: 0.82 });
+
+        // Scanner crosshair lines
+        const h0 = bilerp(0.24, 0.405);
+        const h1 = bilerp(0.76, 0.405);
+        const v0 = bilerp(0.5, 0.27);
+        const v1 = bilerp(0.5, 0.54);
+        g.moveTo(h0.x, h0.y)
+          .lineTo(h1.x, h1.y)
+          .moveTo(v0.x, v0.y)
+          .lineTo(v1.x, v1.y)
+          .stroke({ color: 0x22d3ee, width: Math.max(0.8, 1.2 * depthShade), alpha: 0.48 });
+
+        // Lower control keypad panel
+        const k0 = bilerp(0.22, 0.62);
+        const k1 = bilerp(0.78, 0.62);
+        const k2 = bilerp(0.78, 0.75);
+        const k3 = bilerp(0.22, 0.75);
+        g.poly([k0.x, k0.y, k1.x, k1.y, k2.x, k2.y, k3.x, k3.y])
+          .fill({ color: 0x1e293b, alpha: 0.92 })
+          .stroke({ color: 0xfbbf24, width: Math.max(1, 1.5 * depthShade), alpha: 0.75 });
+
+        // Indicator LEDs (amber/red offline turret indicators)
+        const ledColors = [0xf43f5e, 0xfbbf24, 0x38bdf8, 0xf43f5e];
+        for (let i = 0; i < ledColors.length; i++) {
+          const lp = bilerp(0.29 + i * 0.14, 0.685);
+          g.circle(lp.x, lp.y, Math.max(1.8, 3.2 * depthShade))
+            .fill({ color: ledColors[i], alpha: 0.92 });
         }
       }
     }
