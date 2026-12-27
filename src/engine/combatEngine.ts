@@ -3112,19 +3112,24 @@ export function advanceCombatTurn(
         }
         if (ch.status !== 'Dying') continue;
         ch.negativeHp += 1;
+        const isFriendly = ch.side === 0;
         if (ch.negativeHp >= 30) {
           ch.status = 'Dead';
-          state.log.push({
-            text: `${ch.name} has bled out and died!`,
-            tone: 'hazard',
-          });
+          if (isFriendly) {
+            state.log.push({
+              text: `${ch.name} has bled out and died!`,
+              tone: 'hazard',
+            });
+          }
         } else if (ch.negativeHp >= 10) {
           ch.status = 'Comatose';
-          state.log.push({
-            text: `${ch.name} is bleeding out — slipped into a coma! Stabilize with a Medic!`,
-            tone: 'hazard',
-          });
-        } else {
+          if (isFriendly) {
+            state.log.push({
+              text: `${ch.name} is bleeding out — slipped into a coma! Stabilize with a Medic!`,
+              tone: 'hazard',
+            });
+          }
+        } else if (isFriendly) {
           state.log.push({
             text: `${ch.name} is bleeding out — stabilize with a Medic!`,
             tone: 'hazard',

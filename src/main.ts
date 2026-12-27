@@ -564,7 +564,11 @@ class BuckRogersRemakeApp {
           if (document.querySelector('dialog[open]')) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            this.finishCombatAndReturn();
+            if (this.combat.outcome === 'victory') {
+              this.showCombatOutcomeOverlay();
+            } else {
+              this.finishCombatAndReturn();
+            }
           }
           return;
         }
@@ -2304,6 +2308,7 @@ class BuckRogersRemakeApp {
           const pid = Number(eff.data.pictureId ?? 255);
           if (pid === 255) {
             this.eclVmActivePictureKey = null;
+            this.corridorRenderer?.clearCorridorSprite();
           } else {
             const bigKey = `BIGPIC${vm.eclFile}.DAX#${pid}`;
             const picKey = `PIC${vm.eclFile}.DAX#${pid}`;
@@ -4606,6 +4611,12 @@ class BuckRogersRemakeApp {
     this.pendingObjectiveAfterCombat = null;
     this.pendingAuxAfterCombat = null;
     this.pendingAuxAfterSpaceCombat = null;
+    this.eclVmBusy = false;
+    this.pendingEclVmCombat = false;
+    this.pendingEclVmSpaceCombat = false;
+    this.pendingEclVmLoot = null;
+    this.eclVmActivePictureKey = null;
+    this.corridorRenderer?.clearCorridorSprite();
     this.combat = null;
     this.spaceCombat = null;
 
@@ -4747,6 +4758,7 @@ class BuckRogersRemakeApp {
     }
   ): void {
     this.clearCombatAiTimer();
+    this.corridorRenderer?.clearCorridorSprite();
     this.autoQuickCombat = false;
     this.grenadeMode = null;
     this.selectedEnemyUid = null;
@@ -5847,23 +5859,50 @@ class BuckRogersRemakeApp {
         );
       }
 
-      const livingCount = Math.max(1, this.party.filter((c) => c.status !== 'Dead').length);
+      const activeMembers = this.party.filter((c) => c.status === 'Okay');
+      const xpRecipients =
+        activeMembers.length > 0
+          ? activeMembers
+          : this.party.filter((c) => c.status !== 'Dead');
       const xpTotal = wonCombat.xpEarned;
-      const xpEach = Math.floor(xpTotal / livingCount);
-      for (const ch of this.party) {
-        if (ch.status !== 'Dead') ch.xp += xpEach;
+      const xpEach = Math.floor(xpTotal / Math.max(1, xpRecipients.length));
+      for (const ch of xpRecipients) {
+        ch.xp += xpEach;
       }
 
-      const lootCredits = wonCombat.creditsEarned;
+      const wasVmCombat = this.pendingEclVmCombat;
+      const vmLoot = this.pendingEclVmLoot;
+      const defeatedEnemies = wonCombat.combatants.filter(
+        (c) => c.character.side === 1 && c.character.status !== 'Okay'
+      ).length;
+
+      let lootCredits = wonCombat.creditsEarned;
       const lootItems = [...wonCombat.lootItems];
+      if (vmLoot) {
+        lootCredits += Math.max(0, vmLoot.credits);
+        for (const itemId of vmLoot.itemTypes) {
+          // Exact OG interp.cpp:749: TREASURE operand is 1-based ITEM0 record id (1..91)
+          const tmpl = this.bundle.items.templates.find((t) => t.id === itemId);
+          if (tmpl) lootItems.push(structuredClone(tmpl));
+        }
+      }
       const completedObj = this.pendingObjectiveAfterCombat;
       const completedAux = this.pendingAuxAfterCombat;
       this.pendingObjectiveAfterCombat = null;
       this.pendingAuxAfterCombat = null;
+      this.pendingEclVmCombat = false;
+      this.pendingEclVmLoot = null;
+      this.corridorRenderer?.clearCorridorSprite();
       this.combat = null;
       this.refreshHud();
 
       const finishAfterBooty = () => {
+        this.corridorRenderer?.clearCorridorSprite();
+        if (wasVmCombat && this.eclVm) {
+          this.switchMode('explore_3d');
+          this.handleLiveEclVmYield(this.eclVm.resumeCombat('victory', defeatedEnemies));
+          return;
+        }
         if (completedAux) {
           this.pendingDoorSealAfterCombat = null;
           this.completeAuxiliaryMission(completedAux);
@@ -5944,6 +5983,7 @@ class BuckRogersRemakeApp {
 
   private finishCombatAndReturn(): void {
     this.clearCombatAiTimer();
+    this.corridorRenderer?.clearCorridorSprite();
     this.autoQuickCombat = false;
     this.removeCombatOutcomeOverlay();
     let won = false;
