@@ -420,6 +420,49 @@ export const SECTOR_LOGBOOK_MAP: Record<string, number[]> = {
   ECL6_B99: [27],
 };
 
+/**
+ * Exact 1:1 mapping from 1990 OG ECL `LOGBOOK` opcode entry numbers (printed manual logbook IDs)
+ * to our sequential `LOGBOOK_ENTRIES` IDs (1..30).
+ */
+export const OG_LOGBOOK_NUM_TO_ID: Record<number, number> = {
+  41: 1, // ECL1_B17 0x80B3
+  38: 2, // ECL2_B32 0x8CB1
+  50: 3, // ECL2_B32 0x97AB
+  21: 4, // ECL2_B32 0x9CA4
+  28: 5, // ECL2_B33 0x908E
+  7: 6,  // ECL2_B33 0x963A
+  17: 7, // ECL2_B33 0x96A3
+  60: 8, // ECL2_B33 0x9728
+  54: 9, // ECL2_B33 0x9AD7
+  39: 10, // ECL3_B49 0x924D
+  14: 11, // ECL3_B50 0x8FD3
+  44: 12, // ECL3_B50 0x9AD6
+  27: 13, // ECL3_B50 0xA244
+  55: 14, // ECL4_B64 0x814A
+  70: 15, // ECL4_B64 0x9105
+  10: 16, // ECL4_B64 0x94C7
+  34: 17, // ECL4_B64 0x95AE
+  68: 18, // ECL4_B64 0x9C0E
+  66: 19, // ECL4_B66 0x8D29
+  35: 20, // ECL4_B66 0x9326
+  71: 21, // ECL4_B66 0x972C
+  63: 22, // ECL4_B66 0xA0B8
+  45: 23, // ECL5_B81 0x931B
+  46: 24, // ECL5_B81 0x9754
+  52: 25, // ECL5_B82 0x9137
+  30: 26, // ECL5_B83 0x8F08
+  4: 27,  // ECL6_B96 0x857D
+  22: 28, // ECL6_B96 0x8714
+  8: 29,  // ECL6_B96 0x9773
+  29: 30, // ECL6_B97 0x872A
+};
+
+export function resolveOgLogbookId(ogEntryNum: number): number | null {
+  const mapped = OG_LOGBOOK_NUM_TO_ID[Math.floor(ogEntryNum)];
+  if (mapped !== undefined) return mapped;
+  return null;
+}
+
 export function getLogbookEntryById(id: number): LogbookEntry | undefined {
   return LOGBOOK_ENTRIES.find((e) => e.id === id);
 }

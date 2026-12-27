@@ -1102,14 +1102,16 @@ export class EclVm {
   }
 
   private statusToOgCode(st: Character['status']): number {
+    // Exact 1990 OG character status byte (+0xD4 / 0x7D00):
+    // 1=Okay, 2=Gone, 3=Dead, 4=Dying, 5=Unconscious (wakes on rest), 6=Fled, 7=Poisoned, 8=Comatose (clinic only)
     switch (st) {
       case 'Okay': return 1;
-      case 'Unconscious': return 2;
-      case 'Dying': return 3;
-      case 'Comatose': return 4;
-      case 'Dead': return 5;
+      case 'Dead': return 3;
+      case 'Dying': return 4;
+      case 'Unconscious': return 5;
       case 'Fled': return 6;
       case 'Poisoned': return 7;
+      case 'Comatose': return 8;
       default: return 1;
     }
   }
@@ -1117,13 +1119,14 @@ export class EclVm {
   private ogCodeToStatus(code: number): Character['status'] {
     switch (code & 0x7f) {
       case 1: return 'Okay';
-      case 2: return 'Unconscious';
-      case 3: return 'Dying';
-      case 4: return 'Comatose';
-      case 5: return 'Dead';
+      case 2:
+      case 3: return 'Dead';
+      case 4: return 'Dying';
+      case 5: return 'Unconscious';
       case 6: return 'Fled';
       case 7: return 'Poisoned';
-      default: return 'Unconscious';
+      case 8: return 'Comatose';
+      default: return 'Comatose';
     }
   }
 

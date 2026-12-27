@@ -217,6 +217,8 @@ import {
   findLockedDoorAhead,
   formatGameClock,
   type GameClockState,
+  getLogbookEntryById,
+  resolveOgLogbookId,
   SECTOR_LOGBOOK_MAP,
   SECTOR_PASSCODE_TERMINALS,
   unlockLogbookEntries,
@@ -2284,7 +2286,6 @@ class BuckRogersRemakeApp {
     if (sel) sel.value = eclKey;
     this.audio.setVacuumMode(this.exploration.sector.isZeroG);
     this.appendLog(this.exploration.lastLog, 'info');
-    this.unlockSectorLogbook(eclKey);
 
     // Sector-linked ADD_NPC companions (ECL3_B50 Buck Rogers, ECL5_B81 Zane)
     if (eclKey === 'ECL3_B50' || eclKey === 'ECL5_B81') {
@@ -2482,7 +2483,6 @@ class BuckRogersRemakeApp {
             const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
             if (sel) sel.value = nextKey;
             this.audio.setVacuumMode(loaded.sector.isZeroG);
-            this.unlockSectorLogbook(nextKey);
             this.appendLog(`SECTOR TRANSITION → ${loaded.sector.label}`, 'info');
             if (nextKey === 'ECL1_B17') {
               this.campaignFlags.act1CompoundCleared = true;
@@ -2662,9 +2662,10 @@ class BuckRogersRemakeApp {
           break;
         }
         case 'logbook': {
-          const entryId = Number(eff.data.entryId ?? 0);
-          if (entryId > 0) {
-            unlockLogbookEntries(this.unlockedLogbookIds, [entryId]);
+          const rawEntryId = Number(eff.data.entryId ?? 0);
+          const mappedId = resolveOgLogbookId(rawEntryId);
+          if (mappedId !== null) {
+            unlockLogbookEntries(this.unlockedLogbookIds, [mappedId]);
           }
           break;
         }
@@ -3094,7 +3095,10 @@ class BuckRogersRemakeApp {
             cpicKey: resolvedCpic,
           }));
         });
-        if (roster.length === 0) {
+        const hasHostilePartyMember = this.party.some(
+          (c) => c.side === 1 && c.status !== 'Dead'
+        );
+        if (roster.length === 0 && !hasHostilePartyMember) {
           awardBooty(y.lootCredits, y.lootItemTypes);
           this.handleLiveEclVmYield(vm.resumeCombat('victory', 0));
           return;
@@ -3106,6 +3110,7 @@ class BuckRogersRemakeApp {
           startDistance: Math.max(0, Math.min(2, y.sprite.currentDist || 1)),
           approachMask: y.sprite.approachMask || undefined,
           soloChampionUid: soloChar?.uid,
+          allowEmptyMonsters: hasHostilePartyMember,
         });
       } else if (y.kind === 'space_combat') {
         this.activeEclDialogState = null;
@@ -3118,9 +3123,14 @@ class BuckRogersRemakeApp {
         this.switchMode('space_combat');
       } else if (y.kind === 'logbook') {
         this.activeEclDialogState = null;
-        unlockLogbookEntries(this.unlockedLogbookIds, [y.entryId]);
-        this.appendLog(`LOGBOOK ENTRY #${y.entryId} unlocked!`, 'victory');
-        this.showToast(`Logbook Entry #${y.entryId} unlocked!`);
+        const mappedId = resolveOgLogbookId(y.entryId);
+        if (mappedId !== null) {
+          unlockLogbookEntries(this.unlockedLogbookIds, [mappedId]);
+          const entry = getLogbookEntryById(mappedId);
+          const title = entry ? `${entry.code}: ${entry.title}` : `Entry #${mappedId}`;
+          this.appendLog(`LOGBOOK DECRYPTED: ${title}`, 'victory');
+          this.showToast(`Logbook updated — ${title}`);
+        }
         this.handleLiveEclVmYield(vm.resumeModal());
       } else if (y.kind === 'shop') {
         this.activeEclDialogState = null;
@@ -5356,6 +5366,7 @@ class BuckRogersRemakeApp {
       isWilderness?: boolean;
       soloChampionUid?: string;
       forceZeroG?: boolean;
+      allowEmptyMonsters?: boolean;
     }
   ): void {
     this.clearCombatAiTimer();
@@ -5363,7 +5374,12 @@ class BuckRogersRemakeApp {
     this.autoQuickCombat = false;
     this.grenadeMode = null;
     this.selectedEnemyUid = null;
-    const roster = monsters && monsters.length > 0 ? monsters : this.getSectorDefaultMonsters();
+    const roster =
+      monsters && monsters.length > 0
+        ? monsters
+        : contextOpts?.allowEmptyMonsters
+        ? []
+        : this.getSectorDefaultMonsters();
     this.lastCombatMonsters = roster;
     const isZeroG = contextOpts?.forceZeroG ?? this.exploration.sector.isZeroG;
     this.combat = createCombatEncounter(
