@@ -2704,6 +2704,116 @@ export function performAttack(
   return { hit: true, damage: dmg, soundCmd, attackKind, weaponName };
 }
 
+export interface GrenadeAffectedUnit {
+  uid: string;
+  x: number;
+  y: number;
+  label: string;
+  color: string;
+  affected: boolean;
+}
+
+export interface GrenadeThrowResult {
+  soundCmd: number;
+  thrown: boolean;
+  aimedX: number;
+  aimedY: number;
+  landX: number;
+  landY: number;
+  scattered: boolean;
+  interceptedByChaff: boolean;
+  affectedUnits: GrenadeAffectedUnit[];
+}
+
+export interface ActiveDebuffBadge {
+  key: 'blind' | 'stun' | 'dizzy' | 'scared' | 'helpless' | 'poison' | 'zerog';
+  label: string;
+  color: string;
+  bgColor: number;
+  strokeColor: number;
+  rounds?: number;
+}
+
+export function getActiveDebuffBadges(ch: Character): ActiveDebuffBadge[] {
+  const out: ActiveDebuffBadge[] = [];
+  const blindEff = ch.effects.find((e) => e.effectId === EFFECT_BLIND);
+  if (blindEff) {
+    const r = blindEff.duration > 0 ? blindEff.duration : undefined;
+    out.push({
+      key: 'blind',
+      label: r ? `✦BLIND(${r})` : '✦BLIND',
+      color: '#fde047',
+      bgColor: 0x422006,
+      strokeColor: 0xfacc15,
+      rounds: r,
+    });
+  }
+  const stunEff = ch.effects.find((e) => e.effectId === EFFECT_STUNNED);
+  if (stunEff) {
+    const r = stunEff.duration > 0 ? stunEff.duration : undefined;
+    out.push({
+      key: 'stun',
+      label: r ? `⚡STUN(${r})` : '⚡STUN',
+      color: '#e9d5ff',
+      bgColor: 0x3b0764,
+      strokeColor: 0xc084fc,
+      rounds: r,
+    });
+  }
+  const dizzyEff = ch.effects.find((e) => e.effectId === EFFECT_DIZZY);
+  if (dizzyEff) {
+    const r = dizzyEff.duration > 0 ? dizzyEff.duration : undefined;
+    out.push({
+      key: 'dizzy',
+      label: r ? `◎DIZZY(${r})` : '◎DIZZY',
+      color: '#bae6fd',
+      bgColor: 0x082f49,
+      strokeColor: 0x38bdf8,
+      rounds: r,
+    });
+  }
+  const scaredEff = ch.effects.find((e) => e.effectId === EFFECT_SCARED);
+  if (scaredEff) {
+    const r = scaredEff.duration > 0 ? scaredEff.duration : undefined;
+    out.push({
+      key: 'scared',
+      label: r ? `⚠SCARED(${r})` : '⚠SCARED',
+      color: '#fecdd3',
+      bgColor: 0x4c0519,
+      strokeColor: 0xfb7185,
+      rounds: r,
+    });
+  }
+  const helplessEff = ch.effects.find((e) => e.effectId === EFFECT_HELPLESS);
+  if (helplessEff) {
+    out.push({
+      key: 'helpless',
+      label: '✖HELPLESS',
+      color: '#fecaca',
+      bgColor: 0x450a0a,
+      strokeColor: 0xf87171,
+    });
+  }
+  if (ch.status === 'Poisoned') {
+    out.push({
+      key: 'poison',
+      label: '☠POISON',
+      color: '#bbf7d0',
+      bgColor: 0x052e16,
+      strokeColor: 0x4ade80,
+    });
+  } else if (ch.status === 'FailedZeroG') {
+    out.push({
+      key: 'zerog',
+      label: '0G-SLIP',
+      color: '#a5f3fc',
+      bgColor: 0x083344,
+      strokeColor: 0x22d3ee,
+    });
+  }
+  return out;
+}
+
 export function throwGrenadeArea(
   state: CombatState,
   attacker: Combatant,
@@ -2711,10 +2821,13 @@ export function throwGrenadeArea(
   ty: number,
   kind: GrenadeKind,
   items?: ItemsData
-): number {
+): GrenadeThrowResult {
   // T1-02 & T2-10 FIX: Strict bounds check on arena blast cells
-  let cx = clamp(tx, 0, state.width - 1);
-  let cy = clamp(ty, 0, state.height - 1);
+  const aimedX = clamp(tx, 0, state.width - 1);
+  const aimedY = clamp(ty, 0, state.height - 1);
+  let cx = aimedX;
+  let cy = aimedY;
+  const affectedUnits: GrenadeAffectedUnit[] = [];
 
   // Finite grenade inventory check when items data is supplied
   let invIdx = -1;
@@ -2727,7 +2840,17 @@ export function throwGrenadeArea(
         text: `${attacker.character.name} has no ${kind} grenades!`,
         tone: 'miss',
       });
-      return 9;
+      return {
+        soundCmd: 9,
+        thrown: false,
+        aimedX,
+        aimedY,
+        landX: aimedX,
+        landY: aimedY,
+        scattered: false,
+        interceptedByChaff: false,
+        affectedUnits,
+      };
     }
   }
 
@@ -2739,7 +2862,17 @@ export function throwGrenadeArea(
       text: `Target out of throw range! (${Math.ceil(throwDist)} > ${maxRange})`,
       tone: 'miss',
     });
-    return 9;
+    return {
+      soundCmd: 9,
+      thrown: false,
+      aimedX,
+      aimedY,
+      landX: aimedX,
+      landY: aimedY,
+      scattered: false,
+      interceptedByChaff: false,
+      affectedUnits,
+    };
   }
 
   // Consume 1 grenade from inventory (removing stack when depleted)
@@ -2802,6 +2935,7 @@ export function throwGrenadeArea(
 
   // Authentic Scatter-on-Miss (combat_area.cpp:161-172):
   // Allow 1-tile scatter on missed DEX check at ANY range > 1
+  let scattered = false;
   if (!interceptedByChaff && throwDist > 1) {
     const dexMod = Math.floor(((attacker.character.abilities[1] ?? 10) - 10) / 2);
     const rangePen = throwDist > (3 * maxRange) / 4 ? 5 : throwDist > maxRange / 2 ? 2 : 0;
@@ -2815,6 +2949,7 @@ export function throwGrenadeArea(
         if (nx > 0 && ny > 0 && nx < state.width - 1 && ny < state.height - 1 && state.terrain[ny][nx] !== 'wall') {
           cx = nx;
           cy = ny;
+          scattered = cx !== aimedX || cy !== aimedY;
           state.log.push({
             text: `${attacker.character.name}'s ${kind.toUpperCase()} throw goes astray — scatters to (${cx},${cy})!`,
             tone: 'miss',
@@ -2837,7 +2972,17 @@ export function throwGrenadeArea(
       text: `${attacker.character.name} deploys ${kind.toUpperCase()} cloud at (${cx},${cy})!`,
       tone: 'hazard',
     });
-    return 4;
+    return {
+      soundCmd: 4,
+      thrown: true,
+      aimedX,
+      aimedY,
+      landX: cx,
+      landY: cy,
+      scattered,
+      interceptedByChaff,
+      affectedUnits,
+    };
   }
 
   if (kind === 'gas') {
@@ -2861,6 +3006,7 @@ export function throwGrenadeArea(
           text: `${target.character.name} is IMMUNE to toxic GAS!`,
           tone: 'info',
         });
+        affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'IMMUNE', color: '#94a3b8', affected: false });
         continue;
       }
       if (hasBreathingMask(target.character, items)) {
@@ -2868,6 +3014,7 @@ export function throwGrenadeArea(
           text: `${target.character.name}'s Breathing Mask grants immunity to toxic GAS!`,
           tone: 'info',
         });
+        affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'MASK', color: '#38bdf8', affected: false });
         continue;
       }
       const save = rollSavingThrow(target.character.saves[1] ?? 14, 0, hasEffect(target.character, EFFECT_BLIND));
@@ -2881,15 +3028,27 @@ export function throwGrenadeArea(
           text: `${target.character.name} inhales toxic GAS and is POISONED!`,
           tone: 'hazard',
         });
+        affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: '☠ POISONED!', color: '#4ade80', affected: true });
         if (wasActive && !isUnitActive(target.character) && target.character.side === 1) {
           collectDefeatedEnemyLoot(state, target.character);
         }
       } else {
         state.log.push({ text: `${target.character.name} resists the toxic gas cloud.`, tone: 'info' });
+        affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'RESISTED', color: '#94a3b8', affected: false });
       }
     }
     checkCombatOutcome(state);
-    return 4;
+    return {
+      soundCmd: 4,
+      thrown: true,
+      aimedX,
+      aimedY,
+      landX: cx,
+      landY: cy,
+      scattered,
+      interceptedByChaff,
+      affectedUnits,
+    };
   }
 
   if (kind === 'frag') {
@@ -2913,6 +3072,7 @@ export function throwGrenadeArea(
             text: `${target.character.name} is IMMUNE to DAZZLE!`,
             tone: 'info',
           });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'IMMUNE', color: '#94a3b8', affected: false });
           continue;
         }
         if (hasFlashGoggles(target.character, items)) {
@@ -2920,6 +3080,7 @@ export function throwGrenadeArea(
             text: `${target.character.name}'s Goggles shield against the DAZZLE flash!`,
             tone: 'info',
           });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'GOGGLES', color: '#38bdf8', affected: false });
           continue;
         }
         const save = rollSavingThrow(target.character.saves[0] ?? 14, 0, hasEffect(target.character, EFFECT_BLIND));
@@ -2930,8 +3091,10 @@ export function throwGrenadeArea(
             text: `${target.character.name} is BLINDED by DAZZLE flash! (-4 Hit, -4 AC, ${dur} rds)`,
             tone: 'hazard',
           });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: `✦ BLINDED! (${dur}r)`, color: '#fde047', affected: true });
         } else {
           state.log.push({ text: `${target.character.name} shields eyes from the Dazzle flash.`, tone: 'info' });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'RESISTED', color: '#94a3b8', affected: false });
         }
       } else if (kind === 'stun') {
         if (hasEffect(target.character, EFFECT_IMMUNE_STUN) || hasEffect(target.character, EFFECT_ALLY_COVER)) {
@@ -2939,6 +3102,7 @@ export function throwGrenadeArea(
             text: `${target.character.name} is IMMUNE to STUN!`,
             tone: 'info',
           });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'IMMUNE', color: '#94a3b8', affected: false });
           continue;
         }
         const save = rollSavingThrow(target.character.saves[0] ?? 14, 0, hasEffect(target.character, EFFECT_BLIND));
@@ -2946,6 +3110,10 @@ export function throwGrenadeArea(
           const dur = rollDice(1, 4) + 2;
           addOrExtendEffect(target.character, EFFECT_STUNNED, dur);
           state.log.push({ text: `${target.character.name} is STUNNED for ${dur} rounds!`, tone: 'hazard' });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: `⚡ STUNNED! (${dur}r)`, color: '#e9d5ff', affected: true });
+        } else {
+          state.log.push({ text: `${target.character.name} resists the Stun blast.`, tone: 'info' });
+          affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: 'RESISTED', color: '#94a3b8', affected: false });
         }
       } else {
         const wasActive = isUnitActive(target.character);
@@ -2960,6 +3128,14 @@ export function throwGrenadeArea(
           text: `Blast hits ${target.character.name} (${save.success ? 'saved half' : 'direct'}): ${note}`,
           tone: 'hit',
         });
+        affectedUnits.push({
+          uid: target.character.uid,
+          x: target.x,
+          y: target.y,
+          label: save.success ? `-${dmg} (HALF)` : `-${dmg}!`,
+          color: '#fb923c',
+          affected: dmg > 0,
+        });
         if (wasActive && !isUnitActive(target.character) && target.character.side === 1) {
           collectDefeatedEnemyLoot(state, target.character);
         }
@@ -2970,7 +3146,17 @@ export function throwGrenadeArea(
     state.log.push({ text: `${attacker.character.name}'s ${kind.toUpperCase()} grenade detonates at (${cx},${cy}).`, tone: 'info' });
   }
   checkCombatOutcome(state);
-  return kind === 'dazzle' ? 8 : 11;
+  return {
+    soundCmd: kind === 'dazzle' ? 8 : 11,
+    thrown: true,
+    aimedX,
+    aimedY,
+    landX: cx,
+    landY: cy,
+    scattered,
+    interceptedByChaff,
+    affectedUnits,
+  };
 }
 
 function tryEnemyMoraleBreak(state: CombatState, enemy: Combatant): boolean {
@@ -3725,6 +3911,8 @@ export interface EnemyAiActionResult {
   soundCmd: number;
   guardReactions?: GuardReactionResult[];
   fled?: boolean;
+  grenadeResult?: GrenadeThrowResult;
+  grenadeKind?: GrenadeKind;
 }
 
 function tryAiAutoSwitchOutOfAmmo(state: CombatState, actor: Combatant, items: ItemsData): void {
@@ -3846,16 +4034,18 @@ function tryAiEnemyGrenadeThrow(
   }
   if (!bestCell || rollDice(1, 100) > 40) return null;
 
-  const sfx = throwGrenadeArea(state, actor, bestCell.x, bestCell.y, availableKind, items);
-  if (sfx === 9) return null;
+  const gRes = throwGrenadeArea(state, actor, bestCell.x, bestCell.y, availableKind, items);
+  if (!gRes.thrown) return null;
   return {
-    targetX: bestCell.x,
-    targetY: bestCell.y,
+    targetX: gRes.landX,
+    targetY: gRes.landY,
     attackKind: 'rocket',
     hit: true,
     damage: 0,
-    soundCmd: sfx,
+    soundCmd: gRes.soundCmd,
     guardReactions: [],
+    grenadeResult: gRes,
+    grenadeKind: availableKind,
   };
 }
 

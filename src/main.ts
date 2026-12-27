@@ -48,6 +48,7 @@ import {
   computeDerivedAC,
   createCombatEncounter,
   fleeCombatant,
+  getActiveDebuffBadges,
   getAdjacentHealTargets,
   getCombatantAt,
   getGrenadeInventoryCount,
@@ -5793,24 +5794,14 @@ class BuckRogersRemakeApp {
 
     if (this.grenadeMode) {
       const kind = this.grenadeMode;
-      const sfx = throwGrenadeArea(this.combat, active, gx, gy, kind, this.bundle.items);
-      this.audio.playSfx(sfx, 0);
-      const tintMap: Record<GrenadeKind, number> = {
-        frag: 0xfacc15,
-        chaff: 0x38bdf8,
-        mist: 0x94a3b8,
-        stun: 0xc084fc,
-        gas: 0x22c55e,
-        dazzle: 0xfef08a,
-      };
-      this.isoRenderer?.spawnBeam(
-        active.x,
-        active.y,
-        gx,
-        gy,
-        tintMap[kind] ?? 0xfacc15,
-        kind === 'frag' ? 'grenade' : kind
-      );
+      const gRes = throwGrenadeArea(this.combat, active, gx, gy, kind, this.bundle.items);
+      this.audio.playSfx(gRes.soundCmd, 0);
+      if (!gRes.thrown) {
+        this.showToast(`Cannot throw ${kind.toUpperCase()} there — out of range or no grenades left!`);
+        this.refreshHud();
+        return;
+      }
+      this.isoRenderer?.triggerGrenadeThrow(active.x, active.y, gRes, kind);
       this.grenadeMode = null;
       this.afterCombatPlayerAction();
       return;
@@ -6142,7 +6133,10 @@ class BuckRogersRemakeApp {
         );
       }
       this.animateGuardReactions(ai.guardReactions);
-      if (
+      if (ai.grenadeResult && ai.grenadeKind) {
+        this.audio.playSfx(ai.soundCmd, actor.character.side === 1 ? 0.25 : -0.25);
+        this.isoRenderer?.triggerGrenadeThrow(actor.x, actor.y, ai.grenadeResult, ai.grenadeKind);
+      } else if (
         ai.soundCmd &&
         ai.targetUid &&
         ai.attackKind !== undefined &&
@@ -6705,7 +6699,14 @@ class BuckRogersRemakeApp {
         <div class="text-slate-300">MP: ${act?.mpRemaining ?? 0} • ROF: ${act?.attacksRemaining ?? 0} • Hostiles: <span class="text-rose-300">${livingEnemies}</span></div>
         ${
           inspectedEnemy
-            ? `<div class="text-[10px] text-rose-300/95 truncate">TGT: ${inspectedEnemy.character.name} • HP ${inspectedEnemy.character.hpCurrent}/${inspectedEnemy.character.hpMax} • AC ${enemyAc} • ${inspectedEnemy.character.status}</div>`
+            ? (() => {
+                const debuffs = getActiveDebuffBadges(inspectedEnemy.character);
+                const debuffHtml =
+                  debuffs.length > 0
+                    ? ` • <span class="text-amber-300 font-bold">${debuffs.map((d) => d.label).join(' ')}</span>`
+                    : '';
+                return `<div class="text-[10px] text-rose-300/95 truncate">TGT: ${inspectedEnemy.character.name} • HP ${inspectedEnemy.character.hpCurrent}/${inspectedEnemy.character.hpMax} • AC ${enemyAc} • ${inspectedEnemy.character.status}${debuffHtml}</div>`;
+              })()
             : `<div class="text-[10px] text-emerald-300/90">Green = Move • Red = Fire • Drag Pan • Wheel Zoom • [C] Center</div>`
         }
       `;

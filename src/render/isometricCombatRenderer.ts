@@ -1,5 +1,13 @@
 import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
-import type { Combatant, CombatState, CombatTheme, GrenadeKind, TargetPreview } from '../engine/combatEngine';
+import {
+  getActiveDebuffBadges,
+  type Combatant,
+  type CombatState,
+  type CombatTheme,
+  type GrenadeKind,
+  type GrenadeThrowResult,
+  type TargetPreview,
+} from '../engine/combatEngine';
 import { getIconUrl } from '../ui/portraitCanvas';
 
 export type WeaponAnimKind =
@@ -38,6 +46,11 @@ interface AttackVisual {
   hit: boolean;
   startMs: number;
   durationMs: number;
+  aimedX?: number;
+  aimedY?: number;
+  scattered?: boolean;
+  interceptedByChaff?: boolean;
+  blastRadius?: number;
 }
 
 interface UnitAnimState {
@@ -188,6 +201,7 @@ export class IsometricCombatRenderer {
   private loadingIcons = new Set<string>();
   private spritePool = new Map<string, Sprite>();
   private unitLabelPool = new Map<string, Text>();
+  private debuffLabelPool = new Map<string, Text>();
 
   // Camera state in grid-space coordinates (exact zoom-invariant focus)
   private camX = 8;
@@ -263,6 +277,7 @@ export class IsometricCombatRenderer {
     this.popups = [];
     for (const sp of this.spritePool.values()) sp.visible = false;
     for (const lbl of this.unitLabelPool.values()) lbl.visible = false;
+    for (const dlbl of this.debuffLabelPool.values()) dlbl.visible = false;
 
     this.lastGridW = state.width;
     this.lastGridH = state.height;
@@ -476,9 +491,100 @@ export class IsometricCombatRenderer {
       y1: toY,
       hit: true,
       startMs: performance.now(),
-      durationMs: kind === 'gas' ? 460 : kind === 'dazzle' ? 400 : 380,
+      durationMs: kind === 'gas' ? 760 : kind === 'dazzle' ? 860 : 720,
+      blastRadius: 1,
     });
     this.centerOnUnit(toX, toY, false);
+  }
+
+  public triggerGrenadeThrow(
+    fromX: number,
+    fromY: number,
+    result: GrenadeThrowResult,
+    kind: GrenadeKind
+  ): void {
+    const now = performance.now();
+    const animKind: WeaponAnimKind = kind === 'frag' ? 'grenade' : kind;
+    const durationMs = kind === 'dazzle' ? 920 : kind === 'stun' || kind === 'gas' ? 820 : 780;
+    this.attacks.push({
+      kind: animKind,
+      x0: fromX,
+      y0: fromY,
+      x1: result.landX,
+      y1: result.landY,
+      aimedX: result.aimedX,
+      aimedY: result.aimedY,
+      scattered: result.scattered,
+      interceptedByChaff: result.interceptedByChaff,
+      blastRadius: 1,
+      hit: true,
+      startMs: now,
+      durationMs,
+    });
+    this.centerOnUnit(result.landX, result.landY, false);
+
+    const addPopup = (
+      text: string,
+      gx: number,
+      gy: number,
+      fill: string,
+      delayMs: number,
+      lifeMs = 1350,
+      fontSize = 12
+    ) => {
+      const textObj = new Text({
+        text,
+        style: new TextStyle({
+          fontFamily: 'ui-monospace, monospace',
+          fontSize,
+          fontWeight: 'bold',
+          fill,
+          dropShadow: { color: '#000000', alpha: 1, distance: 2, blur: 2 },
+        }),
+      });
+      textObj.anchor.set(0.5, 1);
+      textObj.visible = false;
+      this.popupLayer.addChild(textObj);
+      this.popups.push({
+        textObj,
+        gx,
+        gy,
+        startMs: now + delayMs,
+        durationMs: lifeMs,
+      });
+    };
+
+    const impactDelayMs = Math.round(durationMs * 0.34);
+    if (result.interceptedByChaff) {
+      addPopup('CHAFF DEFLECT!', result.landX, result.landY, '#38bdf8', impactDelayMs - 60, 1450, 12);
+    } else if (result.scattered) {
+      addPopup(
+        `SCATTERED → (${result.landX},${result.landY})`,
+        result.landX,
+        result.landY,
+        '#fbbf24',
+        impactDelayMs - 60,
+        1450,
+        11
+      );
+    }
+
+    result.affectedUnits.forEach((au, idx) => {
+      if (au.affected) {
+        this.unitAnims.set(au.uid, {
+          uid: au.uid,
+          kind: 'hit_shake',
+          fromX: au.x,
+          fromY: au.y,
+          toX: au.x,
+          toY: au.y,
+          startMs: now + impactDelayMs,
+          durationMs: 280,
+          useActionFrame: false,
+        });
+      }
+      addPopup(au.label, au.x, au.y, au.color, impactDelayMs + 50 + idx * 45, 1450, au.affected ? 13 : 11);
+    });
   }
 
   public render(state: CombatState, ctx: CombatRenderContext, dtMs = 16.67): void {
@@ -716,6 +822,7 @@ export class IsometricCombatRenderer {
     // 2. Render all combatants in depth order (using pooled Sprites & pooled Labels)
     for (const sp of this.spritePool.values()) sp.visible = false;
     for (const lbl of this.unitLabelPool.values()) lbl.visible = false;
+    for (const dlbl of this.debuffLabelPool.values()) dlbl.visible = false;
 
     const getFootprint = (unit: Combatant): Array<[number, number]> => {
       if (unit.footprint && unit.footprint.length > 0) return unit.footprint;
@@ -933,8 +1040,9 @@ export class IsometricCombatRenderer {
         hpRatio > 0.5 ? 0x4ade80 : hpRatio > 0.25 ? 0xfacc15 : 0xef4444
       );
 
+      const debuffs = getActiveDebuffBadges(ch);
       if (isActive && ch.side === 0) {
-        const ay = spriteTop - 22 + Math.sin(now * 0.008) * 3;
+        const ay = spriteTop - (debuffs.length > 0 ? 36 : 22) + Math.sin(now * 0.008) * 3;
         fg.poly([p.x, ay + 7, p.x - 6, ay, p.x + 6, ay]).fill(0xfacc15).stroke({ color: 0x090d16, width: 1.5 });
       }
 
@@ -984,6 +1092,79 @@ export class IsometricCombatRenderer {
       lbl.x = Math.round(p.x);
       lbl.y = Math.round(spriteTop - 6);
       lbl.visible = true;
+
+      // Persistent on-unit debuff badges & animated OVA status halos (BLIND / STUN / DIZZY / SCARED / POISON / 0G-SLIP)
+      if (debuffs.length > 0) {
+        const primary = debuffs[0];
+        const headY = spriteTop + 6 * this.zoom;
+        if (debuffs.some((d) => d.key === 'blind')) {
+          const rx = 14 * this.zoom;
+          const ry = 5.5 * this.zoom;
+          fg.ellipse(p.x, headY, rx, ry).stroke({
+            color: 0xfacc15,
+            width: 1.4,
+            alpha: 0.5 + 0.25 * Math.sin(now * 0.008),
+          });
+          for (let si = 0; si < 3; si++) {
+            const ang = now * 0.0045 + (si * Math.PI * 2) / 3;
+            const sx = p.x + Math.cos(ang) * rx;
+            const sy = headY + Math.sin(ang) * ry;
+            const sr = 3.2 * this.zoom;
+            fg.poly([sx, sy - sr, sx + sr * 0.45, sy, sx, sy + sr, sx - sr * 0.45, sy]).fill(0xffffff);
+            fg.poly([sx - sr, sy, sx, sy - sr * 0.45, sx + sr, sy, sx, sy + sr * 0.45]).fill(0xfde047);
+          }
+        }
+        if (debuffs.some((d) => d.key === 'stun')) {
+          const sr = 15 * this.zoom;
+          const pulse = 0.65 + 0.35 * Math.sin(now * 0.02);
+          fg.ellipse(p.x, p.y - 10 * this.zoom, sr, sr * 0.55).stroke({
+            color: 0xc084fc,
+            width: 2.2,
+            alpha: pulse,
+          });
+          fg.ellipse(p.x, p.y - 10 * this.zoom, sr * 0.78, sr * 0.4).stroke({
+            color: 0x38bdf8,
+            width: 1.2,
+            alpha: pulse * 0.85,
+          });
+        }
+        if (debuffs.some((d) => d.key === 'scared')) {
+          fg.ellipse(p.x, p.y - 4 * this.zoom, 15 * this.zoom, 7 * this.zoom).stroke({
+            color: 0xfb7185,
+            width: 1.8,
+            alpha: 0.55 + 0.35 * Math.sin(now * 0.014),
+          });
+        }
+
+        const pillText = debuffs.map((d) => d.label).join(' ');
+        let dlbl = this.debuffLabelPool.get(ch.uid);
+        if (!dlbl) {
+          dlbl = new Text({
+            text: pillText,
+            style: new TextStyle({
+              fontFamily: 'ui-monospace, monospace',
+              fontSize: 9,
+              fontWeight: 'bold',
+              fill: primary.color,
+              dropShadow: { color: '#000000', alpha: 1, distance: 1, blur: 1 },
+            }),
+          });
+          dlbl.anchor.set(0.5, 1);
+          this.labelLayer.addChild(dlbl);
+          this.debuffLabelPool.set(ch.uid, dlbl);
+        }
+        if (dlbl.text !== pillText) dlbl.text = pillText;
+        if (dlbl.style.fill !== primary.color) dlbl.style.fill = primary.color;
+        const pillY = Math.round(spriteTop - 20);
+        const pillW = Math.max(38, pillText.length * 6.1 + 10);
+        const pillH = 14;
+        fg.roundRect(p.x - pillW * 0.5, pillY - pillH, pillW, pillH, 4)
+          .fill({ color: primary.bgColor, alpha: 0.9 })
+          .stroke({ color: primary.strokeColor, width: 1.3, alpha: 0.95 });
+        dlbl.x = Math.round(p.x);
+        dlbl.y = pillY - 1;
+        dlbl.visible = true;
+      }
     }
 
     // 3. Weapon-aware attack visual effects
@@ -1096,80 +1277,151 @@ export class IsometricCombatRenderer {
           color: 0xf97316,
           alpha: alpha * 0.5,
         });
-      } else if (a.kind === 'gas') {
-        // 1988 Anime OVA Toxic Emerald Gas Cloud Detonation
-        const prog = Math.min(1, t * 2.1);
-        const mx = p0.x + (p1.x - p0.x) * prog;
-        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 24 * this.zoom;
-        if (t < 0.45) {
-          fg.circle(mx, my, 4.5 * this.zoom).fill(0x10b981).stroke({ color: 0xa7f3d0, width: 1.5 });
-        } else {
-          const bt = (t - 0.45) / 0.55;
-          const r = (14 + bt * 34) * this.zoom;
-          fg.ellipse(p1.x, p1.y - 8 * this.zoom, r * 1.3, r * 0.72)
-            .fill({ color: 0x059669, alpha: (1 - bt) * 0.55 })
-            .stroke({ color: 0x4ade80, width: 2.5, alpha: 1 - bt });
-          fg.circle(p1.x - r * 0.45, p1.y - 12 * this.zoom, r * 0.55).fill({
-            color: 0x10b981,
-            alpha: (1 - bt) * 0.5,
-          });
-          fg.circle(p1.x + r * 0.42, p1.y - 6 * this.zoom, r * 0.48).fill({
-            color: 0x34d399,
-            alpha: (1 - bt) * 0.48,
-          });
-        }
-      } else if (a.kind === 'dazzle') {
-        // 1988 Anime OVA Blinding White/Gold Starburst Flash
-        const prog = Math.min(1, t * 2.3);
-        const mx = p0.x + (p1.x - p0.x) * prog;
-        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 24 * this.zoom;
-        if (t < 0.4) {
-          fg.circle(mx, my, 4.5 * this.zoom).fill(0xffffff).stroke({ color: 0xfacc15, width: 2 });
-        } else {
-          const bt = (t - 0.4) / 0.6;
-          const cx = p1.x;
-          const cy = p1.y - 14 * this.zoom;
-          const rayLen = (18 + bt * 38) * this.zoom;
-          fg.circle(cx, cy, (14 + bt * 26) * this.zoom).fill({ color: 0xfef08a, alpha: (1 - bt) * 0.65 });
-          fg.circle(cx, cy, (8 + bt * 14) * this.zoom).fill({ color: 0xffffff, alpha: (1 - bt) * 0.95 });
-          for (let ray = 0; ray < 8; ray++) {
-            const ang = (ray * Math.PI) / 4 + bt * 0.25;
-            const len = ray % 2 === 0 ? rayLen : rayLen * 0.65;
-            fg.moveTo(cx, cy)
-              .lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len)
-              .stroke({ color: ray % 2 === 0 ? 0xffffff : 0xfacc15, width: 3 * (1 - bt) + 1, alpha: 1 - bt });
-          }
-        }
       } else if (
-        a.kind === 'rocket' ||
+        a.kind === 'dazzle' ||
+        a.kind === 'gas' ||
         a.kind === 'grenade' ||
         a.kind === 'chaff' ||
         a.kind === 'mist' ||
         a.kind === 'stun'
       ) {
+        const impactT = 0.34;
+        const prog = Math.min(1, t / impactT);
+        const mx = p0.x + (p1.x - p0.x) * prog;
+        const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 32 * this.zoom;
+
+        // If the grenade scattered or deflected off chaff, clearly mark the missed aim point & bounce path
+        if ((a.scattered || a.interceptedByChaff) && a.aimedX !== undefined && a.aimedY !== undefined) {
+          const pa = this.isoToScreen(a.aimedX, a.aimedY);
+          const scAlpha = Math.max(0, 1 - t * 0.85);
+          const scCol = a.interceptedByChaff ? 0x38bdf8 : 0xfbbf24;
+          const xr = 7 * this.zoom;
+          fg.moveTo(pa.x - xr, pa.y - xr * 0.55)
+            .lineTo(pa.x + xr, pa.y + xr * 0.55)
+            .moveTo(pa.x + xr, pa.y - xr * 0.55)
+            .lineTo(pa.x - xr, pa.y + xr * 0.55)
+            .stroke({ color: scCol, width: 2, alpha: scAlpha * 0.85 });
+          for (let seg = 1; seg <= 6; seg++) {
+            const u = seg / 7;
+            const bx = pa.x + (p1.x - pa.x) * u;
+            const by = pa.y + (p1.y - pa.y) * u - Math.sin(u * Math.PI) * 14 * this.zoom;
+            fg.circle(bx, by, 2.2 * this.zoom).fill({ color: scCol, alpha: scAlpha * 0.9 });
+          }
+        }
+
+        const primaryCol =
+          a.kind === 'dazzle'
+            ? 0xfef08a
+            : a.kind === 'gas'
+              ? 0x10b981
+              : a.kind === 'chaff'
+                ? 0xfacc15
+                : a.kind === 'mist'
+                  ? 0x38bdf8
+                  : a.kind === 'stun'
+                    ? 0xc084fc
+                    : 0xf97316;
+        const rimCol =
+          a.kind === 'dazzle'
+            ? 0xffffff
+            : a.kind === 'gas'
+              ? 0x4ade80
+              : a.kind === 'mist'
+                ? 0xbae6fd
+                : a.kind === 'stun'
+                  ? 0xe9d5ff
+                  : 0xfef08a;
+
+        if (t < impactT) {
+          for (let tr = 1; tr <= 3; tr++) {
+            const tp = Math.max(0, prog - tr * 0.08);
+            const tx = p0.x + (p1.x - p0.x) * tp;
+            const ty = p0.y - muzzleLift + (p1.y - p0.y) * tp - Math.sin(tp * Math.PI) * 32 * this.zoom;
+            fg.circle(tx, ty, (3.8 - tr * 0.8) * this.zoom).fill({ color: primaryCol, alpha: 0.7 - tr * 0.18 });
+          }
+          fg.circle(mx, my, 5 * this.zoom).fill(rimCol).stroke({ color: primaryCol, width: 2 });
+        } else {
+          const bt = (t - impactT) / (1 - impactT);
+          const fade = 1 - bt;
+          // Flash the actual 3x3 isometric blast tiles on the floor so players see EVERY affected cell
+          const radius = a.blastRadius ?? 1;
+          for (let dy = -radius; dy <= radius; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+              const bx = a.x1 + dx;
+              const by = a.y1 + dy;
+              if (bx < 0 || by < 0 || bx >= state.width || by >= state.height) continue;
+              const tp = this.isoToScreen(bx, by);
+              const hw = this.tileW * 0.5;
+              const hh = this.tileH * 0.5;
+              const isCenter = dx === 0 && dy === 0;
+              fg.poly([tp.x, tp.y - hh, tp.x + hw, tp.y, tp.x, tp.y + hh, tp.x - hw, tp.y])
+                .fill({ color: isCenter ? rimCol : primaryCol, alpha: fade * (isCenter ? 0.52 : 0.3) })
+                .stroke({ color: rimCol, width: isCenter ? 2.2 : 1.4, alpha: fade * 0.9 });
+            }
+          }
+
+          const cx = p1.x;
+          const cy = p1.y - 14 * this.zoom;
+          if (a.kind === 'dazzle') {
+            // 1988 Anime OVA Blinding Flashbang: bright core + 12 rotating flare rays + expanding golden shock rings + sparkles
+            const rayLen = (24 + bt * 54) * this.zoom;
+            fg.circle(cx, cy, (20 + bt * 44) * this.zoom)
+              .fill({ color: 0xfef08a, alpha: fade * 0.58 })
+              .stroke({ color: 0xfacc15, width: 3.5 * fade + 1, alpha: fade });
+            fg.circle(cx, cy, (12 + bt * 24) * this.zoom)
+              .fill({ color: 0xffffff, alpha: fade * 0.95 })
+              .stroke({ color: 0xffffff, width: 2.5 * fade + 0.8, alpha: fade });
+            for (let ray = 0; ray < 12; ray++) {
+              const ang = (ray * Math.PI) / 6 + bt * 0.35;
+              const len = ray % 2 === 0 ? rayLen : rayLen * 0.62;
+              fg.moveTo(cx, cy)
+                .lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len)
+                .stroke({
+                  color: ray % 2 === 0 ? 0xffffff : 0xfacc15,
+                  width: (ray % 2 === 0 ? 4 : 2.5) * fade + 1,
+                  alpha: fade,
+                });
+            }
+            for (let sp = 0; sp < 6; sp++) {
+              const ang = sp * 1.05 + bt * 1.6;
+              const dist = (16 + bt * 48) * this.zoom;
+              const sx = cx + Math.cos(ang) * dist;
+              const sy = cy + Math.sin(ang) * dist * 0.58;
+              fg.circle(sx, sy, (3.2 * fade + 1) * this.zoom).fill({ color: 0xffffff, alpha: fade });
+            }
+          } else if (a.kind === 'gas') {
+            const r = (18 + bt * 42) * this.zoom;
+            fg.ellipse(p1.x, p1.y - 8 * this.zoom, r * 1.35, r * 0.75)
+              .fill({ color: 0x059669, alpha: fade * 0.58 })
+              .stroke({ color: 0x4ade80, width: 2.5, alpha: fade });
+            fg.circle(p1.x - r * 0.45, p1.y - 12 * this.zoom, r * 0.55).fill({ color: 0x10b981, alpha: fade * 0.5 });
+            fg.circle(p1.x + r * 0.42, p1.y - 6 * this.zoom, r * 0.48).fill({ color: 0x34d399, alpha: fade * 0.48 });
+          } else if (a.kind === 'stun') {
+            fg.circle(cx, cy, (14 + bt * 38) * this.zoom)
+              .fill({ color: 0x7e22ce, alpha: fade * 0.45 })
+              .stroke({ color: 0xe9d5ff, width: 3 * fade + 1, alpha: fade });
+            fg.circle(cx, cy, (8 + bt * 24) * this.zoom).stroke({ color: 0x38bdf8, width: 2.2 * fade + 1, alpha: fade });
+          } else {
+            fg.circle(cx, cy, (14 + bt * 34) * this.zoom)
+              .fill({ color: primaryCol, alpha: fade * 0.65 })
+              .stroke({ color: rimCol, width: 3 * fade + 1, alpha: fade });
+            fg.circle(cx, cy, (8 + bt * 20) * this.zoom).stroke({ color: 0xffffff, width: 2 * fade + 0.8, alpha: fade });
+          }
+        }
+      } else if (a.kind === 'rocket') {
         const prog = Math.min(1, t * 1.4);
         const mx = p0.x + (p1.x - p0.x) * prog;
         const my = p0.y - muzzleLift + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 26 * this.zoom;
-        const burstPrimary =
-          a.kind === 'chaff'
-            ? 0xfacc15
-            : a.kind === 'mist'
-              ? 0x38bdf8
-              : a.kind === 'stun'
-                ? 0x60a5fa
-                : 0xf97316;
-        const burstRim =
-          a.kind === 'mist' ? 0xbae6fd : a.kind === 'stun' ? 0xe0f2fe : 0xfef08a;
         if (t < 0.7) {
-          fg.circle(mx, my, 4.5 * this.zoom).fill(burstPrimary).stroke({ color: burstRim, width: 1.5 });
+          fg.circle(mx, my, 4.5 * this.zoom).fill(0xf97316).stroke({ color: 0xfef08a, width: 1.5 });
         } else {
           const bt = (t - 0.7) / 0.3;
           fg.circle(p1.x, p1.y - 12 * this.zoom, (10 + bt * 26) * this.zoom).fill({
-            color: burstPrimary,
+            color: 0xf97316,
             alpha: (1 - bt) * 0.65,
           });
           fg.circle(p1.x, p1.y - 12 * this.zoom, (6 + bt * 16) * this.zoom).stroke({
-            color: burstRim,
+            color: 0xfef08a,
             width: 3,
             alpha: 1 - bt,
           });
