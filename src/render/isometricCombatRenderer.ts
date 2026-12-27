@@ -8,6 +8,8 @@ import {
   type GrenadeThrowResult,
   type TargetPreview,
 } from '../engine/combatEngine';
+import type { CpicManifestData, MonsterRecord } from '../engine/types';
+import { hdAssetUrl } from '../engine/assetUrl';
 import { getIconUrl } from '../ui/portraitCanvas';
 
 export type WeaponAnimKind =
@@ -199,6 +201,7 @@ export class IsometricCombatRenderer {
   private popups: FloatingPopup[] = [];
   private iconTextures = new Map<string, Texture>();
   private loadingIcons = new Set<string>();
+  private cpicManifest: CpicManifestData | null = null;
   private spritePool = new Map<string, Sprite>();
   private unitLabelPool = new Map<string, Text>();
   private debuffLabelPool = new Map<string, Text>();
@@ -327,6 +330,29 @@ export class IsometricCombatRenderer {
 
   public adjustZoom(delta: number): void {
     this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((this.zoom + delta) * 100) / 100));
+  }
+
+  public setCpicManifest(manifest: CpicManifestData | null): void {
+    this.cpicManifest = manifest;
+  }
+
+  private getCpicTexture(cpicKey: string, frame: 'ready' | 'action'): Texture | null {
+    const entry = this.cpicManifest?.entries?.[cpicKey];
+    if (!entry) return null;
+    const key = `cpic_${cpicKey}_${frame}`;
+    const cached = this.iconTextures.get(key);
+    if (cached) return cached;
+    if (!this.loadingIcons.has(key)) {
+      this.loadingIcons.add(key);
+      const url = hdAssetUrl(frame === 'action' ? entry.action : entry.ready);
+      Assets.load<Texture>(url)
+        .then((tex) => {
+          tex.source.scaleMode = 'nearest';
+          this.iconTextures.set(key, tex);
+        })
+        .catch(() => {});
+    }
+    return null;
   }
 
   private getIconTexture(iconId: number, frame: 'ready' | 'action'): Texture | null {
@@ -1001,7 +1027,10 @@ export class IsometricCombatRenderer {
         alpha: 0.55,
       });
 
-      const tex = this.getIconTexture(ch.iconId ?? ch.portraitId ?? 0, useActionFrame ? 'action' : 'ready');
+      const frameKey: 'ready' | 'action' = useActionFrame ? 'action' : 'ready';
+      const cpicTex = ch.cpicKey ? this.getCpicTexture(ch.cpicKey, frameKey) : null;
+      const tex = cpicTex ?? this.getIconTexture(ch.iconId ?? ch.portraitId ?? 0, frameKey);
+      const effectiveScale = cpicTex && cpicTex.width > 36 ? spriteScale * 1.15 : unitScale;
       if (tex) {
         let sp = this.spritePool.get(ch.uid);
         if (!sp) {
@@ -1013,10 +1042,10 @@ export class IsometricCombatRenderer {
         sp.texture = tex;
         sp.visible = true;
         const faceLeft = c.facing >= 5 || ch.side === 1;
-        sp.scale.set(faceLeft ? -unitScale : unitScale, unitScale);
+        sp.scale.set(faceLeft ? -effectiveScale : effectiveScale, effectiveScale);
         sp.x = Math.round(p.x + shakeX);
         sp.y = Math.round(p.y + 4 * this.zoom + hopY + bob);
-        sp.tint = isHitFlash ? 0xff7070 : ch.side === 1 ? 0xffd0d0 : 0xffffff;
+        sp.tint = isHitFlash ? 0xff7070 : !cpicTex && ch.side === 1 ? 0xffd0d0 : 0xffffff;
         this.spriteLayer.setChildIndex(sp, this.spriteLayer.children.length - 1);
       } else {
         ug.roundRect(

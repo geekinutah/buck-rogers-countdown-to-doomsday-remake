@@ -1,4 +1,5 @@
 import type {
+  CpicManifestData,
   CutsceneBeatsData,
   CutsceneManifest,
   DialogueLine,
@@ -59,6 +60,7 @@ export async function loadGameData(): Promise<GameDataBundle> {
     doorEvents,
     eclChoices,
     eclBytecode,
+    cpicManifest,
   ] = await Promise.all([
     fetchJson<RulesData>('/data/rules.json'),
     fetchJson<ItemsData>('/data/items.json'),
@@ -100,7 +102,19 @@ export async function loadGameData(): Promise<GameDataBundle> {
       byBlockId: {},
       blocks: {},
     }),
+    fetchOptionalJson<CpicManifestData>('/data/cpic_manifest.json', {
+      entries: {},
+      monsterDefaultCpic: {},
+    }),
   ]);
+
+  // Attach authentic 1990 CPIC default combat icon key to every MonsterRecord
+  for (const m of monsters) {
+    const defKey = cpicManifest.monsterDefaultCpic[String(m.id)];
+    if (defKey && cpicManifest.entries[defKey]) {
+      m.cpicKey = defKey;
+    }
+  }
 
   const dialogueLineById = new Map<string, DialogueLine>();
   for (const line of dialogueLines.lines) {
@@ -127,5 +141,6 @@ export async function loadGameData(): Promise<GameDataBundle> {
     doorEvents,
     eclChoices,
     eclBytecode,
+    cpicManifest,
   };
 }

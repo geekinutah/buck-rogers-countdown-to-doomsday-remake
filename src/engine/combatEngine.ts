@@ -938,6 +938,7 @@ function buildEnemyCharacter(
     baseMove: m.baseMove || 12,
     baseAC: 60 - (m.baseAC || 10),
     iconId: m.iconId % 36,
+    cpicKey: m.cpicKey,
     portraitId: m.iconId % 36,
     portraitTheme: isAlly
       ? {

@@ -1346,6 +1346,7 @@ class BuckRogersRemakeApp {
 
     this.corridorRenderer = new Corridor3DRenderer(app);
     this.isoRenderer = new IsometricCombatRenderer(app);
+    this.isoRenderer.setCpicManifest(this.bundle.cpicManifest ?? null);
     this.spaceRenderer = new SpaceCombatRenderer(app);
 
     app.stage.addChild(this.corridorRenderer.getView());
@@ -2460,15 +2461,21 @@ class BuckRogersRemakeApp {
     dlg.showModal();
   }
 
-  private applyEclVmSideEffects(y: EclVmYield): void {
+  private applyEclVmSideEffects(y: EclVmYield): {
+    spriteSteps: Array<{ spriteId: number; dist: number; isAdvance: boolean }>;
+    explicitPictureSet: boolean;
+  } {
     const vm = this.eclVm;
-    if (!vm) return;
+    const spriteSteps: Array<{ spriteId: number; dist: number; isAdvance: boolean }> = [];
+    let explicitPictureSet = false;
+    if (!vm) return { spriteSteps, explicitPictureSet };
 
     for (const eff of y.sideEffects) {
       switch (eff.kind) {
         case 'load_ecl': {
           const prevKey = this.exploration?.sector?.eclKey;
           const nextKey = String(eff.data.eclKey ?? vm.eclKey);
+          this.eclVmActivePictureKey = null;
           if (this.exploration && prevKey !== nextKey) {
             const loaded = loadSector(this.bundle, nextKey, this.doorMutations);
             this.exploration = loaded;
@@ -2502,39 +2509,24 @@ class BuckRogersRemakeApp {
             const picKey = `PIC${vm.eclFile}.DAX#${pid}`;
             this.eclVmActivePictureKey =
               pid >= 110 || PICTURE_KEY_VIDEO_MAP[bigKey] ? bigKey : picKey;
+            explicitPictureSet = true;
           }
           break;
         }
         case 'sprite_start': {
           const spriteId = Number(eff.data.spriteId ?? 0);
           const dist = Math.max(0, Math.min(2, Number(eff.data.dist ?? 1)));
-          const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
-            (e) => (e.sprite_key && e.sprite_key.endsWith(`#${spriteId}`)) || e.sprite_id === spriteId
-          );
-          if (enc && enc.canonical_sprite && this.corridorRenderer) {
-            this.corridorRenderer.setCorridorSprite(
-              enc.canonical_sprite,
-              enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${spriteId}`,
-              dist,
-              false,
-              enc.sprite_key ?? `SPRIT #${spriteId}`
-            );
+          spriteSteps.push({ spriteId, dist, isAdvance: false });
+          if (!explicitPictureSet) {
+            this.eclVmActivePictureKey = null;
           }
           break;
         }
         case 'sprite_advance': {
           const dist = Math.max(0, Math.min(2, Number(eff.data.dist ?? 0)));
-          const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
-            (e) => e.sprite_id === vm.sprite.spriteId
-          );
-          if (enc && enc.canonical_sprite && this.corridorRenderer) {
-            this.corridorRenderer.setCorridorSprite(
-              enc.canonical_sprite,
-              enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${vm.sprite.spriteId}`,
-              dist,
-              true,
-              enc.sprite_key ?? `SPRIT #${vm.sprite.spriteId}`
-            );
+          spriteSteps.push({ spriteId: vm.sprite.spriteId, dist, isAdvance: true });
+          if (!explicitPictureSet) {
+            this.eclVmActivePictureKey = null;
           }
           break;
         }
@@ -2680,6 +2672,7 @@ class BuckRogersRemakeApp {
           break;
       }
     }
+    return { spriteSteps, explicitPictureSet };
   }
 
   private enterSalvationStationFromEcl(): void {
@@ -2737,9 +2730,10 @@ class BuckRogersRemakeApp {
     const vm = this.eclVm;
     if (!vm) return;
 
-    if (!opts?.restoring) {
-      this.applyEclVmSideEffects(y);
-    } else {
+    const fxSummary = !opts?.restoring
+      ? this.applyEclVmSideEffects(y)
+      : { spriteSteps: [], explicitPictureSet: false };
+    if (opts?.restoring) {
       this.restoreCorridorSpriteFromVm(vm);
     }
 
@@ -2927,6 +2921,9 @@ class BuckRogersRemakeApp {
       this.activeEclDialogState = null;
       this.eclVmBusy = false;
       this.corridorRenderer?.clearCorridorSprite();
+      const idlePicKey = fxSummary.explicitPictureSet ? this.eclVmActivePictureKey : null;
+      // Clear active picture once the script settles to idle so room stills (e.g. Hydroponics Lab) never bleed into other rooms!
+      this.eclVmActivePictureKey = null;
       if (!opts?.restoring) {
         this.saveToSlot(0, true);
       }
@@ -2938,14 +2935,13 @@ class BuckRogersRemakeApp {
           }
         }
         // Show authentic OG non-WAIT signs / room plaques (PRINT_CLEAR ... EXIT) in the bottom dialogue box
-        const picKey = this.eclVmActivePictureKey;
-        const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
+        const loopVideoUrl = idlePicKey ? PICTURE_KEY_VIDEO_MAP[idlePicKey] : undefined;
         const beat: ActiveDialogueBeat = {
           id: `VM_${vm.eclKey}_${lines[0].addr}_idle`,
           ecl: vm.eclKey,
           addr: lines[0].addr,
-          pictureKey: picKey,
-          pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
+          pictureKey: idlePicKey,
+          pictureKind: idlePicKey ? (idlePicKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
           loopVideoUrl,
           titleOverride: `${this.exploration.sector.label}`,
           lines,
@@ -3088,7 +3084,15 @@ class BuckRogersRemakeApp {
         // Exact OG combat.cpp:40-45: COMBAT with 0 queued monsters skips combat and awards booty directly!
         const roster = y.monsters.flatMap((m) => {
           const tmpl = this.bundle.monsters.find((rec) => rec.id === m.monsterId);
-          return tmpl ? Array.from({ length: Math.max(1, m.count) }, () => tmpl) : [];
+          if (!tmpl) return [];
+          const exactCpic = `${vm.eclFile}_${m.picId}`;
+          const resolvedCpic = this.bundle.cpicManifest?.entries?.[exactCpic]
+            ? exactCpic
+            : tmpl.cpicKey;
+          return Array.from({ length: Math.max(1, m.count) }, () => ({
+            ...tmpl,
+            cpicKey: resolvedCpic,
+          }));
         });
         if (roster.length === 0) {
           awardBooty(y.lootCredits, y.lootItemTypes);
@@ -3138,46 +3142,91 @@ class BuckRogersRemakeApp {
       }
     };
 
-    if (opts?.restoring && opts.startStage === 'prompt') {
-      dispatchAfterText();
+    const showDialogueOrDispatch = () => {
+      if (opts?.restoring && opts.startStage === 'prompt') {
+        dispatchAfterText();
+        return;
+      }
+
+      const corridorSpriteShowing = Boolean(vm.sprite.active || fxSummary.spriteSteps.length > 0);
+      const effectivePicKey = corridorSpriteShowing && !fxSummary.explicitPictureSet ? null : this.eclVmActivePictureKey;
+
+      // For YES/NO and MENU prompts where the only line is the question itself, pass straight into the choice modal
+      const suppressRedundantOverlay =
+        (y.kind === 'yes_no' || y.kind === 'input_number' || y.kind === 'input_string') &&
+        lines.length === 1 &&
+        !effectivePicKey;
+
+      if (lines.length > 0 && !suppressRedundantOverlay) {
+        const picKey = effectivePicKey;
+        const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
+        const matchedCs = loopVideoUrl
+          ? this.bundle.cutscenes.cutscenes.find((c) => c.output_file && loopVideoUrl.includes(c.output_file.split('/').pop() ?? '__')) ?? null
+          : null;
+        const yieldAddr = 'addrHex' in y ? y.addrHex : '0x0000';
+        const beat: ActiveDialogueBeat = {
+          id: `VM_${vm.eclKey}_${yieldAddr}_${y.kind}`,
+          ecl: vm.eclKey,
+          addr: lines[0].addr,
+          pictureKey: picKey,
+          pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
+          loopVideoUrl,
+          dockBottom: corridorSpriteShowing || undefined,
+          titleOverride: `${this.exploration.sector.label}`,
+          lines,
+          matchedCutscene: matchedCs,
+        };
+        this.activeEclDialogState = { yield: y, stage: 'dialogue' };
+        this.dialogueOverlay.showBeat(
+          beat,
+          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+          dispatchAfterText,
+          undefined,
+          opts?.startLineIdx ?? 0
+        );
+      } else {
+        dispatchAfterText();
+      }
+    };
+
+    // Animate corridor encounter sprites approaching (SPRITE_START / SPRITE_ADVANCE) with a dramatic reveal beat
+    // before popping the bottom dialogue box or entering isometric combat!
+    if (!opts?.restoring && fxSummary.spriteSteps.length > 0 && this.corridorRenderer) {
+      const steps = fxSummary.spriteSteps;
+      const showStep = (step: { spriteId: number; dist: number; isAdvance: boolean }) => {
+        const enc = getSectorEncounters(this.bundle, vm.eclKey).find(
+          (e) =>
+            (e.sprite_key && e.sprite_key.endsWith(`#${step.spriteId}`)) ||
+            e.sprite_id === step.spriteId
+        );
+        if (enc && enc.canonical_sprite && this.corridorRenderer) {
+          this.corridorRenderer.setCorridorSprite(
+            enc.canonical_sprite,
+            enc.sprite_key ?? `SPRIT${vm.eclFile}.DAX#${step.spriteId}`,
+            step.dist,
+            step.isAdvance,
+            enc.sprite_key ?? `SPRIT #${step.spriteId}`
+          );
+          if (step.isAdvance) {
+            this.audio.playSfx(10, 0);
+          }
+        }
+      };
+
+      this.encounterRevealLocked = true;
+      showStep(steps[0]);
+      for (let i = 1; i < steps.length; i++) {
+        window.setTimeout(() => showStep(steps[i]), i * 650);
+      }
+      const totalRevealMs = (steps.length - 1) * 650 + 950;
+      window.setTimeout(() => {
+        this.encounterRevealLocked = false;
+        showDialogueOrDispatch();
+      }, totalRevealMs);
       return;
     }
 
-    // For YES/NO and MENU prompts where the only line is the question itself, pass straight into the choice modal
-    const suppressRedundantOverlay =
-      (y.kind === 'yes_no' || y.kind === 'input_number' || y.kind === 'input_string') &&
-      lines.length === 1 &&
-      !this.eclVmActivePictureKey;
-
-    if (lines.length > 0 && !suppressRedundantOverlay) {
-      const picKey = this.eclVmActivePictureKey;
-      const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
-      const matchedCs = loopVideoUrl
-        ? this.bundle.cutscenes.cutscenes.find((c) => c.output_file && loopVideoUrl.includes(c.output_file.split('/').pop() ?? '__')) ?? null
-        : null;
-      const yieldAddr = 'addrHex' in y ? y.addrHex : '0x0000';
-      const beat: ActiveDialogueBeat = {
-        id: `VM_${vm.eclKey}_${yieldAddr}_${y.kind}`,
-        ecl: vm.eclKey,
-        addr: lines[0].addr,
-        pictureKey: picKey,
-        pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
-        loopVideoUrl,
-        titleOverride: `${this.exploration.sector.label}`,
-        lines,
-        matchedCutscene: matchedCs,
-      };
-      this.activeEclDialogState = { yield: y, stage: 'dialogue' };
-      this.dialogueOverlay.showBeat(
-        beat,
-        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        dispatchAfterText,
-        undefined,
-        opts?.startLineIdx ?? 0
-      );
-    } else {
-      dispatchAfterText();
-    }
+    showDialogueOrDispatch();
   }
 
   private playShipBoardingIntro(): void {
@@ -5136,6 +5185,10 @@ class BuckRogersRemakeApp {
           if (pIdx >= 0) {
             this.party[pIdx] = unit.character;
           }
+        } else if (!unit.character.cpicKey) {
+          const baseName = unit.character.name.replace(/\s+#\d+$/, '');
+          const mon = this.bundle.monsters.find((m) => m.name === baseName);
+          if (mon?.cpicKey) unit.character.cpicKey = mon.cpicKey;
         }
       }
       if (vm) vm.setParty(this.party);
@@ -5546,6 +5599,8 @@ class BuckRogersRemakeApp {
       const prevX = vm.x;
       const prevY = vm.y;
       const prevEcl = vm.eclKey;
+      // Moving into a new corridor tile always clears any previous room picture (e.g. Hydroponics Lab)
+      this.eclVmActivePictureKey = null;
       const y = vm.playerStep(forward);
       const moved = vm.x !== prevX || vm.y !== prevY || vm.eclKey !== prevEcl;
       if (moved) {

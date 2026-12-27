@@ -147,6 +147,7 @@ export interface Character {
   baseMove: number;
   baseAC: number;
   iconId: number; // 0..35 from CHARS.DAX (Ready = iconId, Action = 0x80 + iconId)
+  cpicKey?: string; // Authentic monster/NPC CPIC sprite key ("<dataSet>_<picId>")
   portraitId: number; // 0..35 matching 1988 Anime OVA portrait
   portraitTheme: PortraitStyle;
   skills: Record<number, number>; // skillId -> allocated pts
@@ -199,6 +200,7 @@ export interface MonsterRecord {
   baseMove: number;
   iconDim: number;
   iconId: number;
+  cpicKey?: string;
   unarmed: Array<{ rof2: number; rolls: number; dice: number; bonus: number }>;
   armorFlags: number;
   xpAward: number;
@@ -646,6 +648,20 @@ export interface EclChoicesData {
 import type { DoorEventsData } from './eclDoorEvents';
 import type { EclBytecodeBundle } from './eclVm';
 
+export interface CpicEntry {
+  dataSet: number;
+  picId: number;
+  width: number;
+  height: number;
+  ready: string;
+  action: string;
+}
+
+export interface CpicManifestData {
+  entries: Record<string, CpicEntry>;
+  monsterDefaultCpic: Record<string, string>;
+}
+
 export interface GameDataBundle {
   rules: RulesData;
   items: ItemsData;
@@ -662,6 +678,7 @@ export interface GameDataBundle {
   dungeonEncounters: DungeonEncountersData;
   picAnimations: PicAnimationsData;
   voiceManifest: VoiceManifestData;
+  cpicManifest?: CpicManifestData;
   sectorEvents: SectorEventsData;
   doorEvents?: DoorEventsData;
   eclChoices?: EclChoicesData;
