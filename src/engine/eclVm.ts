@@ -49,6 +49,7 @@ export interface EclPrintChunk {
   text: string;
   clear: boolean;
   isLiteral: boolean;
+  newlineAfter?: boolean;
 }
 
 export interface EclQueuedMonster {
@@ -1773,6 +1774,9 @@ export class EclVm {
       }
 
       case 0x33: // NEWLINE
+        if (this.printBuffer.length > 0) {
+          this.printBuffer[this.printBuffer.length - 1].newlineAfter = true;
+        }
         this.pc = (this.pc + 1) & 0xffff;
         return null;
 

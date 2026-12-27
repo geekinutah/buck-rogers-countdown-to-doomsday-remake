@@ -2517,24 +2517,40 @@ class BuckRogersRemakeApp {
       addrHex: string;
       text: string;
       hasDynamicFragment: boolean;
+      merged: boolean;
+      newlineAfter: boolean;
     }> = [];
     for (const chunk of y.textBuffer) {
       const prev = coalesced[coalesced.length - 1];
-      if (!chunk.clear && prev) {
-        const needsSpace =
-          prev.text.length > 0 &&
-          !prev.text.endsWith(' ') &&
-          !chunk.text.startsWith(' ') &&
-          !/^[.,!?;:'")]/.test(chunk.text);
-        prev.text = `${prev.text}${needsSpace ? ' ' : ''}${chunk.text}`;
+      const chunkHasOwnVoice = Boolean(
+        this.bundle.voiceManifest?.lines?.[chunk.lineId]?.clips?.length
+      );
+      const prevEndedSentence = Boolean(prev && /[.!?]["']?$/.test(prev.text.trimEnd()));
+      const shouldKeepSeparate = Boolean(prev && chunkHasOwnVoice && prevEndedSentence);
+      if (!chunk.clear && prev && !shouldKeepSeparate) {
+        const cleanChunk = prev.newlineAfter ? chunk.text.trim() : chunk.text.replace(/^\s{2,}/, ' ');
+        if (prev.newlineAfter) {
+          prev.text = `${prev.text.trimEnd()}\n${cleanChunk}`;
+        } else {
+          const needsSpace =
+            prev.text.length > 0 &&
+            !/[\s'"]$/.test(prev.text) &&
+            cleanChunk.length > 0 &&
+            !/^[\s.,!?;:'")]/.test(cleanChunk);
+          prev.text = `${prev.text}${needsSpace ? ' ' : ''}${cleanChunk}`;
+        }
+        prev.newlineAfter = Boolean(chunk.newlineAfter);
+        prev.merged = true;
         if (!chunk.isLiteral) prev.hasDynamicFragment = true;
       } else {
         coalesced.push({
           lineId: chunk.lineId,
           eclKey: chunk.eclKey,
           addrHex: chunk.addrHex,
-          text: chunk.text,
+          text: chunk.text.trim(),
           hasDynamicFragment: !chunk.isLiteral,
+          merged: false,
+          newlineAfter: Boolean(chunk.newlineAfter),
         });
       }
     }
@@ -2542,9 +2558,16 @@ class BuckRogersRemakeApp {
     const lines = coalesced.map((entry) => {
       const existing = this.bundle.dialogueLineById.get(entry.lineId);
       if (existing && existing.text) {
-        return entry.hasDynamicFragment
-          ? { ...existing, text: entry.text }
-          : existing;
+        const textExtended =
+          entry.merged && entry.text.trim().length > existing.text.trim().length + 3;
+        if (entry.hasDynamicFragment || textExtended) {
+          return {
+            ...existing,
+            id: textExtended ? `${entry.lineId}__merged` : existing.id,
+            text: entry.text,
+          };
+        }
+        return existing;
       }
       return {
         id: entry.lineId,
@@ -2569,14 +2592,32 @@ class BuckRogersRemakeApp {
 
     if (y.kind === 'idle') {
       this.eclVmBusy = false;
-      if (lines.length > 0) {
-        for (const l of lines) {
-          if (l.text) this.appendLog(l.text, 'info');
-        }
-      }
       this.corridorRenderer?.clearCorridorSprite();
       this.saveToSlot(0, true);
       this.refreshHud();
+      if (lines.length > 0) {
+        for (const l of lines) {
+          if (l.text) this.appendLog(l.text.replace(/\n+/g, ' • '), 'info');
+        }
+        // Show authentic OG non-WAIT signs / room plaques (PRINT_CLEAR ... EXIT) in the bottom dialogue box
+        const picKey = this.eclVmActivePictureKey;
+        const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
+        const beat: ActiveDialogueBeat = {
+          id: `VM_${vm.eclKey}_${lines[0].addr}_idle`,
+          ecl: vm.eclKey,
+          addr: lines[0].addr,
+          pictureKey: picKey,
+          pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
+          loopVideoUrl,
+          titleOverride: `${this.exploration.sector.label}`,
+          lines,
+          matchedCutscene: null,
+        };
+        this.dialogueOverlay.showBeat(
+          beat,
+          (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules)
+        );
+      }
       return;
     }
 

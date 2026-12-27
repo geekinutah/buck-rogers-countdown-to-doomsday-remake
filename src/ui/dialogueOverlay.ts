@@ -329,7 +329,7 @@ export class DialogueOverlay {
       entry.dataset.lineEntry = String(lineIdx);
       entry.className = `dialogue-entry-enter transition-colors duration-300 ${tone} opacity-100`;
       entry.innerHTML = `
-        <p class="font-mono text-sm md:text-[15px] leading-relaxed">${escapeHtml(l.text ?? '')}</p>
+        <p class="font-mono text-sm md:text-[15px] leading-relaxed whitespace-pre-line">${escapeHtml(l.text ?? '')}</p>
         <div data-dev-only class="${this.devDebug ? '' : 'hidden '}mt-1 flex items-center justify-between text-[10px] font-mono text-slate-500">
           <span>OP: ${l.op} (${l.confidence})</span>
           <span>ID: ${l.id}</span>
