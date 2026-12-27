@@ -449,7 +449,7 @@ export function openCampScreenDialog(
         <!-- Camp Activity & Medical Roll Log -->
         <div class="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-1.5">
           <div class="text-[10px] font-bold tracking-widest text-sky-300 uppercase">CAMP &amp; MEDICAL LOG</div>
-          <div class="max-h-36 overflow-y-auto dialogue-scrollbox space-y-1 pr-1 text-[11px]">
+          <div data-scroll-key="rest-log" class="max-h-36 overflow-y-auto dialogue-scrollbox space-y-1 pr-1 text-[11px]">
             ${activityLog
               .map((entry) => {
                 const cls =
@@ -696,7 +696,7 @@ export function openCampScreenDialog(
               ${
                 trainedSkills.length === 0
                   ? `<div class="text-xs text-slate-500 py-2">No trained skills recorded.</div>`
-                  : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto dialogue-scrollbox pr-1">
+                  : `<div data-scroll-key="view-skills" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto dialogue-scrollbox pr-1">
                       ${trainedSkills
                         .map((sk) => {
                           const skInfo = getSkillInfo(sk.def.id);
@@ -781,7 +781,7 @@ export function openCampScreenDialog(
                   : ''
               }
 
-              <div class="space-y-2 max-h-[300px] overflow-y-auto dialogue-scrollbox pr-1">
+              <div data-scroll-key="view-inventory" class="space-y-2 max-h-[300px] overflow-y-auto dialogue-scrollbox pr-1">
                 ${
                   ch.inventory.length === 0
                     ? `<div class="rounded-lg bg-slate-950 border border-slate-800 p-5 text-center text-xs text-slate-500">Inventory is empty.</div>`
@@ -1008,7 +1008,14 @@ export function openCampScreenDialog(
     `;
   };
 
-  const render = (isFirstRender = false) => {
+  const render = (isFirstRender = false, resetScroll = false) => {
+    const savedScrolls = new Map<string, number>();
+    if (!isFirstRender && !resetScroll) {
+      dlg.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
+        const key = el.dataset.scrollKey;
+        if (key) savedScrolls.set(key, el.scrollTop);
+      });
+    }
     dlg.innerHTML = `
       <div class="bg-slate-950 border-2 border-amber-400/90 rounded-2xl p-4 sm:p-5 w-[min(96vw,980px)] max-h-[90vh] flex flex-col gap-4 text-slate-100 font-mono shadow-2xl shadow-amber-500/20">
         <!-- Header -->
@@ -1063,7 +1070,7 @@ export function openCampScreenDialog(
         }
 
         <!-- Scrollable Tab Body -->
-        <div class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1">
+        <div data-scroll-key="tab-body" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1">
           ${
             activeTab === 'rest'
               ? renderRestTab()
@@ -1074,6 +1081,15 @@ export function openCampScreenDialog(
         </div>
       </div>
     `;
+
+    // Restore scroll positions so trading, equipping, or changing dropdowns never jumps to top
+    if (savedScrolls.size > 0) {
+      dlg.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
+        const key = el.dataset.scrollKey;
+        const prevTop = key ? savedScrolls.get(key) : undefined;
+        if (prevTop !== undefined) el.scrollTop = prevTop;
+      });
+    }
 
     // Header actions
     dlg.querySelector('#camp-save-load')?.addEventListener('click', () => {
@@ -1088,7 +1104,7 @@ export function openCampScreenDialog(
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.campTab as CampTab;
         pendingDropIdx = null;
-        render();
+        render(false, true);
       });
     });
 
@@ -1752,6 +1768,13 @@ export function openLevelUpSkillDialog(
   };
 
   const render = (isFirstRender = false) => {
+    const savedScrolls = new Map<string, number>();
+    if (!isFirstRender) {
+      dlg.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
+        const key = el.dataset.scrollKey;
+        if (key) savedScrolls.set(key, el.scrollTop);
+      });
+    }
     const previewSkills = buildPreviewSkills();
     const previewChar = buildPreviewChar(previewSkills);
     const chosenNewGeneralSkillId = getChosenNewGeneralSkillId();
@@ -1820,7 +1843,7 @@ export function openLevelUpSkillDialog(
         </div>
 
         <!-- Skill Allocation Columns -->
-        <div class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1 space-y-4">
+        <div data-scroll-key="lvl-body" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1 space-y-4">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <!-- Career Skills -->
             <div class="rounded-xl bg-slate-900/90 border border-amber-400/40 p-3 space-y-2">
@@ -1854,7 +1877,7 @@ export function openLevelUpSkillDialog(
                   generalFilter
                 )}" placeholder="Filter or learn new..." aria-label="Filter general skills" class="w-40 rounded bg-slate-950 border border-slate-700 focus:border-sky-400 px-2 py-0.5 text-[11px] text-slate-100 outline-none" />
               </div>
-              <div class="space-y-1.5 max-h-72 overflow-y-auto dialogue-scrollbox pr-1">
+              <div data-scroll-key="lvl-general" class="space-y-1.5 max-h-72 overflow-y-auto dialogue-scrollbox pr-1">
                 ${
                   filteredGeneral.length === 0
                     ? `<div class="text-xs text-slate-500 py-4 text-center">No matching general skills.</div>`
@@ -1945,6 +1968,14 @@ export function openLevelUpSkillDialog(
         </div>
       </form>
     `;
+
+    if (savedScrolls.size > 0) {
+      dlg.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
+        const key = el.dataset.scrollKey;
+        const prevTop = key ? savedScrolls.get(key) : undefined;
+        if (prevTop !== undefined) el.scrollTop = prevTop;
+      });
+    }
 
     dlg.querySelector('#lvl-auto-assign')?.addEventListener('click', () => {
       autoAssignRecommended();
