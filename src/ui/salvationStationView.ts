@@ -44,31 +44,46 @@ export interface SalvationStationCallbacks {
   onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
 }
 
-const CANTINA_RUMORS: Array<{ speaker: string; text: string; voiceLineId?: string }> = [
+const CANTINA_RUMORS: Array<{ speaker: string; voiceLineId: string; fallbackText: string }> = [
   {
     speaker: 'BAR PATRON',
-    text: '"Never trust a digital personality!" urges a grizzled tug pilot over a glowing synth-ale.',
     voiceLineId: 'ECL1_B17_8D34',
+    fallbackText: "'NEVER TRUST A DIGITAL PERSONALITY!' URGES A BAR PATRON.",
   },
   {
-    speaker: 'BELT PROSPECTOR',
-    text: '"Ceres, Juno, Hygeia, Aurora — the Belt rocks are busier than usual. Keep your sensors swept when cruising out past Mars."',
+    speaker: 'NEO WORKER',
+    voiceLineId: 'ECL1_B17_8AA3',
+    fallbackText: "A NEO WORKER WARNS YOU, 'I'VE HEARD THAT NEO IS FILLED WITH RAM SPIES. BE CAREFUL WHO YOU TRUST.'",
   },
   {
-    speaker: 'DOCK MECHANIC',
-    text: '"If you ever run into a RAM Heavy Cruiser like the Mohave, don’t trade broadsides at long range — close to Range 0 and storm the decks!"',
+    speaker: 'NEO OFFICER',
+    voiceLineId: 'ECL1_B17_8B0B',
+    fallbackText: "'RAM HAS DEVELOPED HEAVY BATTLE ARMOR WITH FORCE FIELDS,' SAYS A NEO OFFICER. 'KEEP YOUR EYES OPEN FOR IT.'",
   },
   {
-    speaker: 'LUNAR COURIER',
-    text: '"Tycho Crater port on Luna stays open around the clock if you need specialty gear or a quiet place to patch your hull."',
+    speaker: 'NEO ROCKET JOCK',
+    voiceLineId: 'ECL1_B17_8B7B',
+    fallbackText: "A NEO ROCKET JOCK ADVISES, 'IN SPACE COMBAT, SHOOT OUT THE CONTROL SYSTEMS AND WEAPONS. THEN YOU CAN BOARD.'",
   },
   {
-    speaker: 'OFF-DUTY MEDIC',
-    text: '"Never leave port without spare Field Med-Kits and Antidotes — some worlds out there hit harder than laser fire."',
+    speaker: 'NEO SOLDIER',
+    voiceLineId: 'ECL1_B17_8BEB',
+    fallbackText: "A SOLDIER SHARES SOME GOSSIP. 'I HEAR A RAM PACKING COMPANY LOST THEIR CONTRACT FOR GENNIE CONTAINMENT UNITS.'",
   },
   {
-    speaker: 'NEO CADET',
-    text: '"Commander Turabian keeps the Training Hall upstairs open whenever a squad member earns enough XP for promotion."',
+    speaker: 'STATION TECHNICIAN',
+    voiceLineId: 'ECL1_B17_8C5D',
+    fallbackText: "A TECHNICIAN SAYS, 'YOUR SHIP'S SCANNERS WILL SHOW TOWNS AS COLORFUL CIRCLES ON A PLANET'S SURFACE.'",
+  },
+  {
+    speaker: 'VETERAN SOLDIER',
+    voiceLineId: 'ECL1_B17_8CC7',
+    fallbackText: "'THE THULE RADIUM MINE IS THE MOST BRUTAL PRISON IN THE SOLAR SYSTEM. NO ONE SURVIVES,' SAYS A SOLDIER.",
+  },
+  {
+    speaker: 'MERCURIAN NEO OFFICER',
+    voiceLineId: 'ECL1_B17_8D7D',
+    fallbackText: "'THE SUN KING ON THE THIRD MERCURIAN MARIPOSA IS KNOWN TO BE...ECCENTRIC,' SAYS A MERCURIAN NEO OFFICER.",
   },
 ];
 
@@ -779,9 +794,10 @@ export function renderInteractiveSalvationStation(
     mount.querySelector('#bar-talk')?.addEventListener('click', () => {
       const rumor = CANTINA_RUMORS[rumorCursor % CANTINA_RUMORS.length];
       rumorCursor++;
-      barFeed.unshift({ who: rumor.speaker, text: rumor.text });
-      if (rumor.voiceLineId) cb.onPlayVoiceLineId?.(rumor.voiceLineId);
-      cb.onLog(`Salvation Bar (${rumor.speaker}): ${rumor.text}`, 'info');
+      const text = bundle.dialogueLineById.get(rumor.voiceLineId)?.text || rumor.fallbackText;
+      barFeed.unshift({ who: rumor.speaker, text });
+      cb.onPlayVoiceLineId?.(rumor.voiceLineId);
+      cb.onLog(`Salvation Bar (${rumor.speaker}): ${text}`, 'info');
       render();
     });
     mount.querySelector('#bar-wait')?.addEventListener('click', () => {
@@ -986,6 +1002,7 @@ export function renderInteractiveSalvationStation(
         return;
       }
       const added = restockShipAmmo(shipState);
+      cb.onPlayVoiceLineId?.('ECL1_B17_95AE');
       cb.onLog(`Salvation Port: Restocked ${added} rounds of ship ordnance (-${ammoSummary.totalCost} CR).`, 'victory');
       cb.onToast(`Restocked ${added} ship ordnance rounds!`);
       cb.onRefreshHud();
@@ -1005,6 +1022,7 @@ export function renderInteractiveSalvationStation(
         cb.onToast('All squad packs are full (16/16)!');
         return;
       }
+      cb.onPlayVoiceLineId?.('ECL1_B17_9585');
       cb.onLog(`Salvation Port: Loaded Field Med-Kit into ${target.name}'s pack (-${med.price} CR).`, 'info');
       cb.onToast(`Loaded Field Med-Kit onto ${target.name}!`);
       cb.onRefreshHud();
