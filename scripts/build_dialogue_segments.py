@@ -364,8 +364,8 @@ def apply_tts_pronunciation_fixes(text: str, style: str = "") -> Tuple[str, str]
 
     # 3. Phonetic respellings for invented setting terms
     if re.search(r"\bChicagorg\b", out, flags=re.I):
-        out = re.sub(r"\bChicagorg\b", "Chicag-ORG", out, flags=re.I)
-        hints.append("Pronounce Chicag-ORG as three syllables: shih-cag-ORG, with clear stress on the final syllable ORG.")
+        out = re.sub(r"\bChicagorg\b", "Chicagorg", out, flags=re.I)
+        hints.append("Pronounce Chicagorg smoothly as one three-syllable word: shih-KAH-gorg (like Chicago ending in -gorg, primary stress on KAH, no pause).")
     if re.search(r"\bursadders?\b", out, flags=re.I):
         out = re.sub(r"\bUrsadders\b", "Ur-sadders", out)
         out = re.sub(r"\bursadders\b", "ur-sadders", out)

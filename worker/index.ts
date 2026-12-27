@@ -137,7 +137,7 @@ export default {
       headers.set('ETag', head.httpEtag);
       headers.set('Accept-Ranges', 'bytes');
       headers.set('Content-Length', String(head.size));
-      headers.set('Cache-Control', 'private, max-age=86400');
+      headers.set('Cache-Control', 'private, no-cache');
       headers.set('Vary', 'Origin, Referer, Sec-Fetch-Site');
       return new Response(null, { status: 200, headers });
     }
