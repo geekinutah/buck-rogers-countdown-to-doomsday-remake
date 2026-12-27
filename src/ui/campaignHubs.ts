@@ -5,6 +5,7 @@ import { buyAmmoClipForWeapon, getLocationShopCatalog } from '../engine/logbookA
 import {
   type CampaignFlags,
   canCharacterLevelUp,
+  deleteCampaignSlot,
   getActiveMissionSummary,
   getShopCatalog,
   healSquadFull,
@@ -1302,6 +1303,7 @@ export function openSaveLoadDialog(
   io?: {
     onExport: (slot: number) => void;
     onImport: (slot: number, onDone: () => void) => void;
+    onDelete?: (slot: number) => void;
     onClosed?: (didLoad: boolean) => void;
   }
 ): void {
@@ -1311,6 +1313,7 @@ export function openSaveLoadDialog(
   dlg.className = 'ova-dialog';
   let didLoad = false;
   let notifiedClose = false;
+  let pendingDeleteSlot: number | null = null;
   const finishClose = () => {
     if (notifiedClose) return;
     notifiedClose = true;
@@ -1322,9 +1325,10 @@ export function openSaveLoadDialog(
   });
 
   const render = () => {
+    const prevScroll = dlg.querySelector<HTMLElement>('#sl-slot-list')?.scrollTop ?? 0;
     const slots = listSaveSlots();
     dlg.innerHTML = `
-      <div class="bg-slate-950 border-2 border-sky-400/80 rounded-xl p-5 w-[min(94vw,660px)] text-slate-100 font-mono space-y-4">
+      <div class="bg-slate-950 border-2 border-sky-400/80 rounded-xl p-5 w-[min(94vw,720px)] text-slate-100 font-mono space-y-4">
         <div class="flex items-center justify-between border-b border-slate-800 pb-3">
           <div>
             <div class="text-[10px] tracking-[0.25em] text-amber-300 uppercase">NEO DATA ARCHIVE</div>
@@ -1333,13 +1337,16 @@ export function openSaveLoadDialog(
           <button id="sl-close" type="button" class="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs cursor-pointer">CLOSE [ESC]</button>
         </div>
 
-        <div class="space-y-2 max-h-[64vh] overflow-y-auto pr-1">
+        <div id="sl-slot-list" class="space-y-2 max-h-[64vh] overflow-y-auto pr-1">
           ${slots
             .map(({ slot, summary }) => {
               const letters = ['AUTO', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
               const title = slot === 0 ? 'AUTO-SAVE (SLOT 0)' : `SAVE SLOT ${slot} [${letters[slot]}]`;
+              const isConfirmingDelete = pendingDeleteSlot === slot && Boolean(summary);
               return `
-              <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-900 border border-slate-800">
+              <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-900 border ${
+                isConfirmingDelete ? 'border-rose-500/75 bg-rose-950/20' : 'border-slate-800'
+              }">
                 <div class="text-xs">
                   <div class="font-bold text-amber-200">${title}</div>
                   ${
@@ -1351,28 +1358,38 @@ export function openSaveLoadDialog(
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
                   ${
-                    slot > 0
-                      ? `<button data-save-slot="${slot}" type="button" class="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer">SAVE</button>`
-                      : ''
-                  }
-                  <button data-load-slot="${slot}" type="button" ${
-                summary ? '' : 'disabled'
-              } class="px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
-                summary
-                  ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-              }">LOAD</button>
-                  ${
-                    io
-                      ? `<button data-export-slot="${slot}" type="button" ${
+                    isConfirmingDelete
+                      ? `<button data-confirm-delete-slot="${slot}" type="button" class="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer">CONFIRM DELETE</button>
+                         <button data-cancel-delete type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer">CANCEL</button>`
+                      : `${
+                          slot > 0
+                            ? `<button data-save-slot="${slot}" type="button" class="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer">SAVE</button>`
+                            : ''
+                        }
+                        <button data-load-slot="${slot}" type="button" ${
                           summary ? '' : 'disabled'
-                        } title="Export slot to .json file" class="px-2 py-1.5 rounded text-[11px] font-bold border cursor-pointer ${
+                        } class="px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
                           summary
-                            ? 'bg-slate-800 hover:bg-slate-700 border-emerald-500/50 text-emerald-300'
-                            : 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
-                        }">EXPORT .JSON</button>
-                         <button data-import-slot="${slot}" type="button" title="Import .json save into this slot" class="px-2 py-1.5 rounded text-[11px] font-bold border bg-slate-800 hover:bg-slate-700 border-amber-400/50 text-amber-200 cursor-pointer">IMPORT</button>`
-                      : ''
+                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }">LOAD</button>
+                        ${
+                          io
+                            ? `<button data-export-slot="${slot}" type="button" ${
+                                summary ? '' : 'disabled'
+                              } title="Export slot to .json file" class="px-2 py-1.5 rounded text-[11px] font-bold border cursor-pointer ${
+                                summary
+                                  ? 'bg-slate-800 hover:bg-slate-700 border-emerald-500/50 text-emerald-300'
+                                  : 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
+                              }">EXPORT</button>
+                               <button data-import-slot="${slot}" type="button" title="Import .json save into this slot" class="px-2 py-1.5 rounded text-[11px] font-bold border bg-slate-800 hover:bg-slate-700 border-amber-400/50 text-amber-200 cursor-pointer">IMPORT</button>`
+                            : ''
+                        }
+                        ${
+                          summary
+                            ? `<button data-delete-slot="${slot}" type="button" title="Delete saved game in this slot" class="px-2 py-1.5 rounded text-[11px] font-bold border bg-rose-950/60 hover:bg-rose-900/80 border-rose-500/60 text-rose-300 cursor-pointer">DELETE</button>`
+                            : ''
+                        }`
                   }
                 </div>
               </div>`;
@@ -1382,6 +1399,9 @@ export function openSaveLoadDialog(
       </div>
     `;
 
+    const listEl = dlg.querySelector<HTMLElement>('#sl-slot-list');
+    if (listEl) listEl.scrollTop = prevScroll;
+
     dlg.querySelector('#sl-close')?.addEventListener('click', () => {
       dlg.close();
       dlg.remove();
@@ -1389,6 +1409,7 @@ export function openSaveLoadDialog(
     });
     dlg.querySelectorAll<HTMLButtonElement>('[data-save-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        pendingDeleteSlot = null;
         onSave(Number(btn.dataset.saveSlot));
         render();
       });
@@ -1409,7 +1430,30 @@ export function openSaveLoadDialog(
     });
     dlg.querySelectorAll<HTMLButtonElement>('[data-import-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        pendingDeleteSlot = null;
         io?.onImport(Number(btn.dataset.importSlot), () => render());
+      });
+    });
+    dlg.querySelectorAll<HTMLButtonElement>('[data-delete-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pendingDeleteSlot = Number(btn.dataset.deleteSlot);
+        render();
+      });
+    });
+    dlg.querySelectorAll<HTMLButtonElement>('[data-cancel-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pendingDeleteSlot = null;
+        render();
+      });
+    });
+    dlg.querySelectorAll<HTMLButtonElement>('[data-confirm-delete-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = Number(btn.dataset.confirmDeleteSlot);
+        pendingDeleteSlot = null;
+        if (deleteCampaignSlot(slot)) {
+          io?.onDelete?.(slot);
+        }
+        render();
       });
     });
   };

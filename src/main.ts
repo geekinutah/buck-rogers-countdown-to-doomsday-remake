@@ -4725,6 +4725,14 @@ class BuckRogersRemakeApp {
             }
           );
         },
+        onDelete: (slot) => {
+          const slotName = slot === 0 ? 'Auto-Save (Slot 0)' : `Slot ${slot}`;
+          this.showToast(`Deleted saved game in ${slotName}.`);
+          this.appendLog(`Deleted saved game in ${slotName}.`, 'info');
+          if (this.mode === 'title' && !listSaveSlots().some((s) => s.summary)) {
+            this.root.querySelector('#btn-continue-save')?.remove();
+          }
+        },
         onClosed: (didLoad) => {
           if (!didLoad) {
             this.dialogueOverlay.resumeFromModal();

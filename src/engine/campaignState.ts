@@ -701,6 +701,17 @@ export function loadCampaignSlot(slot: number): SavedCampaignPayload | null {
   }
 }
 
+export function deleteCampaignSlot(slot: number): boolean {
+  try {
+    const key = `${SAVE_PREFIX}${slot}`;
+    if (localStorage.getItem(key) === null) return false;
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const SAVE_SLOT_LETTERS = ['AUTO', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'] as const;
 
 export function listSaveSlots(): Array<{ slot: number; summary: SaveSlotSummary | null }> {
