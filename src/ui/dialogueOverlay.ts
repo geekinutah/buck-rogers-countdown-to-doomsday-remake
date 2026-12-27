@@ -3,6 +3,7 @@ import type {
   DialogueLine,
   GameDataBundle,
   PicAnimationRecord,
+  VoiceClipRef,
   VoiceManifestData,
 } from '../engine/types';
 import { BuckRogersAudioEngine } from '../audio/synthEngine';
@@ -370,6 +371,20 @@ export class DialogueOverlay {
     }, delayMs);
   }
 
+  private getVoiceClipsForLine(
+    line: DialogueLine | undefined
+  ): { clips: VoiceClipRef[]; pauseMs: number } | null {
+    if (!line) return null;
+    if (line.dynamicClips && line.dynamicClips.length > 0) {
+      return { clips: line.dynamicClips, pauseMs: line.dynamicPauseMs ?? 55 };
+    }
+    const vEntry = this.voiceManifest?.lines[line.id];
+    if (vEntry && vEntry.clips.length > 0) {
+      return { clips: vEntry.clips, pauseMs: vEntry.pause_ms ?? 150 };
+    }
+    return null;
+  }
+
   private revealAndSpeakLine(idx: number): void {
     if (!this.beat) return;
     const line = this.beat.lines[idx];
@@ -393,8 +408,7 @@ export class DialogueOverlay {
 
     const hasPlayableVoice = (l: DialogueLine): boolean => {
       if (this.audio.isVoiceMuted()) return false;
-      const ve = this.voiceManifest?.lines[l.id];
-      return Boolean(ve && ve.clips.length > 0);
+      return this.getVoiceClipsForLine(l) !== null;
     };
 
     const appendLineToTranscript = (lineIdx: number, highlight: boolean) => {
@@ -527,11 +541,11 @@ export class DialogueOverlay {
       }
     };
 
-    const vEntry = this.voiceManifest?.lines[line.id];
-    if (vEntry && vEntry.clips.length > 0 && !this.audio.isVoiceMuted()) {
+    const resolvedVoice = this.getVoiceClipsForLine(line);
+    if (resolvedVoice && !this.audio.isVoiceMuted()) {
       this.isSpeaking = true;
       this.updateDevReplayBadge();
-      void this.audio.playVoiceClips(vEntry.clips, vEntry.pause_ms ?? 150, onLineDone);
+      void this.audio.playVoiceClips(resolvedVoice.clips, resolvedVoice.pauseMs, onLineDone);
     } else if (this.beat.autoContinue || idx < this.beat.lines.length - 1) {
       // Natural reading speed fallback (~55ms per char, min 2.2s, max 8.5s) when voice is muted/unvoiced
       const textLen = (line.text ?? '').length;
@@ -965,20 +979,20 @@ export class DialogueOverlay {
       (e.currentTarget as HTMLButtonElement).textContent = nextMuted ? '🔇 VOICE OFF' : '🔊 VOICE ON';
       if (!nextMuted && this.beat) {
         const line = this.beat.lines[this.currentLineIdx];
-        const vEntry = line ? this.voiceManifest?.lines[line.id] : null;
-        if (vEntry && vEntry.clips.length > 0) {
-          void this.audio.playVoiceClips(vEntry.clips, vEntry.pause_ms ?? 150);
+        const resolvedVoice = this.getVoiceClipsForLine(line);
+        if (resolvedVoice) {
+          void this.audio.playVoiceClips(resolvedVoice.clips, resolvedVoice.pauseMs);
         }
       }
     });
     this.dialog.querySelector('#dlg-replay-voice')?.addEventListener('click', () => {
       if (!this.beat) return;
       const line = this.beat.lines[this.currentLineIdx];
-      const vEntry = line ? this.voiceManifest?.lines[line.id] : null;
-      if (vEntry && vEntry.clips.length > 0 && !this.audio.isVoiceMuted()) {
+      const resolvedVoice = this.getVoiceClipsForLine(line);
+      if (resolvedVoice && !this.audio.isVoiceMuted()) {
         this.isSpeaking = true;
         this.updateDevReplayBadge();
-        void this.audio.playVoiceClips(vEntry.clips, vEntry.pause_ms ?? 150, () => {
+        void this.audio.playVoiceClips(resolvedVoice.clips, resolvedVoice.pauseMs, () => {
           this.isSpeaking = false;
           this.updateDevReplayBadge();
         });

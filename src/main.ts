@@ -9,6 +9,7 @@ import type {
   GameDataBundle,
   GameplayMode,
   MonsterRecord,
+  VoiceClipRef,
 } from './engine/types';
 import {
   createDefaultNeoSquad,
@@ -2779,6 +2780,37 @@ class BuckRogersRemakeApp {
       this.refreshHud();
     }
 
+    const buildNumberClips = (rawNum: number, segStart = 0): VoiceClipRef[] => {
+      const n = Math.floor(Math.abs(rawNum));
+      if (!Number.isFinite(n) || n > 9999) return [];
+      const parts: number[] = [];
+      const pushNum = (val: number) => {
+        if (val <= 20) {
+          parts.push(val);
+        } else if (val < 100) {
+          const tens = Math.floor(val / 10) * 10;
+          const ones = val % 10;
+          parts.push(tens);
+          if (ones > 0) parts.push(ones);
+        } else if (val < 1000) {
+          parts.push(Math.floor(val / 100), 100);
+          const rem = val % 100;
+          if (rem > 0) pushNum(rem);
+        } else {
+          parts.push(Math.floor(val / 1000), 1000);
+          const rem = val % 1000;
+          if (rem > 0) pushNum(rem);
+        }
+      };
+      pushNum(n);
+      return parts.map((k, idx) => ({
+        seg_index: segStart + idx,
+        url: `/hd_assets/voice/NUM_${k}.mp3`,
+        speaker: 'NARRATOR',
+        engine_filter: null,
+      }));
+    };
+
     // Coalesce consecutive PRINT fragments (clear === false) into crisp spoken/displayed lines
     const coalesced: Array<{
       lineId: string;
@@ -2788,6 +2820,7 @@ class BuckRogersRemakeApp {
       hasDynamicFragment: boolean;
       merged: boolean;
       newlineAfter: boolean;
+      chunks: typeof y.textBuffer;
     }> = [];
     for (const chunk of y.textBuffer) {
       const prev = coalesced[coalesced.length - 1];
@@ -2811,6 +2844,7 @@ class BuckRogersRemakeApp {
         prev.newlineAfter = Boolean(chunk.newlineAfter);
         prev.merged = true;
         if (!chunk.isLiteral) prev.hasDynamicFragment = true;
+        prev.chunks.push(chunk);
       } else {
         coalesced.push({
           lineId: chunk.lineId,
@@ -2820,20 +2854,49 @@ class BuckRogersRemakeApp {
           hasDynamicFragment: !chunk.isLiteral,
           merged: false,
           newlineAfter: Boolean(chunk.newlineAfter),
+          chunks: [chunk],
         });
       }
     }
 
     const lines = coalesced.map((entry) => {
+      // Stitch literal TTS clips + dynamic spoken number clips (e.g. "DECK " + 3 + "." or "COUNT " + 41 + " TO FIRE.")
+      let dynamicClips: VoiceClipRef[] | undefined;
+      if (entry.hasDynamicFragment || entry.merged) {
+        const stitched: VoiceClipRef[] = [];
+        let usedNumberClip = false;
+        for (const ch of entry.chunks) {
+          const trimmed = ch.text.trim();
+          if (!ch.isLiteral && /^\d+$/.test(trimmed)) {
+            const numClips = buildNumberClips(parseInt(trimmed, 10), stitched.length);
+            if (numClips.length > 0) {
+              stitched.push(...numClips);
+              usedNumberClip = true;
+            }
+          } else {
+            const vClips = this.bundle.voiceManifest?.lines?.[ch.lineId]?.clips;
+            if (vClips && vClips.length > 0) {
+              for (const vc of vClips) {
+                stitched.push({ ...vc, seg_index: stitched.length });
+              }
+            }
+          }
+        }
+        if (stitched.length > 0 && (usedNumberClip || entry.merged)) {
+          dynamicClips = stitched;
+        }
+      }
+
       const existing = this.bundle.dialogueLineById.get(entry.lineId);
       if (existing && existing.text) {
         const textExtended =
           entry.merged && entry.text.trim().length > existing.text.trim().length + 3;
-        if (entry.hasDynamicFragment || textExtended) {
+        if (entry.hasDynamicFragment || textExtended || dynamicClips) {
           return {
             ...existing,
             id: textExtended ? `${entry.lineId}__merged` : existing.id,
             text: entry.text,
+            ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 55 } : {}),
           };
         }
         return existing;
@@ -2856,6 +2919,7 @@ class BuckRogersRemakeApp {
         voice: 'narrator' as const,
         confidence: 'high' as const,
         evidence: 'ecl_vm_live',
+        ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 55 } : {}),
       };
     });
 

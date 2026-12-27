@@ -411,6 +411,9 @@ export interface DialogueLine {
   voice: 'narrator' | 'character' | 'hologram' | 'logbook' | 'unknown';
   confidence: 'high' | 'medium' | 'low';
   evidence: string;
+  /** Optional runtime-stitched voice clips (e.g., literal prefix + dynamic spoken number + suffix) */
+  dynamicClips?: VoiceClipRef[];
+  dynamicPauseMs?: number;
 }
 
 export interface DialogueLinesData {
