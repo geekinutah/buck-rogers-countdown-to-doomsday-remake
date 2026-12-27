@@ -56,6 +56,7 @@ export interface CampaignFlags {
   currentShipPlanet: 'earth' | 'derelict' | 'asteroid' | 'mars' | 'venus' | 'spaceport' | 'mercury';
   bankOfLunaCredits?: number;
   psycheAsteroidDestroyed?: boolean;
+  act1GiveXpBackfilled?: boolean;
 }
 
 export interface SectorObjective {
@@ -165,6 +166,7 @@ export function createInitialCampaignFlags(): CampaignFlags {
     clearedObjectives: [],
     totalCombatsWon: 0,
     currentShipPlanet: 'earth',
+    act1GiveXpBackfilled: true,
   };
 }
 

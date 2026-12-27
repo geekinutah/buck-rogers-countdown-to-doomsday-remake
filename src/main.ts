@@ -2399,13 +2399,20 @@ class BuckRogersRemakeApp {
           const scope = Number(eff.data.scope ?? 1);
           const amount = Math.max(0, Number(eff.data.amount ?? 0));
           if (amount > 0) {
+            // Exact OG interp.cpp:1107-1122 (OP 0x41 GIVE_XP):
+            // scope != 0 awards the FULL `amount` XP to EACH living party member (not split by party size).
             if (scope) {
-              this.awardLivingPartyXp(amount);
+              for (const ch of this.party) {
+                if (ch.status !== 'Dead') ch.xp += amount;
+              }
+              this.appendLog(`AWARDED +${amount} XP EACH!`, 'victory');
             } else {
               const target = this.party[vm.getCurrentCharIndex()];
-              if (target && target.status !== 'Dead') target.xp += amount;
+              if (target && target.status !== 'Dead') {
+                target.xp += amount;
+                this.appendLog(`${target.name} AWARDED +${amount} XP!`, 'victory');
+              }
             }
-            this.appendLog(`AWARDED +${amount} XP!`, 'victory');
           }
           break;
         }
@@ -4848,6 +4855,25 @@ class BuckRogersRemakeApp {
     if (saved.sectorEclKey === 'ECL1_B17' && !saved.combatSnapshot) {
       this.hubLocation = 'salvation_hub';
       this.campaignFlags.act1CompoundCleared = true;
+    }
+    // One-time backfill for pre-fix saves that finished Act 1 under the divided-by-6 GIVE_XP bug
+    if (
+      this.campaignFlags.act1CompoundCleared &&
+      !this.campaignFlags.act1GiveXpBackfilled &&
+      !this.campaignFlags.act2DerelictCleared
+    ) {
+      const living = this.party.filter((c) => c.status !== 'Dead' && !c.isCompanion && !c.isNpc);
+      const needsBackfill =
+        living.length > 1 && living.every((c) => c.level === 2 && c.xp < 3900);
+      if (needsBackfill) {
+        const missing = 2000 - Math.floor(2000 / living.length);
+        for (const ch of living) ch.xp += missing;
+        this.appendLog(
+          `TRAINING AUDIT: Restored +${missing} missing Act 1 mission XP per operative — check NEO Training Hall in HQ!`,
+          'victory'
+        );
+      }
+      this.campaignFlags.act1GiveXpBackfilled = true;
     }
     this.ecl1BriefingPlayed = true;
     this.pendingObjectiveAfterCombat = null;

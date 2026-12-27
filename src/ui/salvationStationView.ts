@@ -607,11 +607,11 @@ export function renderInteractiveSalvationStation(
                               : `XP ${c.xp}/${need} (${remaining} XP to Lv ${c.level + 1})`
                         }</div>
                       </div>
-                      <button data-hq-train="${idx}" type="button" ${ready ? '' : 'disabled'} class="px-2.5 py-1.5 rounded text-[10px] font-black shrink-0 cursor-pointer ${
+                      <button data-hq-train="${idx}" type="button" class="px-2.5 py-1.5 rounded text-[10px] font-black shrink-0 cursor-pointer transition ${
                       ready
                         ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow shadow-emerald-500/30'
-                        : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    }">${ready ? `TRAIN LV ${c.level + 1} →` : `LV ${c.level}`}</button>
+                        : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400'
+                    }">${ready ? `★ TRAIN LV ${c.level + 1} →` : c.level >= 8 ? 'MAX LV 8' : `NEED ${remaining} XP`}</button>
                     </div>`;
                   })
                   .join('')}
@@ -814,6 +814,20 @@ export function renderInteractiveSalvationStation(
       btn.addEventListener('click', () => {
         const ch = party[Number(btn.dataset.hqTrain)];
         if (!ch) return;
+        if (ch.status === 'Dead') {
+          cb.onToast(`${ch.name} must be conscious to train — visit Med-Bay Clinic first.`);
+          return;
+        }
+        if (ch.level >= 8) {
+          cb.onToast(`${ch.name} has already reached maximum Level 8.`);
+          return;
+        }
+        if (!canCharacterLevelUp(ch, bundle.rules)) {
+          const need = xpNeededForNextLevel(ch.level, bundle.rules, ch.careerId);
+          const rem = Math.max(0, need - ch.xp);
+          cb.onToast(`${ch.name} needs ${rem.toLocaleString()} more XP to train to Level ${ch.level + 1}.`);
+          return;
+        }
         const res = levelUpCharacter(bundle, ch);
         if (!res || res.hpGain <= 0) return;
         cb.onLog(
