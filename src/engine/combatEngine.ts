@@ -1854,7 +1854,8 @@ export function isUnitActive(ch: Character): boolean {
     ch.status !== 'Comatose' &&
     ch.status !== 'Unconscious' &&
     ch.status !== 'Dying' &&
-    ch.status !== 'Poisoned'
+    ch.status !== 'Poisoned' &&
+    ch.status !== 'Fled'
   );
 }
 

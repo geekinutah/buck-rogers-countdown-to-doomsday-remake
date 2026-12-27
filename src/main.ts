@@ -5775,9 +5775,11 @@ class BuckRogersRemakeApp {
         : 'QUICK AUTO-COMBAT: OFF (Manual tactical control)'
     );
     this.refreshHud();
-    if (this.autoQuickCombat) {
-      this.driveAiTurnsIfNeeded();
+    if (this.combat && this.combat.outcome !== 'ongoing') {
+      this.showCombatOutcomeOverlay();
+      return;
     }
+    this.driveAiTurnsIfNeeded();
   }
 
   private handleIsoClick(gx: number, gy: number): void {
@@ -6180,9 +6182,23 @@ class BuckRogersRemakeApp {
   }
 
   private endIsoTurn(): void {
-    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    if (!this.combat) return;
+    if (this.combat.outcome !== 'ongoing') {
+      this.clearCombatAiTimer();
+      this.autoQuickCombat = false;
+      this.refreshHud();
+      window.setTimeout(() => this.showCombatOutcomeOverlay(), 320);
+      return;
+    }
     this.grenadeMode = null;
     advanceCombatTurn(this.bundle.rules, this.bundle.items, this.combat);
+    if (this.combat.outcome !== 'ongoing') {
+      this.clearCombatAiTimer();
+      this.autoQuickCombat = false;
+      this.refreshHud();
+      window.setTimeout(() => this.showCombatOutcomeOverlay(), 520);
+      return;
+    }
     this.refreshHud();
     this.driveAiTurnsIfNeeded();
   }
@@ -6665,11 +6681,11 @@ class BuckRogersRemakeApp {
       const readiedWpn = actWeapons.find((w) => w.readied) ?? actWeapons[0] ?? null;
       const wpnRange = act ? getWeaponRange(act.character, this.bundle.items) : 1;
       const livingEnemies = this.combat.combatants.filter(
-        (c) => c.character.side === 1 && isUnitActive(c.character)
+        (c) => c.character.side === 1 && !c.hasFled && isUnitActive(c.character)
       ).length;
       const inspectedEnemy =
-        this.combat.combatants.find((c) => c.character.uid === this.selectedEnemyUid && c.character.side === 1) ??
-        this.combat.combatants.find((c) => c.character.side === 1 && isUnitActive(c.character)) ??
+        this.combat.combatants.find((c) => c.character.uid === this.selectedEnemyUid && c.character.side === 1 && !c.hasFled) ??
+        this.combat.combatants.find((c) => c.character.side === 1 && !c.hasFled && isUnitActive(c.character)) ??
         null;
       const enemyAc = inspectedEnemy
         ? 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, inspectedEnemy.character, false)
@@ -6758,10 +6774,14 @@ class BuckRogersRemakeApp {
           <button id="cbt-stun" type="button" ${!isPlayerTurn || this.autoQuickCombat || gCounts.stun <= 0 ? 'disabled' : ''} class="px-2 py-1.5 rounded border disabled:opacity-35 cursor-pointer ${this.grenadeMode === 'stun' ? 'bg-purple-400 text-slate-950 font-bold' : 'bg-slate-800 border-purple-400/50 text-purple-200'}">STUN (${gCounts.stun})</button>
         </div>
         <div class="flex items-center gap-1.5">
-          <button id="cbt-center" type="button" title="Center Camera on Active Operative [C]" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">⌖ CENTER [C]</button>
+          ${
+            this.combat.outcome !== 'ongoing'
+              ? `<button id="cbt-claim-outcome" type="button" class="px-4 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black cursor-pointer">${this.combat.outcome === 'victory' ? '★ CLAIM VICTORY [ENTER]' : 'CONTINUE [ENTER]'}</button>`
+              : `<button id="cbt-center" type="button" title="Center Camera on Active Operative [C]" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">⌖ CENTER [C]</button>
           <button id="cbt-quick" type="button" class="px-3 py-1.5 rounded border font-bold cursor-pointer ${this.autoQuickCombat ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-slate-800 hover:bg-slate-700 border-sky-400/60 text-sky-200'}">${this.autoQuickCombat ? '⏸ STOP QUICK [Q]' : '⚡ QUICK [Q]'}</button>
           <button id="cbt-end" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold cursor-pointer">END [E]</button>
-          <button id="cbt-flee" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">FLEE</button>
+          <button id="cbt-flee" type="button" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer">FLEE</button>`
+          }
         </div>
       `;
       controls.querySelector('#cbt-fire')?.addEventListener('click', () => this.fireAtSelectedOrNearestEnemy());
@@ -6811,6 +6831,7 @@ class BuckRogersRemakeApp {
         this.grenadeMode = this.grenadeMode === 'stun' ? null : 'stun';
         this.refreshHud();
       });
+      controls.querySelector('#cbt-claim-outcome')?.addEventListener('click', () => this.showCombatOutcomeOverlay());
       controls.querySelector('#cbt-center')?.addEventListener('click', () => this.centerIsoCameraOnActive(true));
       controls.querySelector('#cbt-quick')?.addEventListener('click', () => this.toggleQuickAutoCombat());
       controls.querySelector('#cbt-end')?.addEventListener('click', () => this.endIsoTurn());
