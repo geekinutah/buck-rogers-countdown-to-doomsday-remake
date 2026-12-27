@@ -587,7 +587,8 @@ export function createNewCharacter(
   }
 
   const chosenIcon = opts.iconId ?? getDefaultIconId(race.id, opts.gender, career.id);
-  const chosenPortrait = opts.portraitIndex ?? chosenIcon;
+  const chosenPortrait =
+    opts.portraitIndex ?? (race.id === 5 && opts.gender === 'female' && chosenIcon === 17 ? 36 : chosenIcon);
   const preset = PORTRAIT_PRESETS[chosenIcon % PORTRAIT_PRESETS.length];
 
   const created: Character & { age?: number } = {

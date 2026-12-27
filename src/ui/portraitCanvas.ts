@@ -1,8 +1,19 @@
 import type { Character } from '../engine/types';
 import { hdAssetUrl } from '../engine/assetUrl';
 
+export const FEMALE_TINKER_PORTRAIT_ID = 36;
+export const MAX_PORTRAIT_ID = 36;
+
+export function resolveCharacterPortraitId(char: Pick<Character, 'raceId' | 'gender' | 'portraitId' | 'iconId'>): number {
+  const raw = char.portraitId ?? char.iconId ?? 0;
+  if (char.raceId === 5 && char.gender === 'female' && raw === 17) {
+    return FEMALE_TINKER_PORTRAIT_ID;
+  }
+  return raw;
+}
+
 export function getPortraitUrl(portraitId: number): string {
-  const idx = Math.max(0, Math.min(35, Math.floor(portraitId || 0)));
+  const idx = Math.max(0, Math.min(MAX_PORTRAIT_ID, Math.floor(portraitId || 0)));
   return hdAssetUrl(`/hd_assets/portraits/portrait_${String(idx).padStart(2, '0')}.png`);
 }
 
@@ -13,7 +24,7 @@ export function getIconUrl(iconId: number, frame: 'ready' | 'action' = 'ready'):
 
 // Renders the 1-to-1 1988 Japanese Sci-Fi Anime OVA HD Portrait PNG (with crisp SVG fallback)
 export function renderCharacterPortraitSvg(char: Character): string {
-  const pid = char.portraitId ?? char.iconId ?? 0;
+  const pid = resolveCharacterPortraitId(char);
   const imgUrl = getPortraitUrl(pid);
   const fallback = renderFallbackPortraitSvg(char);
   return `

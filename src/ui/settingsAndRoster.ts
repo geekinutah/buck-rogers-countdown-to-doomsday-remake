@@ -1857,7 +1857,8 @@ export function openRosterManagementDialog(
         selectedChar.name = cleanName;
         selectedChar.gender = editGender;
         selectedChar.iconId = editIconId;
-        selectedChar.portraitId = editIconId;
+        selectedChar.portraitId =
+          selectedChar.raceId === 5 && editGender === 'female' && editIconId === 17 ? 36 : editIconId;
         selectedChar.portraitTheme = getPresetForIcon(editIconId);
         editName = cleanName;
 
