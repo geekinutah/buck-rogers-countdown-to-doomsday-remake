@@ -7,6 +7,7 @@
 import type { Character } from '../engine/types';
 import type { CampaignFlags } from '../engine/campaignState';
 import { divvyCredits } from '../engine/rulesEngine';
+import { hdAssetUrl } from '../engine/assetUrl';
 
 export interface SpaceportBankCallbacks {
   onUpdated: () => void;
@@ -140,14 +141,23 @@ export function openSpaceportBankDialog(
 
     dlg.innerHTML = `
       <div class="flex flex-col max-h-[88vh]">
-        <header class="flex items-center justify-between gap-3 px-5 py-3.5 bg-slate-900 border-b border-cyan-400/35">
-          <div>
-            <div class="text-[10px] font-mono tracking-[0.28em] text-cyan-300 uppercase">SECTOR 6-99 // ${resolved.portLabel}</div>
-            <h2 class="text-lg font-black tracking-wide text-amber-300">${branchLabel}</h2>
+        <header class="relative overflow-hidden border-b border-cyan-400/35 bg-slate-900">
+          <img
+            src="${hdAssetUrl('/hd_assets/hubs/salvation_exterior.jpg')}"
+            alt="${resolved.portLabel}"
+            class="w-full h-32 sm:h-36 object-cover object-center opacity-50"
+          />
+          <div class="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/60 to-slate-950/85"></div>
+          <div class="absolute inset-0 flex items-center justify-between gap-3 px-5 py-3.5">
+            <div>
+              <div class="text-[10px] font-mono tracking-[0.28em] text-cyan-300 uppercase">SECTOR 6-99 // ${resolved.portLabel}</div>
+              <h2 class="text-lg sm:text-xl font-black tracking-wide text-amber-300 drop-shadow">${branchLabel}</h2>
+              <div class="text-[11px] font-mono text-slate-300 mt-0.5">Interplanetary Vault • Spacer Lounge • Trade Mall • Drydock</div>
+            </div>
+            <button id="btn-sp-close" type="button" class="px-3 py-1.5 rounded bg-slate-900/90 hover:bg-slate-800 border border-slate-500 text-xs font-mono text-slate-100 cursor-pointer">
+              CLOSE [ESC]
+            </button>
           </div>
-          <button id="btn-sp-close" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-mono text-slate-200 cursor-pointer">
-            CLOSE [ESC]
-          </button>
         </header>
 
         <div class="p-5 space-y-4 overflow-y-auto">
@@ -201,14 +211,22 @@ export function openSpaceportBankDialog(
             </div>
           </section>
 
-          <section class="rounded-lg bg-slate-900/70 border border-fuchsia-400/35 p-4 space-y-2.5 font-mono">
-            <div class="flex items-center justify-between gap-2">
-              <div class="text-xs font-bold text-fuchsia-300 uppercase">🍸 ${barName} // SPACER LOUNGE</div>
-              <button id="btn-sp-drink" type="button" ${squadCr < 5 || drinksBought >= 4 ? 'disabled' : ''} class="px-3 py-1 rounded bg-fuchsia-900/75 hover:bg-fuchsia-800 disabled:opacity-40 border border-fuchsia-400/55 text-xs font-bold text-fuchsia-100 cursor-pointer">
-                BUY ROUND (5 CR)
-              </button>
+          <section class="relative overflow-hidden rounded-lg bg-slate-900/70 border border-fuchsia-400/35 font-mono">
+            <img
+              src="${hdAssetUrl('/hd_assets/hubs/salvation_bar.jpg')}"
+              alt="${barName}"
+              class="w-full h-24 object-cover object-center opacity-45"
+            />
+            <div class="absolute inset-x-0 top-0 h-24 bg-gradient-to-t from-slate-950 via-slate-950/55 to-transparent"></div>
+            <div class="relative p-4 -mt-12 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-bold text-fuchsia-300 uppercase drop-shadow">🍸 ${barName} // SPACER LOUNGE</div>
+                <button id="btn-sp-drink" type="button" ${squadCr < 5 || drinksBought >= 4 ? 'disabled' : ''} class="px-3 py-1 rounded bg-fuchsia-900/85 hover:bg-fuchsia-800 disabled:opacity-40 border border-fuchsia-400/55 text-xs font-bold text-fuchsia-100 cursor-pointer">
+                  BUY ROUND (5 CR)
+                </button>
+              </div>
+              <div class="text-xs text-slate-200 leading-relaxed">${barNotice}</div>
             </div>
-            <div class="text-xs text-slate-200 leading-relaxed">${barNotice}</div>
           </section>
 
           <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">

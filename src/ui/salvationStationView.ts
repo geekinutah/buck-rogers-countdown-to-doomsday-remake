@@ -113,7 +113,10 @@ export function renderInteractiveSalvationStation(
   }
   const supplies = getArmorySupplies();
 
-  const render = () => {
+  const render = (resetScroll = false) => {
+    const prevOuterScroll = !resetScroll
+      ? mount.querySelector<HTMLElement>('[data-sal-scroll="outer"]')?.scrollTop ?? 0
+      : 0;
     const mission = getActiveMissionSummary(flags);
     const buyer = party[selectedCharIdx] ?? party[0];
     const totalCredits = getSquadTotalCredits(party);
@@ -142,44 +145,48 @@ export function renderInteractiveSalvationStation(
       {
         id: 'hq',
         code: 'HQ',
-        label: 'COMMAND HQ',
-        badge: levelUpsReady > 0 ? `${levelUpsReady} PROMO` : undefined,
-        x: '50%',
-        y: '24%',
+        label: 'HQ & TRAINING',
+        badge: levelUpsReady > 0 ? `★ ${levelUpsReady} READY TO TRAIN` : 'COMMAND DECK',
+        x: '68%',
+        y: '28%',
         accent: 'amber',
       },
       {
         id: 'bar',
         code: 'BAR',
         label: 'STARLIGHT BAR',
-        x: '22%',
-        y: '54%',
+        x: '38%',
+        y: '34%',
         accent: 'purple',
       },
       {
         id: 'clinic',
         code: 'CLINIC',
         label: 'MED-BAY CLINIC',
-        badge: anyInjured ? 'INJURED' : 'CLEAR',
-        x: '76%',
-        y: '42%',
+        badge: anyInjured ? '✚ INJURED' : 'ALL CLEAR',
+        x: '84%',
+        y: '46%',
         accent: 'emerald',
       },
       {
         id: 'depot',
         code: 'DEPOT',
         label: 'SUPPLY DEPOT',
-        x: '78%',
-        y: '72%',
+        x: '69%',
+        y: '71%',
         accent: 'sky',
       },
       {
         id: 'port',
         code: 'PORT',
-        label: 'LAUNCH PORT',
-        badge: flags.act2DerelictCleared ? 'SOLAR HELM' : 'ACT 2 LAUNCH',
+        label: 'LAUNCH HANGAR',
+        badge: flags.act2DerelictCleared
+          ? shipDmg > 0 || missingFuel > 0
+            ? 'SERVICE NEEDED'
+            : 'SOLAR HELM'
+          : 'ACT 2 TUG READY',
         x: '46%',
-        y: '78%',
+        y: '68%',
         accent: 'rose',
       },
     ];
@@ -189,12 +196,12 @@ export function renderInteractiveSalvationStation(
         return `
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 font-mono">
             <div class="lg:col-span-5 rounded-xl bg-slate-900/90 border border-purple-400/45 overflow-hidden flex flex-col">
-              <div class="relative h-40 bg-slate-950 overflow-hidden">
-                <img src="${hdAssetUrl('/hd_assets/stills/PIC6_96.png')}" onerror="this.src='${hdAssetUrl('/hd_assets/stills/PIC6_87.png')}'" alt="Starlight Cantina" class="w-full h-full object-cover opacity-80" />
-                <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent"></div>
+              <div class="relative h-48 bg-slate-950 overflow-hidden">
+                <img src="${hdAssetUrl('/hd_assets/hubs/salvation_bar.jpg')}" alt="Starlight Cantina" class="w-full h-full object-cover" />
+                <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent"></div>
                 <div class="absolute bottom-2 left-3 right-3">
                   <div class="text-[10px] tracking-[0.25em] text-purple-300 uppercase">ECL1_B17 // DECK 3 CANTINA</div>
-                  <div class="text-base font-black italic text-amber-300">STARLIGHT BAR &amp; LOUNGE</div>
+                  <div class="text-base font-black italic text-amber-300 drop-shadow">STARLIGHT BAR &amp; LOUNGE</div>
                 </div>
               </div>
               <div class="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
@@ -241,23 +248,27 @@ export function renderInteractiveSalvationStation(
 
       if (activeDistrict === 'clinic') {
         return `
-          <div class="rounded-xl bg-slate-900/90 border border-emerald-400/45 p-4 font-mono space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div>
-                <div class="text-[10px] tracking-[0.25em] text-emerald-300 uppercase">ECL1_B17 // MEDICAL RING</div>
-                <h3 class="text-lg font-black italic text-emerald-200">SALVATION STATION CLINIC</h3>
-                <div class="text-xs text-slate-400">Full trauma surgical suite, toxin flush, coma revival &amp; standard issue ammo top-off.</div>
+          <div class="rounded-xl bg-slate-900/90 border border-emerald-400/45 overflow-hidden font-mono">
+            <div class="relative h-40 sm:h-48 bg-slate-950 overflow-hidden border-b border-emerald-400/30">
+              <img src="${hdAssetUrl('/hd_assets/hubs/salvation_clinic.jpg')}" alt="Salvation Station Med-Bay Clinic" class="w-full h-full object-cover" />
+              <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/35 to-transparent"></div>
+              <div class="absolute bottom-3 left-4 right-4 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div class="text-[10px] tracking-[0.25em] text-emerald-300 uppercase">ECL1_B17 // MEDICAL RING</div>
+                  <h3 class="text-lg sm:text-xl font-black italic text-emerald-200 drop-shadow">SALVATION STATION MED-BAY CLINIC</h3>
+                  <div class="text-xs text-slate-300">Full trauma surgical suite, toxin flush, and coma revival (complimentary NEO care).</div>
+                </div>
+                <button id="clinic-heal-all" type="button" class="px-4 py-2.5 rounded-lg font-black text-xs cursor-pointer transition ${
+                  anyInjured
+                    ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-lg shadow-emerald-500/30 animate-pulse'
+                    : 'bg-slate-900/90 hover:bg-slate-800 border border-emerald-400/60 text-emerald-200'
+                }">
+                  ✚ DOCTOR: HEAL ENTIRE SQUAD (FREE NEO CARE)
+                </button>
               </div>
-              <button id="clinic-heal-all" type="button" class="px-4 py-2.5 rounded-lg font-black text-xs cursor-pointer transition ${
-                anyInjured
-                  ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300'
-              }">
-                ✚ DOCTOR: HEAL ENTIRE SQUAD (FREE NEO CARE)
-              </button>
             </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div class="p-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               ${party
                 .map((c) => {
                   const pct = Math.max(0, Math.min(100, Math.round((c.hpCurrent / Math.max(1, c.hpMax)) * 100)));
@@ -280,6 +291,7 @@ export function renderInteractiveSalvationStation(
                   </div>`;
                 })
                 .join('')}
+              </div>
             </div>
           </div>
         `;
@@ -288,6 +300,17 @@ export function renderInteractiveSalvationStation(
       if (activeDistrict === 'depot') {
         return `
           <div class="space-y-3 font-mono">
+            <div class="relative h-36 sm:h-44 rounded-xl overflow-hidden border border-sky-400/40 bg-slate-950">
+              <img src="${hdAssetUrl('/hd_assets/hubs/salvation_depot.jpg')}" alt="NEO Supply Depot & Armory" class="w-full h-full object-cover" />
+              <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent"></div>
+              <div class="absolute bottom-2.5 left-4 right-4 flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <div class="text-[10px] tracking-[0.25em] text-sky-300 uppercase">ECL1_B17 // QUARTERMASTER ARMORY</div>
+                  <div class="text-lg font-black italic text-amber-300 drop-shadow">NEO SUPPLY DEPOT &amp; EQUIPMENT BAY</div>
+                </div>
+                <span class="px-2.5 py-1 rounded bg-slate-950/85 border border-amber-400/45 text-xs text-amber-200 font-bold">SQUAD POOL: ${totalCredits} CR</span>
+              </div>
+            </div>
             <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-sky-400/35 rounded-xl p-3">
               <div class="flex flex-wrap items-center gap-2 text-xs text-slate-300">
                 <span>OPERATIVE:</span>
@@ -421,13 +444,13 @@ export function renderInteractiveSalvationStation(
         return `
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 font-mono">
             <div class="lg:col-span-6 rounded-xl bg-slate-900/95 border border-rose-400/45 overflow-hidden flex flex-col">
-              <div class="relative h-36 bg-black">
-                <video src="${hdAssetUrl('/hd_assets/cutscenes/CS_TITLE_DOCKED_LOOP.mp4')}" poster="${hdAssetUrl('/hd_assets/stills/PIC6_87.png')}" autoplay loop muted playsinline class="w-full h-full object-cover"></video>
-                <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent"></div>
-                <div class="absolute bottom-2 left-3 right-3 flex items-end justify-between gap-2">
+              <div class="relative h-48 sm:h-52 bg-black">
+                <img src="${hdAssetUrl('/hd_assets/hubs/salvation_hangar.jpg')}" alt="Salvation Station Orbital Launch Hangar" class="w-full h-full object-cover" />
+                <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent"></div>
+                <div class="absolute bottom-2.5 left-3.5 right-3.5 flex items-end justify-between gap-2">
                   <div>
-                    <div class="text-[10px] tracking-[0.25em] text-rose-300 uppercase">ECL1_B17 // HANGAR BAY 1</div>
-                    <div class="text-base font-black italic text-amber-300">${escapeHtml(shipState.shipName.toUpperCase())}</div>
+                    <div class="text-[10px] tracking-[0.25em] text-rose-300 uppercase">ECL1_B17 // ORBITAL LAUNCH HANGAR</div>
+                    <div class="text-base font-black italic text-amber-300 drop-shadow">${escapeHtml(shipState.shipName.toUpperCase())}</div>
                   </div>
                   <span class="px-2 py-0.5 rounded bg-slate-950/85 border border-sky-400/50 text-[10px] text-sky-300">
                     FUEL ${shipState.fuel}/${shipState.maxFuel} • DMG ${shipDmg}
@@ -515,14 +538,23 @@ export function renderInteractiveSalvationStation(
         `;
       }
 
-      // Default: HQ — Commander Turabian + Promotions + Auxiliary Station Ops
+      // Default: HQ — Command Deck + Training Hall + Auxiliary Station Ops
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 font-mono">
-          <div class="lg:col-span-5 rounded-xl bg-slate-900/90 border border-amber-400/40 overflow-hidden">
-            <img src="${hdAssetUrl('/hd_assets/stills/PIC1_66.png')}" alt="Commander Carlton Turabian" class="w-full h-44 object-cover object-top" />
-            <div class="p-3.5 space-y-2">
-              <div class="text-xs font-bold text-amber-300">COMMANDER CARLTON TURABIAN // NEO HQ</div>
-              <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(mission.guidance)}</p>
+          <div class="lg:col-span-5 rounded-xl bg-slate-900/90 border border-amber-400/45 overflow-hidden flex flex-col">
+            <div class="relative h-48 bg-slate-950 overflow-hidden">
+              <img src="${hdAssetUrl('/hd_assets/hubs/salvation_hq.jpg')}" alt="Salvation Station Command HQ & Training Deck" class="w-full h-full object-cover" />
+              <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent"></div>
+              <div class="absolute bottom-2.5 left-3 right-3 flex items-end gap-3">
+                <img src="${hdAssetUrl('/hd_assets/stills/PIC1_66.png')}" alt="Commander Carlton Turabian" class="w-14 h-14 rounded-lg object-cover object-top border-2 border-amber-400/80 shadow-lg shrink-0" />
+                <div class="min-w-0">
+                  <div class="text-[10px] tracking-[0.22em] text-sky-300 uppercase">COMMAND DECK // BRIEFING</div>
+                  <div class="text-sm font-black italic text-amber-300 truncate drop-shadow">CMDR. CARLTON TURABIAN</div>
+                </div>
+              </div>
+            </div>
+            <div class="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+              <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(mission.guidance)}</p>
               <div class="flex flex-wrap gap-2 pt-1">
                 <button id="hq-briefing-log" type="button" class="px-3 py-1.5 rounded bg-amber-400/20 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/70 text-amber-200 text-[11px] font-bold cursor-pointer">
                   📋 ORDERS (LOG_01)
@@ -533,7 +565,7 @@ export function renderInteractiveSalvationStation(
                 <button id="hq-gear" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-200 text-[11px] font-bold cursor-pointer">
                   🎒 SQUAD GEAR
                 </button>
-                <button id="hq-saveload" type="button" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-bold cursor-pointer">
+                <button id="hq-saveload" type="button" class="px-3 py-1.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-[11px] font-bold cursor-pointer">
                   💾 SAVE / LOAD
                 </button>
               </div>
@@ -542,13 +574,13 @@ export function renderInteractiveSalvationStation(
 
           <div class="lg:col-span-7 space-y-3">
             <!-- Training Hall Promotions right inside HQ -->
-            <div class="rounded-xl bg-slate-950/90 border ${
-              levelUpsReady > 0 ? 'border-emerald-400/65' : 'border-slate-800'
-            } p-3.5 space-y-2">
-              <div class="flex items-center justify-between text-xs">
-                <span class="font-bold text-amber-300 uppercase">TRAINING HALL // PROMOTIONS</span>
-                <span class="${levelUpsReady > 0 ? 'text-emerald-300 font-bold' : 'text-slate-400'}">
-                  ${levelUpsReady > 0 ? `${levelUpsReady} READY FOR PROMOTION` : 'NO PROMOTIONS PENDING'}
+            <div class="rounded-xl bg-slate-950/90 border-2 ${
+              levelUpsReady > 0 ? 'border-emerald-400/75 shadow-lg shadow-emerald-500/15' : 'border-amber-400/35'
+            } p-3.5 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="font-black text-amber-300 uppercase tracking-wider">★ NEO TRAINING HALL // LEVEL PROMOTIONS</span>
+                <span class="${levelUpsReady > 0 ? 'text-emerald-300 font-black animate-pulse' : 'text-slate-400'}">
+                  ${levelUpsReady > 0 ? `${levelUpsReady} OPERATIVE(S) READY TO TRAIN!` : 'EARN XP IN MISSIONS TO PROMOTE'}
                 </span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -556,19 +588,30 @@ export function renderInteractiveSalvationStation(
                   .map((c, idx) => {
                     const ready = canCharacterLevelUp(c, bundle.rules);
                     const need = xpNeededForNextLevel(c.level, bundle.rules, c.careerId);
+                    const pct = c.level >= 8 ? 100 : Math.max(0, Math.min(100, Math.round((c.xp / Math.max(1, need)) * 100)));
+                    const remaining = Math.max(0, need - c.xp);
                     return `
                     <div class="rounded-lg bg-slate-900 border ${
-                      ready ? 'border-emerald-400/70' : 'border-slate-800'
-                    } p-2 flex items-center justify-between gap-2">
-                      <div class="min-w-0">
-                        <div class="text-xs font-bold text-amber-200 truncate">${escapeHtml(c.name)} <span class="text-sky-300">L${c.level}</span></div>
-                        <div class="text-[10px] text-slate-400">XP ${c.xp}/${c.level >= 8 ? 'MAX' : need}</div>
+                      ready ? 'border-emerald-400/80' : 'border-slate-800'
+                    } p-2.5 flex items-center justify-between gap-2">
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="text-xs font-bold text-amber-200 truncate">${escapeHtml(c.name)} <span class="text-sky-300">Lv ${c.level}</span></div>
+                        <div class="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div class="h-full ${ready ? 'bg-emerald-400' : 'bg-sky-400/80'}" style="width:${pct}%"></div>
+                        </div>
+                        <div class="text-[10px] ${ready ? 'text-emerald-300 font-bold' : 'text-slate-400'}">${
+                          c.level >= 8
+                            ? `XP ${c.xp} • MAX LEVEL`
+                            : ready
+                              ? `XP ${c.xp}/${need} — READY FOR LV ${c.level + 1}!`
+                              : `XP ${c.xp}/${need} (${remaining} XP to Lv ${c.level + 1})`
+                        }</div>
                       </div>
-                      <button data-hq-train="${idx}" type="button" ${ready ? '' : 'disabled'} class="px-2.5 py-1 rounded text-[10px] font-black shrink-0 cursor-pointer ${
+                      <button data-hq-train="${idx}" type="button" ${ready ? '' : 'disabled'} class="px-2.5 py-1.5 rounded text-[10px] font-black shrink-0 cursor-pointer ${
                       ready
-                        ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                        ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow shadow-emerald-500/30'
                         : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    }">${ready ? 'PROMOTE →' : 'TRAINING'}</button>
+                    }">${ready ? `TRAIN LV ${c.level + 1} →` : `LV ${c.level}`}</button>
                     </div>`;
                   })
                   .join('')}
@@ -604,39 +647,28 @@ export function renderInteractiveSalvationStation(
     };
 
     mount.innerHTML = `
-      <div class="absolute inset-0 z-20 flex flex-col bg-slate-950 overflow-y-auto">
+      <div data-sal-scroll="outer" class="absolute inset-0 z-20 flex flex-col bg-slate-950 overflow-y-auto">
         <!-- Interactive 1988 Anime OVA Orbital Station Cutaway Viewport -->
         <div class="relative shrink-0 h-56 sm:h-64 border-b-2 border-amber-400/60 overflow-hidden bg-slate-950">
-          <video
-            src="${hdAssetUrl('/hd_assets/cutscenes/CS_ECL6_B99_STATION_DOCKING_SET.mp4')}"
-            poster="${hdAssetUrl('/hd_assets/stills/PIC6_87.png')}"
-            autoplay loop muted playsinline
-            class="absolute inset-0 w-full h-full object-cover opacity-55"
-          ></video>
-          <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-slate-950/65"></div>
-
-          <!-- Glowing Architectural Station Deck Schematic Overlay -->
-          <svg viewBox="0 0 1000 260" preserveAspectRatio="none" class="pointer-events-none absolute inset-0 w-full h-full opacity-75">
-            <ellipse cx="500" cy="145" rx="310" ry="72" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="8 6" opacity="0.55" />
-            <line x1="500" y1="62" x2="220" y2="140" stroke="#fbbf24" stroke-width="1.4" opacity="0.45" />
-            <line x1="500" y1="62" x2="760" y2="110" stroke="#34d399" stroke-width="1.4" opacity="0.45" />
-            <line x1="760" y1="110" x2="780" y2="188" stroke="#38bdf8" stroke-width="1.4" opacity="0.45" />
-            <line x1="500" y1="62" x2="460" y2="202" stroke="#fb7185" stroke-width="1.6" opacity="0.5" />
-            <circle cx="500" cy="145" r="24" fill="none" stroke="#fbbf24" stroke-width="1.2" opacity="0.4" />
-          </svg>
+          <img
+            src="${hdAssetUrl('/hd_assets/hubs/salvation_exterior.jpg')}"
+            alt="Salvation Station Orbital Base"
+            class="absolute inset-0 w-full h-full object-cover opacity-85"
+          />
+          <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-slate-950/60"></div>
 
           <!-- Top Station Title Bar -->
           <div class="relative z-10 flex flex-wrap items-center justify-between gap-2 px-5 pt-3 font-mono">
             <div>
-              <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">ECL1_B17 // SECRET NEO ORBITAL BASE</div>
+              <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase drop-shadow">ECL1_B17 // SECRET NEO ORBITAL BASE</div>
               <h2 class="text-xl sm:text-2xl font-black italic text-amber-300 drop-shadow">SALVATION STATION</h2>
             </div>
-            <div class="flex items-center gap-2 text-[11px]">
-              <span class="px-2.5 py-1 rounded bg-slate-950/85 border border-amber-400/40 text-amber-200 font-bold">
+            <div class="flex flex-wrap items-center gap-2 text-[11px]">
+              <span class="px-2.5 py-1 rounded bg-slate-950/85 border border-amber-400/45 text-amber-200 font-bold">
                 💰 ${totalCredits} CR
               </span>
-              <span class="px-2.5 py-1 rounded bg-slate-950/85 border border-sky-400/40 text-sky-200">
-                CLICK ANY DECK NODE BELOW
+              <span class="px-2.5 py-1 rounded bg-slate-950/85 border border-sky-400/45 text-sky-200">
+                SELECT ANY STATION BAY BELOW
               </span>
             </div>
           </div>
@@ -653,7 +685,7 @@ export function renderInteractiveSalvationStation(
                 class="absolute z-20 -translate-x-1/2 -translate-y-1/2 px-3 py-1.5 rounded-lg font-mono text-left transition cursor-pointer backdrop-blur-sm border-2 ${
                   active
                     ? 'bg-amber-400 text-slate-950 border-white shadow-[0_0_24px_rgba(251,191,36,0.65)] scale-105'
-                    : 'bg-slate-950/88 hover:bg-slate-900 text-slate-100 border-sky-400/70 hover:border-amber-300 shadow-lg'
+                    : 'bg-slate-950/88 hover:bg-slate-900 text-slate-100 border-sky-400/75 hover:border-amber-300 shadow-lg'
                 }"
               >
                 <div class="flex items-center gap-1.5">
@@ -670,16 +702,16 @@ export function renderInteractiveSalvationStation(
             .join('')}
         </div>
 
-        <!-- Compact 5-District Transit Rail (BAR / CLINIC / DEPOT / HQ / PORT — Exact OG Order!) -->
+        <!-- Compact 5-District Transit Rail (BAR / CLINIC / DEPOT / HQ & TRAINING / PORT) -->
         <div class="shrink-0 flex flex-wrap items-center justify-between gap-2 px-5 py-2 bg-slate-900/95 border-b border-slate-800 font-mono text-xs">
           <div class="flex flex-wrap gap-1.5">
             ${(
               [
+                ['hq', levelUpsReady > 0 ? `★ HQ & TRAINING (${levelUpsReady})` : '🎖 HQ & TRAINING'],
                 ['bar', '🍺 BAR'],
-                ['clinic', '✚ CLINIC'],
+                ['clinic', anyInjured ? '✚ CLINIC (!)' : '✚ CLINIC'],
                 ['depot', '🔫 DEPOT'],
-                ['hq', '🎖 HQ'],
-                ['port', '🚀 PORT'],
+                ['port', '🚀 LAUNCH HANGAR'],
               ] as Array<[SalvationDistrict, string]>
             )
               .map(
@@ -687,7 +719,9 @@ export function renderInteractiveSalvationStation(
               <button data-sal-district="${id}" type="button" class="px-3 py-1.5 rounded-md border font-bold cursor-pointer transition ${
                   activeDistrict === id
                     ? 'bg-amber-400 text-slate-950 border-amber-300'
-                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-sky-400'
+                    : id === 'hq' && levelUpsReady > 0
+                      ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200 hover:bg-emerald-900'
+                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-sky-400'
                 }">${lbl}</button>`
               )
               .join('')}
@@ -702,11 +736,14 @@ export function renderInteractiveSalvationStation(
       </div>
     `;
 
+    const outerEl = mount.querySelector<HTMLElement>('[data-sal-scroll="outer"]');
+    if (outerEl && prevOuterScroll > 0) outerEl.scrollTop = prevOuterScroll;
+
     // Bind District Hotspot & Rail switches
     mount.querySelectorAll<HTMLButtonElement>('[data-sal-district]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeDistrict = btn.dataset.salDistrict as SalvationDistrict;
-        render();
+        render(false);
       });
     });
 
@@ -762,7 +799,7 @@ export function renderInteractiveSalvationStation(
     mount.querySelector('#clinic-heal-all')?.addEventListener('click', () => {
       healSquadFull(party);
       cb.onPlayVoiceLineId?.('ECL1_B17_8DE2');
-      cb.onLog('Salvation Clinic: The doctor heals everyone in the team and tops off standard ammo.', 'victory');
+      cb.onLog('Salvation Clinic: The doctor heals everyone in the team.', 'victory');
       cb.onToast('THE DOCTOR HEALS EVERYONE IN THE TEAM!');
       cb.onRefreshHud();
       render();

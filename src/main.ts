@@ -301,6 +301,7 @@ class BuckRogersRemakeApp {
   private pendingEclVmSpaceCombat = false;
   private pendingEclVmLoot: { credits: number; itemTypes: number[] } | null = null;
   private eclVmActivePictureKey: string | null = null;
+  private pendingOrbitalLaunchToSalvation = false;
   private coreReactorCountdown: number | null = null;
   private psycheCountdown: number | null = null;
   private cancelActiveEscortMarch: (() => void) | null = null;
@@ -2291,8 +2292,9 @@ class BuckRogersRemakeApp {
     for (const eff of y.sideEffects) {
       switch (eff.kind) {
         case 'load_ecl': {
+          const prevKey = this.exploration?.sector?.eclKey;
           const nextKey = String(eff.data.eclKey ?? vm.eclKey);
-          if (this.exploration && this.exploration.sector.eclKey !== nextKey) {
+          if (this.exploration && prevKey !== nextKey) {
             const loaded = loadSector(this.bundle, nextKey, this.doorMutations);
             this.exploration = loaded;
             const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
@@ -2300,6 +2302,12 @@ class BuckRogersRemakeApp {
             this.audio.setVacuumMode(loaded.sector.isZeroG);
             this.unlockSectorLogbook(nextKey);
             this.appendLog(`SECTOR TRANSITION → ${loaded.sector.label}`, 'info');
+            if (nextKey === 'ECL1_B17') {
+              this.campaignFlags.act1CompoundCleared = true;
+              if (prevKey === 'ECL1_B16') {
+                this.pendingOrbitalLaunchToSalvation = true;
+              }
+            }
           }
           break;
         }
@@ -2459,7 +2467,13 @@ class BuckRogersRemakeApp {
         }
         case 'set_mode': {
           const m = Number(eff.data.mode ?? 4);
-          if (m === 9 && vm.eclKey === 'ECL2_B34') {
+          if (vm.eclKey === 'ECL1_B17') {
+            this.enterSalvationStationFromEcl();
+          } else if (m === 3 && vm.eclKey === 'ECL6_B99') {
+            this.campaignFlags.act6SpaceportVisited = true;
+            this.eclVmBusy = false;
+            this.openSpaceportBankModal('ORBITAL SPACEPORT (SECTOR 6-99)');
+          } else if (m === 9 && vm.eclKey === 'ECL2_B34') {
             // Space Navigation mode -> Solar System Map
             this.eclVmBusy = false;
             this.openHub('solar_map');
@@ -2485,11 +2499,42 @@ class BuckRogersRemakeApp {
     }
   }
 
+  private enterSalvationStationFromEcl(): void {
+    this.campaignFlags.act1CompoundCleared = true;
+    this.eclVmBusy = false;
+    if (this.pendingOrbitalLaunchToSalvation) {
+      this.pendingOrbitalLaunchToSalvation = false;
+      const launchCs = this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_ECL1_B17_ORBITAL_LAUNCH');
+      if (launchCs) {
+        this.hubLocation = 'salvation_hub';
+        this.cutscenePlayer.playCutscene(launchCs, this.party, this.bundle.rules, () => {
+          this.openHub('salvation_hub');
+        });
+        return;
+      }
+    }
+    if (this.hubLocation !== 'salvation_hub') {
+      this.openHub('salvation_hub');
+    }
+  }
+
   private handleLiveEclVmYield(y: EclVmYield): void {
     const vm = this.eclVm;
     if (!vm) return;
 
     this.applyEclVmSideEffects(y);
+
+    // When EclVm hands off into a visual OVA station/solar/overland hub (ECL1_B17, ECL2_B34, ECL4_B64, ECL5_B80),
+    // let the rich hub UI drive interactions instead of popping raw Gold Box "WHERE DO YOU WISH TO GO?" text modals!
+    if (this.hubLocation !== 'explore_3d' || vm.eclKey === 'ECL1_B17') {
+      if (vm.eclKey === 'ECL1_B17' && this.hubLocation !== 'salvation_hub') {
+        this.enterSalvationStationFromEcl();
+      }
+      this.eclVmBusy = false;
+      this.corridorRenderer?.clearCorridorSprite();
+      this.refreshHud();
+      return;
+    }
 
     // Live-sync active GEO map, sector coords, facing & authentic OG countdown vars into 3D renderer & HUD
     if (vm.activeGeo && this.exploration && this.exploration.geo !== vm.activeGeo) {
@@ -4669,6 +4714,11 @@ class BuckRogersRemakeApp {
     this.psycheCountdown = typeof saved.psycheCountdown === 'number' ? saved.psycheCountdown : null;
     this.pendingDoorSealAfterCombat = null;
     this.hubLocation = saved.hubLocation;
+    // Recover any save made while in ECL1_B17 directly into the rich visual Salvation Station Hub
+    if (saved.sectorEclKey === 'ECL1_B17' && !saved.combatSnapshot) {
+      this.hubLocation = 'salvation_hub';
+      this.campaignFlags.act1CompoundCleared = true;
+    }
     this.ecl1BriefingPlayed = true;
     this.pendingObjectiveAfterCombat = null;
     this.pendingAuxAfterCombat = null;
