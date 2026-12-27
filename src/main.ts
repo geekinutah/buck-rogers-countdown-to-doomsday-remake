@@ -2765,7 +2765,6 @@ class BuckRogersRemakeApp {
       this.dialogueOverlay.showBeat(
         beat,
         (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        dispatchAfterText,
         dispatchAfterText
       );
     } else {
@@ -2842,7 +2841,6 @@ class BuckRogersRemakeApp {
     this.dialogueOverlay.showBeat(
       beat,
       (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-      onDone,
       onDone
     );
   }
@@ -4162,7 +4160,6 @@ class BuckRogersRemakeApp {
       this.dialogueOverlay.showBeat(
         beat,
         (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        afterNpcIntro,
         afterNpcIntro
       );
       return;
@@ -4285,7 +4282,7 @@ class BuckRogersRemakeApp {
                   ],
                   matchedCutscene: null,
                 };
-                this.dialogueOverlay.showBeat(stillBeat, undefined, proceedToDestination, proceedToDestination);
+                this.dialogueOverlay.showBeat(stillBeat, undefined, proceedToDestination);
               } else {
                 proceedToDestination();
               }
@@ -4315,7 +4312,6 @@ class BuckRogersRemakeApp {
       this.dialogueOverlay.showBeat(
         beat,
         (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
-        runPostCutsceneOrProceed,
         runPostCutsceneOrProceed
       );
       return;
