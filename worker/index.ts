@@ -159,7 +159,7 @@ export default {
     }
     headers.set('ETag', object.httpEtag);
     headers.set('Accept-Ranges', 'bytes');
-    headers.set('Cache-Control', 'private, max-age=86400');
+    headers.set('Cache-Control', 'private, no-cache');
     headers.set('Vary', 'Origin, Referer, Sec-Fetch-Site');
 
     // Conditional request satisfied (If-None-Match / If-Modified-Since)
