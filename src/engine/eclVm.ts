@@ -144,6 +144,10 @@ export type EclVmYield =
       lootCredits: number;
       lootItemTypes: number[];
       sprite: EclSpriteState;
+      surpriseMask: number;
+      enemyHitMod: number;
+      partyHitMod: number;
+      partyMoveMod: number;
       textBuffer: EclPrintChunk[];
       sideEffects: EclSideEffect[];
     }
@@ -671,9 +675,17 @@ export class EclVm {
 
   public getMapByteAt(x: number, y: number): number {
     if (!this.activeGeo) return 0;
+    const sx = (x << 24) >> 24;
+    const sy = (y << 24) >> 24;
+    if ((sx < 0 || sx > 15 || sy < 0 || sy > 15) && (this.blockId === 0 || this.blockId === 0x50)) {
+      return 0;
+    }
     const wx = this.wrapCoord(x);
     const wy = this.wrapCoord(y);
-    return this.activeGeo.grid[wy]?.[wx]?.event ?? 0;
+    const cell = this.activeGeo.grid[wy]?.[wx];
+    if (!cell) return 0;
+    // Exact OG GEO plane 2 byte (ovl28 +0x05E3): bits 0..5 = event, bit 6 = 0x40 flag, bit 7 = altBackdrop
+    return (cell.event & 0x7f) | (cell.altBackdrop ? 0x80 : 0);
   }
 
   public getWallAt(facing8: number, y: number, x: number): number {
@@ -871,7 +883,8 @@ export class EclVm {
     // v1(0x7EC7): 0 = won, 129 (0x81) = fled, 128 (0x80) = party defeated
     this.v1Set(0x7ec7, outcome === 'victory' ? 0 : outcome === 'fled' ? 129 : 128);
     this.v1Set(0x7ec8, Math.max(0, defeatedCount) & 0xff);
-    // Clear combat modifier bytes (0x7F70..0x7F72, 0x7EE3, 0x7EE6)
+    // Clear combat modifier bytes (0x7ECB, 0x7F70..0x7F72, 0x7EE3, 0x7EE6)
+    this.v1Set(0x7ecb, 0);
     this.v1Set(0x7f70, 0);
     this.v1Set(0x7f71, 0);
     this.v1Set(0x7f72, 0);
@@ -1713,6 +1726,13 @@ export class EclVm {
       case 0x24: case 0x4a: { // COMBAT / COMBAT_SOLO
         this.pc = (this.pc + 1) & 0xffff;
         this.pendingResume = { kind: 'combat' };
+        const s8 = (v: number): number => ((v & 0xff) << 24) >> 24;
+        const surpriseMask = this.v1Get(0x7ecb) & 0xff;
+        const enemyHitMod = s8(this.v1Get(0x7f70));
+        const partyHitMod = s8(this.v1Get(0x7f71));
+        const partyMoveMod = s8(this.v1Get(0x7f72));
+        // OG combat_turn.cpp:37 clears v1(0x7ECB) immediately after Round 1 initiative
+        this.v1Set(0x7ecb, 0);
         const bufs = this.flushBuffers();
         return {
           kind: 'combat',
@@ -1722,6 +1742,10 @@ export class EclVm {
           lootCredits: this.lootCredits,
           lootItemTypes: [...this.lootItemTypes],
           sprite: { ...this.sprite },
+          surpriseMask,
+          enemyHitMod,
+          partyHitMod,
+          partyMoveMod,
           ...bufs,
         };
       }

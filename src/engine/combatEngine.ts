@@ -50,6 +50,10 @@ export interface CombatEncounterContext {
   isWilderness?: boolean;
   soloChampionUid?: string;
   difficulty?: DifficultyLevel;
+  surpriseMask?: number; // OG v1(0x7ECB): bit 0 = party surprised, bit 1 = hostiles surprised
+  enemyHitMod?: number; // OG v1(0x7F70) signed attack modifier for side 1
+  partyHitMod?: number; // OG v1(0x7F71) signed attack modifier for side 0
+  partyMoveMod?: number; // OG v1(0x7F72) signed move modifier for side 0
 }
 
 export interface Combatant {
@@ -64,6 +68,7 @@ export interface Combatant {
   hasActed: boolean;
   hasMoved: boolean;
   isGuarding: boolean;
+  targetUid?: string; // OG cb_target: persistent locked AI target until downed or invalid
   isMonster?: boolean; // OG cb[0x0F] === 1 (loaded monster past partyCount; false for party members even when side===1)
   playerControlled?: boolean; // OG b(0xD7) === 0: true for party operatives & Leadership-led allies
   ledByName?: string; // Name of party operative who led this allied NPC via Leadership (skill 73)
@@ -125,6 +130,9 @@ export interface CombatState {
   height: number;
   isZeroG: boolean;
   difficulty: DifficultyLevel;
+  enemyHitMod?: number;
+  partyHitMod?: number;
+  partyMoveMod?: number;
   theme?: CombatTheme;
   doorCells?: Set<string>;
   round: number;
@@ -1044,9 +1052,27 @@ function buildEnemyCharacter(
 function rollRoundInitiativeAndTactics(
   rules: RulesData,
   combatants: Combatant[],
-  round: number
+  round: number,
+  surpriseMask = 0
 ): { tacticsSides: [boolean, boolean]; logs: CombatLogEntry[] } {
-  // Roll fresh initiative & tiebreak for every active unit (combat_turn.cpp ovl6 +0x00EF)
+  const logs: CombatLogEntry[] = [];
+  const activeSurprise = round === 1 ? surpriseMask & 0x03 : 0;
+
+  if (activeSurprise & 1) {
+    logs.push({
+      text: 'AMBUSH! Squad is SURPRISED (-6 Round 1 Initiative)!',
+      tone: 'hazard',
+    });
+  }
+  if (activeSurprise & 2) {
+    logs.push({
+      text: 'SURPRISE! Hostiles are caught off guard (-6 Round 1 Initiative)!',
+      tone: 'victory',
+    });
+  }
+
+  // Exact OG Initiative (combat_rules.cpp:39-47, combat_turn.cpp:101-118):
+  // cb1 = max(2, dex_adj + 1d10 + 1); if surprised (surprise & (side + 1)), cb1 -= 6; if cb1 <= 0 -> turn lost.
   for (const u of combatants) {
     if (u.hasFled || !isUnitActive(u.character)) {
       u.initiative = 0;
@@ -1054,18 +1080,21 @@ function rollRoundInitiativeAndTactics(
       continue;
     }
     const dexInit = abilityLookup(rules.abilityTables.dexMissileAdj, u.character.abilities[1]);
-    u.initiative = Math.max(2, dexInit + rollDice(1, 10) + 1);
+    let init = Math.max(2, dexInit + rollDice(1, 10) + 1);
+    if ((activeSurprise & (u.character.side + 1)) !== 0) {
+      init -= 6;
+      if (init <= 0 || init > 20) init = 0;
+    }
+    u.initiative = init;
     u.tiebreak = rollDice(1, 127);
   }
 
-  // Authentic Battle Tactics roll (combat_turn.cpp ovl11 +0x45FA):
-  // Resolves Battle Tactics (skill ID 31 / 0x1F) with Leadership (ID 73) fallback.
+  // Exact OG Battle Tactics roll (combat_turn.cpp:64-97, combat_rules.cpp:129-143):
+  // Checks ONLY Battle Tactics (skill 31 / 0x1F) on active Okay/Dodging/UsingJetpack units without Stun/Helpless.
+  // Winning grants +1 to Hit (sheet.cpp:150) — NO +2 Initiative bonus and NO Leadership/INT fallbacks!
   const tacticsSides: [boolean, boolean] = [false, false];
-  const logs: CombatLogEntry[] = [];
   const battleTacticsSkillId =
     rules.skills.find((s) => /battle\s*tactics/i.test(s.name))?.id ?? 31;
-  const leadershipSkillId =
-    rules.skills.find((s) => /leadership/i.test(s.name))?.id ?? 73;
 
   for (const sideIdx of [0, 1] as const) {
     const sideUnits = combatants.filter(
@@ -1073,42 +1102,29 @@ function rollRoundInitiativeAndTactics(
         c.character.side === sideIdx &&
         !c.hasFled &&
         isUnitActive(c.character) &&
+        (c.character.status === 'Okay' ||
+          c.character.status === 'Dodging' ||
+          c.character.status === 'UsingJetpack') &&
         !hasEffect(c.character, EFFECT_STUNNED) &&
         !hasEffect(c.character, EFFECT_HELPLESS)
     );
     let winnerName: string | null = null;
     for (const u of sideUnits) {
       const ch = u.character;
-      const hasTactics =
-        (ch.skills[battleTacticsSkillId] ?? 0) > 0 ||
-        ((ch.skills[4] ?? 0) > 0 && battleTacticsSkillId === 4);
-      const hasLeadership = (ch.skills[leadershipSkillId] ?? 0) > 0;
-      let skillScore = 0;
-      if (hasTactics) {
-        skillScore = getSkillTotal(rules, ch, battleTacticsSkillId);
-      } else if (hasLeadership) {
-        skillScore = getSkillTotal(rules, ch, leadershipSkillId);
-      } else if (sideIdx === 1) {
-        // Hostile squads use officer INT + level scaling when no explicit skill table is present
-        skillScore = Math.max(15, (ch.abilities[3] ?? 10) + ch.level * 2);
-      } else {
-        continue;
-      }
-      if (evaluateSkillCheck(skillScore, 2).success) {
+      if ((ch.skills[battleTacticsSkillId] ?? 0) <= 0) continue;
+      const skillScore = getSkillTotal(rules, ch, battleTacticsSkillId);
+      if (skillScore > 0 && evaluateSkillCheck(skillScore, 2).success) {
         tacticsSides[sideIdx] = true;
         winnerName = ch.name;
         break;
       }
     }
     if (tacticsSides[sideIdx] && winnerName) {
-      for (const u of sideUnits) {
-        u.initiative += 2;
-      }
       logs.push({
         text:
           sideIdx === 0
-            ? `${winnerName} makes a BATTLE TACTICS roll! Squad gains +2 Initiative & +1 Hit (Round ${round})!`
-            : `${winnerName} makes a BATTLE TACTICS roll! Hostiles gain +2 Initiative & +1 Hit (Round ${round})!`,
+            ? `${winnerName} makes a BATTLE TACTICS roll! Squad gains +1 Hit (Round ${round})!`
+            : `${winnerName} makes a BATTLE TACTICS roll! Hostiles gain +1 Hit (Round ${round})!`,
         tone: sideIdx === 0 ? 'info' : 'hazard',
       });
     }
@@ -1739,7 +1755,12 @@ export function createCombatEncounter(
     });
   }
 
-  const { tacticsSides, logs: tacticsLogs } = rollRoundInitiativeAndTactics(rules, combatants, 1);
+  const { tacticsSides, logs: tacticsLogs } = rollRoundInitiativeAndTactics(
+    rules,
+    combatants,
+    1,
+    context?.surpriseMask ?? 0
+  );
 
   // Exact OG Game::leadership() pre-combat roll (combat.cpp:93-127, combat_rules.cpp:198-212):
   // - Party operatives (side==0, !isCompanion, !isNpc) start playerControlled=true (d7=0).
@@ -1847,13 +1868,16 @@ export function createCombatEncounter(
     height,
     isZeroG,
     difficulty,
+    enemyHitMod: context?.enemyHitMod ?? 0,
+    partyHitMod: context?.partyHitMod ?? 0,
+    partyMoveMod: context?.partyMoveMod ?? 0,
     theme,
     doorCells,
     round: 1,
     terrain,
     clouds: [],
     combatants,
-    turnIndex: 0,
+    turnIndex: -1,
     tacticsSides,
     enemyInitialHp,
     companionsPlayerControlled,
@@ -1873,7 +1897,8 @@ export function createCombatEncounter(
     lootItems: [],
   };
 
-  prepareRoundForCombatant(rules, items, state, combatants[0]);
+  // Advance to the first active combatant with initiative > 0 (cleanly skipping Round-1 surprised units!)
+  advanceCombatTurn(rules, items, state);
   return state;
 }
 
@@ -1915,7 +1940,8 @@ export function prepareRoundForCombatant(
     rof2 = Math.max(1, Math.floor(rof2 / 2));
   }
   const attacks = Math.max(1, (rof2 + (state.round & 1)) >> 1);
-  c.mpRemaining = recalcMovement(rules, ch, items) * 2;
+  const moveMod = ch.side === 0 ? (state.partyMoveMod ?? 0) : 0;
+  c.mpRemaining = Math.max(2, (recalcMovement(rules, ch, items) + moveMod) * 2);
   if ((state.isZeroG || hasReadiedJetpack(ch, items)) && ch.status === 'UsingJetpack') {
     c.mpRemaining += 8;
     c.jetpackBoostedRound = state.round;
@@ -2202,7 +2228,10 @@ export function previewAttack(
   }
   if (los.hasCover) targetAC += 2;
   const atkBonus = computeAttackBonus(rules, items, ch, state.tacticsSides[ch.side]);
-  const diffMod = ch.side === 0 ? DIFFICULTY_HIT_MODS[state.difficulty ?? 2] : 0;
+  const diffMod =
+    ch.side === 0
+      ? DIFFICULTY_HIT_MODS[state.difficulty ?? 2] + (state.partyHitMod ?? 0)
+      : (state.enemyHitMod ?? 0);
   const blindPen = hasEffect(ch, EFFECT_BLIND) ? -4 : 0;
   const needed = targetAC - (atkBonus + diffMod + blindPen);
   // Roll 1 always misses, roll 20 always hits -> 5%..95%
@@ -2572,7 +2601,10 @@ export function performAttack(
   if (isGuardReaction && wr > 1) targetAC += 5;
 
   const atkBonus = computeAttackBonus(rules, items, ch, state.tacticsSides[ch.side]);
-  const diffMod = ch.side === 0 ? DIFFICULTY_HIT_MODS[state.difficulty ?? 2] : 0;
+  const diffMod =
+    ch.side === 0
+      ? DIFFICULTY_HIT_MODS[state.difficulty ?? 2] + (state.partyHitMod ?? 0)
+      : (state.enemyHitMod ?? 0);
   const roll = rollDice(1, 20);
   const blindPen = hasEffect(ch, EFFECT_BLIND) ? -4 : 0;
   const hit =
@@ -3459,6 +3491,7 @@ export function advanceCombatTurn(
     const next = state.combatants[state.turnIndex];
     if (
       next &&
+      next.initiative > 0 &&
       !next.hasFled &&
       isUnitActive(next.character) &&
       !hasEffect(next.character, EFFECT_STUNNED) &&
@@ -4084,15 +4117,18 @@ function tryAiEnemyGrenadeThrow(
   };
 }
 
-// Smart tactical AI turn with multi-room BFS/Dijkstra pathfinding (works for enemies & QUICK Auto-Combat!)
+// Authentic OG-aligned tactical AI turn (combat_ai.cpp: pick_target random selection + persistent cb_target,
+// range-closing when outside short range with MP remaining, no mid-volley re-movement/re-grenade).
 export function runUnitAiTurn(
   rules: RulesData,
   items: ItemsData,
   state: CombatState,
   actor: Combatant
 ): EnemyAiActionResult {
-  // Check authentic enemy morale break before acting (combat_ai.cpp ovl7 +0x1281)
-  if (actor.character.side === 1 && tryEnemyMoraleBreak(state, actor)) {
+  const isMidVolley = actor.hasActed;
+
+  // Check authentic enemy morale break at turn start only (combat_ai.cpp ovl7 +0x1281)
+  if (!isMidVolley && actor.character.side === 1 && tryEnemyMoraleBreak(state, actor)) {
     checkCombatOutcome(state);
     return { soundCmd: 10, fled: true };
   }
@@ -4104,7 +4140,7 @@ export function runUnitAiTurn(
   if (targets.length === 0) return { soundCmd: 0 };
 
   // Scared units (EFFECT_SCARED from Intimidate) skip attacking and attempt to retreat
-  if (hasEffect(actor.character, EFFECT_SCARED)) {
+  if (!isMidVolley && hasEffect(actor.character, EFFECT_SCARED)) {
     let movedFrom: { x: number; y: number } | undefined;
     let movedTo: { x: number; y: number } | undefined;
     let guardReactions: GuardReactionResult[] = [];
@@ -4149,125 +4185,169 @@ export function runUnitAiTurn(
   // Auto-switch off an empty ranged weapon to melee or unarmed
   tryAiAutoSwitchOutOfAmmo(state, actor, items);
 
-  // Enemy clustered grenade opportunity
-  const grenadeRes = tryAiEnemyGrenadeThrow(state, actor, targets, items);
-  if (grenadeRes) return grenadeRes;
+  // Turn-start special actions only (never re-rolled mid-volley!)
+  if (!isMidVolley) {
+    // Enemy clustered grenade opportunity
+    const grenadeRes = tryAiEnemyGrenadeThrow(state, actor, targets, items);
+    if (grenadeRes) return grenadeRes;
 
-  // Special MON0SPC 0x20 Spit Acid attack before moving if target already within 5 tiles
-  const preMoveSpit = tryAiSpitAcid(state, actor, targets);
-  if (preMoveSpit) return preMoveSpit;
+    // Special MON0SPC 0x20 Spit Acid attack before moving if target already within 5 tiles
+    const preMoveSpit = tryAiSpitAcid(state, actor, targets);
+    if (preMoveSpit) return preMoveSpit;
+  }
 
-  // Prefer an enemy we can already attack immediately
-  const sortedByEuclid = [...targets].sort(
-    (a, b) => Math.hypot(a.x - actor.x, a.y - actor.y) - Math.hypot(b.x - actor.x, b.y - actor.y)
+  // Exact OG PickTarget (combat_ai.cpp:156-195):
+  // Keep persistent cb_target while active; otherwise pick a RANDOM visible/attackable target
+  // (or random active target if none are in sight/range), avoiding non-OG nearest-unit focus-fire!
+  const pickRandom = (pool: Combatant[]): Combatant =>
+    pool[rollDice(1, pool.length) - 1] ?? pool[0];
+
+  const attackableNow = targets.filter(
+    (t) => previewAttack(rules, items, state, actor, t).canAttack
   );
-  let chosenTarget: Combatant | null =
-    sortedByEuclid.find((t) => previewAttack(rules, items, state, actor, t).canAttack) ?? null;
+
+  let lockedTarget: Combatant | null =
+    (actor.targetUid ? targets.find((t) => t.character.uid === actor.targetUid) : null) ?? null;
+
+  if (!lockedTarget) {
+    lockedTarget = attackableNow.length > 0 ? pickRandom(attackableNow) : pickRandom(targets);
+    actor.targetUid = lockedTarget.character.uid;
+  }
+
+  // Mid-volley continuation (combat_attack.cpp:949-970): fire remaining shots without re-moving!
+  // Keeps lockedTarget if attackable; if previous target dropped, switches to a random attackable target in LOS/range.
+  if (isMidVolley) {
+    const volleyTarget = previewAttack(rules, items, state, actor, lockedTarget).canAttack
+      ? lockedTarget
+      : attackableNow.length > 0
+      ? pickRandom(attackableNow)
+      : null;
+
+    if (!volleyTarget) {
+      actor.attacksRemaining = 0;
+      return { soundCmd: 0 };
+    }
+    actor.targetUid = volleyTarget.character.uid;
+    const res = performAttack(rules, items, state, actor, volleyTarget);
+    return {
+      targetUid: volleyTarget.character.uid,
+      targetX: volleyTarget.x,
+      targetY: volleyTarget.y,
+      attackKind: res.attackKind,
+      hit: res.hit,
+      damage: res.damage,
+      soundCmd: res.soundCmd,
+      guardReactions: [],
+    };
+  }
+
+  // Start-of-turn engagement (combat_ai.cpp:415-438):
+  // Attack lockedTarget immediately if in LOS & range AND (melee OR within short range <= wr/2 OR low MP < 4 OR heavy weapon).
+  const wpn = getReadiedWeapon(actor.character, items);
+  const wpnDef = wpn ? items.itemTypes[wpn.itemType] : null;
+  const wr = getWeaponRange(actor.character, items);
+  const lockedPreview = previewAttack(rules, items, state, actor, lockedTarget);
+  const lockedWithinShortRange =
+    wr <= 1 || lockedPreview.distance <= Math.max(1, Math.floor(wr / 2));
+  const shouldMoveBeforeFiring =
+    actor.mpRemaining >= 2 &&
+    (!lockedPreview.canAttack ||
+      (!lockedWithinShortRange && actor.mpRemaining >= 4 && !wpnDef?.isHeavy));
 
   let movedFrom: { x: number; y: number } | undefined;
   let movedTo: { x: number; y: number } | undefined;
   let guardReactions: GuardReactionResult[] = [];
-  const actorFp = actor.footprint && actor.footprint.length > 0 ? actor.footprint : getFootprintForIconDim(actor.iconDim);
+  const actorFp =
+    actor.footprint && actor.footprint.length > 0 ? actor.footprint : getFootprintForIconDim(actor.iconDim);
 
-  if (!chosenTarget && actor.mpRemaining >= 2) {
-    // Full-arena shortest-path search around multi-room walls and through doorways!
+  if (shouldMoveBeforeFiring) {
     const { costs, parents } = computeMoveCosts(state, actor, 1000);
     const allowFlyCover = actor.character.status === 'UsingJetpack';
-    const wr = getWeaponRange(actor.character, items);
+    const maxBudget = Math.min(actor.mpRemaining, 14);
 
-    // 1. First look for any reachable tile within this turn's MP that grants immediate LOS & range on ANY target
-    let bestFiringTile: { x: number; y: number; cost: number; target: Combatant } | null = null;
-    for (const [key, cost] of costs.entries()) {
-      if (cost <= 0 || cost > actor.mpRemaining) continue;
-      const [tx, ty] = key.split(',').map(Number);
-      if (!isCellPassable(state, tx, ty, actor.character.uid, allowFlyCover, actorFp)) continue;
-      for (const tgt of sortedByEuclid) {
-        const tgtCells = getCombatantFootprintCells(tgt);
-        let canSeeFromTile = false;
-        for (const [afx, afy] of actorFp) {
-          for (const tc of tgtCells) {
-            const d = Math.hypot(tc.x - (tx + afx), tc.y - (ty + afy));
-            if (d <= wr + 0.5 && !traceLineOfSight(state, tx + afx, ty + afy, tc.x, tc.y).blocked) {
-              canSeeFromTile = true;
-              break;
-            }
-          }
-          if (canSeeFromTile) break;
-        }
-        if (canSeeFromTile) {
-          if (!bestFiringTile || cost < bestFiringTile.cost) {
-            bestFiringTile = { x: tx, y: ty, cost, target: tgt };
-          }
-          break;
+    // Compute shortest path toward an adjacent cell of lockedTarget (routed around walls/doorways)
+    let goalKey: string | null = null;
+    let goalCost = Infinity;
+    for (const tc of getCombatantFootprintCells(lockedTarget)) {
+      for (const [dx, dy] of STEP8_DIRS) {
+        const ax = tc.x + dx;
+        const ay = tc.y + dy;
+        const k = `${ax},${ay}`;
+        const c = costs.get(k);
+        if (c !== undefined && c < goalCost) {
+          goalCost = c;
+          goalKey = k;
         }
       }
     }
 
-    if (bestFiringTile) {
-      const startX = actor.x;
-      const startY = actor.y;
-      if (moveCombatant(state, actor, bestFiringTile.x, bestFiringTile.y)) {
-        movedFrom = { x: startX, y: startY };
-        movedTo = { x: actor.x, y: actor.y };
-        guardReactions = checkGuardOpportunityAttacks(rules, items, state, actor);
-        applyGasCloudHazard(state, actor, items);
-        chosenTarget = bestFiringTile.target;
+    // Fallback: if lockedTarget is unreachable, try another random reachable target
+    if (!goalKey && targets.length > 1) {
+      const otherTargets = targets.filter((t) => t !== lockedTarget);
+      const alt = pickRandom(otherTargets);
+      for (const tc of getCombatantFootprintCells(alt)) {
+        for (const [dx, dy] of STEP8_DIRS) {
+          const ax = tc.x + dx;
+          const ay = tc.y + dy;
+          const k = `${ax},${ay}`;
+          const c = costs.get(k);
+          if (c !== undefined && c < goalCost) {
+            goalCost = c;
+            goalKey = k;
+            lockedTarget = alt;
+            actor.targetUid = alt.character.uid;
+          }
+        }
       }
-    } else {
-      // 2. Otherwise pathfind around walls/through doorways toward the closest reachable adjacent cell to any target
-      let goalKey: string | null = null;
-      let goalCost = Infinity;
-      let goalTarget: Combatant = sortedByEuclid[0];
+    }
 
-      for (const tgt of sortedByEuclid) {
-        for (const tc of getCombatantFootprintCells(tgt)) {
-          for (const [dx, dy] of STEP8_DIRS) {
-            const ax = tc.x + dx;
-            const ay = tc.y + dy;
-            const k = `${ax},${ay}`;
-            const c = costs.get(k);
-            if (c !== undefined && c < goalCost) {
-              goalCost = c;
-              goalKey = k;
-              goalTarget = tgt;
+    if (goalKey) {
+      const path: string[] = [];
+      let cur: string | undefined = goalKey;
+      const startKey = `${actor.x},${actor.y}`;
+      let guard = 0;
+      while (cur && cur !== startKey && guard++ < 500) {
+        path.push(cur);
+        cur = parents.get(cur);
+      }
+      path.reverse();
+
+      const tgtCells = getCombatantFootprintCells(lockedTarget);
+      const shortRangeCap = wr <= 1 ? 1.5 : Math.max(1.5, Math.floor(wr / 2) + 0.5);
+      const canShootTargetFrom = (tx: number, ty: number, maxRange: number): boolean => {
+        for (const [afx, afy] of actorFp) {
+          for (const tc of tgtCells) {
+            const d = Math.hypot(tc.x - (tx + afx), tc.y - (ty + afy));
+            if (d <= maxRange && !traceLineOfSight(state, tx + afx, ty + afy, tc.x, tc.y).blocked) {
+              return true;
             }
           }
         }
+        return false;
+      };
+
+      // Walk along the path up to maxBudget, stopping as soon as we enter short-range LOS on lockedTarget
+      let dest: { x: number; y: number } | null = null;
+      for (const stepKey of path) {
+        const stepCost = costs.get(stepKey) ?? Infinity;
+        if (stepCost > maxBudget) break;
+        const [sx, sy] = stepKey.split(',').map(Number);
+        if (!isCellPassable(state, sx, sy, actor.character.uid, allowFlyCover, actorFp)) continue;
+        dest = { x: sx, y: sy };
+        if (canShootTargetFrom(sx, sy, shortRangeCap)) {
+          break;
+        }
       }
 
-      if (goalKey) {
-        // Reconstruct path from actor to goalKey and advance as far along it as MP allows (max ~6 steps/turn for pacing)
-        const path: string[] = [];
-        let cur: string | undefined = goalKey;
-        const startKey = `${actor.x},${actor.y}`;
-        let guard = 0;
-        while (cur && cur !== startKey && guard++ < 500) {
-          path.push(cur);
-          cur = parents.get(cur);
-        }
-        path.reverse();
-
+      if (dest) {
         const startX = actor.x;
         const startY = actor.y;
-        const maxBudget = Math.min(actor.mpRemaining, 14);
-        let dest: { x: number; y: number } | null = null;
-        for (const stepKey of path) {
-          const stepCost = costs.get(stepKey) ?? Infinity;
-          if (stepCost > maxBudget) break;
-          const [sx, sy] = stepKey.split(',').map(Number);
-          if (isCellPassable(state, sx, sy, actor.character.uid, allowFlyCover, actorFp)) {
-            dest = { x: sx, y: sy };
-          }
-        }
-        if (dest && moveCombatant(state, actor, dest.x, dest.y)) {
+        if (moveCombatant(state, actor, dest.x, dest.y)) {
           movedFrom = { x: startX, y: startY };
           movedTo = { x: actor.x, y: actor.y };
           guardReactions = checkGuardOpportunityAttacks(rules, items, state, actor);
           applyGasCloudHazard(state, actor, items);
         }
-        chosenTarget =
-          sortedByEuclid.find((t) => previewAttack(rules, items, state, actor, t).canAttack) ??
-          goalTarget;
       }
     }
   }
@@ -4281,9 +4361,21 @@ export function runUnitAiTurn(
   const postMoveSpit = tryAiSpitAcid(state, actor, targets, movedFrom, movedTo, guardReactions);
   if (postMoveSpit) return postMoveSpit;
 
-  const target = chosenTarget ?? sortedByEuclid[0];
-  const check = previewAttack(rules, items, state, actor, target);
-  if (!check.canAttack) {
+  // Prefer lockedTarget if now attackable; otherwise pick a random target currently in LOS/range (OG collect_enemies fallback)
+  let target: Combatant | null = previewAttack(rules, items, state, actor, lockedTarget).canAttack
+    ? lockedTarget
+    : null;
+  if (!target) {
+    const postMoveAttackable = targets.filter(
+      (t) => previewAttack(rules, items, state, actor, t).canAttack
+    );
+    if (postMoveAttackable.length > 0) {
+      target = pickRandom(postMoveAttackable);
+      actor.targetUid = target.character.uid;
+    }
+  }
+
+  if (!target) {
     actor.isGuarding = true;
     state.log.push({ text: `${actor.character.name} advances and holds position.`, tone: 'info' });
     return { movedFrom, movedTo, soundCmd: movedTo ? 10 : 0, guardReactions };

@@ -3457,6 +3457,10 @@ class BuckRogersRemakeApp {
           approachMask: y.sprite.approachMask || undefined,
           soloChampionUid: soloChar?.uid,
           allowEmptyMonsters: hasHostilePartyMember,
+          surpriseMask: y.surpriseMask,
+          enemyHitMod: y.enemyHitMod,
+          partyHitMod: y.partyHitMod,
+          partyMoveMod: y.partyMoveMod,
         });
       } else if (y.kind === 'space_combat') {
         this.activeEclDialogState = null;
@@ -5717,6 +5721,10 @@ class BuckRogersRemakeApp {
     startDistance?: number;
     isWilderness?: boolean;
     soloChampionUid?: string;
+    surpriseMask?: number;
+    enemyHitMod?: number;
+    partyHitMod?: number;
+    partyMoveMod?: number;
   }): CombatEncounterContext {
     if (this.hubLocation === 'mars_overland' || this.hubLocation === 'venus_overland' || opts?.isWilderness) {
       return {
@@ -5727,6 +5735,10 @@ class BuckRogersRemakeApp {
         startDistance: opts?.startDistance,
         soloChampionUid: opts?.soloChampionUid,
         difficulty: this.settings.difficulty,
+        surpriseMask: opts?.surpriseMask,
+        enemyHitMod: opts?.enemyHitMod,
+        partyHitMod: opts?.partyHitMod,
+        partyMoveMod: opts?.partyMoveMod,
       };
     }
     return {
@@ -5740,6 +5752,10 @@ class BuckRogersRemakeApp {
       isWilderness: opts?.isWilderness,
       soloChampionUid: opts?.soloChampionUid,
       difficulty: this.settings.difficulty,
+      surpriseMask: opts?.surpriseMask,
+      enemyHitMod: opts?.enemyHitMod,
+      partyHitMod: opts?.partyHitMod,
+      partyMoveMod: opts?.partyMoveMod,
     };
   }
 
@@ -5760,6 +5776,10 @@ class BuckRogersRemakeApp {
       soloChampionUid?: string;
       forceZeroG?: boolean;
       allowEmptyMonsters?: boolean;
+      surpriseMask?: number;
+      enemyHitMod?: number;
+      partyHitMod?: number;
+      partyMoveMod?: number;
     }
   ): void {
     this.clearCombatAiTimer();

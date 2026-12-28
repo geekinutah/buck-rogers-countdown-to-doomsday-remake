@@ -97,7 +97,7 @@ Inspect every candidate take **both** programmatically and multimodally:
    ```
    This reports stream geometry, `freezedetect` static-tail/mid-clip freezes, `silencedetect` speech boundaries (head/tail dead air), mean/max loudness, edge peak/RMS, and `mlx-whisper` (or Swift) transcription.
 2. Directly inspect the video using `read_file` with `VideoOptions: { FPS: 2, ContentLayers: ["frames", "audio"] }` (for spoken clips) or `["frames"]` (for muted loops).
-3. Reject takes with: dropped/added/garbled words, wrong voice timbre, awkward lip-sync, morphing hands/faces/props, identity drift, mid-clip freezes, or unwanted music that Demucs cannot cleanly separate. Keep rejected takes in `cutscenes/review/<scene>/` as `_take1`, `_take2`, etc.
+3. Reject takes with: dropped/added/garbled words, **clipped final syllables** (if raw tail Peak in `check_edges.sh` is `> -20 dB`, listen closely to the final 2 seconds with `read_file` and regenerate with a longer `--duration` if the last syllable hits the clip boundary), wrong voice timbre, awkward lip-sync, morphing hands/faces/props, identity drift, mid-clip freezes, or unwanted music that Demucs cannot cleanly separate. Keep rejected takes in `cutscenes/review/<scene>/` as `take1`, `take2`, etc.
 
 ## 7. Trim Dead Air, Isolate Speech, Normalize Loudness & Silence Edges
 
