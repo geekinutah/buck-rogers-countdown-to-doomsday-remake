@@ -284,6 +284,9 @@ class BuckRogersRemakeApp {
   private solarNav: SolarNavState = createInitialSolarNavState();
   private gameClock: GameClockState = createInitialGameClock();
   private unlockedLogbookIds: number[] = [1];
+  private unreadLogbookIds: Set<number> = new Set();
+  private logbookFlashCleanupTimer: number | null = null;
+  private logbookImpactTimer: number | null = null;
   private solvedPasscodes: string[] = [];
   private doorMutations: DoorMutationRecord[] = [];
   private unlockedDoorZones: Set<string> = new Set();
@@ -876,6 +879,7 @@ class BuckRogersRemakeApp {
     };
     this.gameClock = createInitialGameClock();
     this.unlockedLogbookIds = [1];
+    this.unreadLogbookIds.clear();
     this.solvedPasscodes = [];
     this.doorMutations = [];
     this.unlockedDoorZones = new Set();
@@ -1096,14 +1100,206 @@ class BuckRogersRemakeApp {
     this.updateDevBadge();
   }
 
+  private unlockAndAnnounceLogbook(
+    ids: number[],
+    opts?: { context?: string; silent?: boolean }
+  ): number[] {
+    const added = unlockLogbookEntries(this.unlockedLogbookIds, ids);
+    if (added.length === 0) return [];
+    for (const id of added) {
+      this.unreadLogbookIds.add(id);
+    }
+    const labels = added.map((id) => {
+      const entry = getLogbookEntryById(id);
+      return entry ? `${entry.code}: ${entry.title}` : `Entry #${id}`;
+    });
+    const ctxSuffix = opts?.context ? ` (${opts.context})` : '';
+    this.appendLog(`LOGBOOK DECRYPTED: ${labels.join(' • ')}${ctxSuffix}`, 'victory');
+    this.updateLogbookButtonAlert(false);
+    if (!opts?.silent) {
+      this.triggerLogbookFlashNotice(added);
+    }
+    return added;
+  }
+
+  private openLogbookAndClearAlert(initialEntryId?: number): void {
+    const unreadList = Array.from(this.unreadLogbookIds);
+    const targetId =
+      initialEntryId ?? (unreadList.length > 0 ? unreadList[unreadList.length - 1] : undefined);
+    this.unreadLogbookIds.clear();
+    this.updateLogbookButtonAlert(false);
+    openLogbookDialog(this.unlockedLogbookIds, targetId);
+  }
+
+  private updateLogbookButtonAlert(withImpactSurge = false): void {
+    const btn = this.root.querySelector<HTMLButtonElement>('#btn-nav-logbook');
+    if (!btn) return;
+    const unreadCount = this.unreadLogbookIds.size;
+    if (unreadCount > 0) {
+      btn.classList.add('ova-logbook-electrified');
+      btn.setAttribute(
+        'aria-label',
+        `Open Logbook — ${unreadCount} unread ${unreadCount === 1 ? 'entry' : 'entries'}`
+      );
+      btn.title = `NEW LOGBOOK DATA DECRYPTED (${unreadCount} unread) — Click to read!`;
+      if (btn.dataset.unreadCount !== String(unreadCount)) {
+        btn.dataset.unreadCount = String(unreadCount);
+        btn.innerHTML = `
+          <svg class="ova-logbook-arcs" viewBox="0 0 140 40" preserveAspectRatio="none" aria-hidden="true">
+            <polyline class="ova-logbook-arc-primary" points="4,6 18,2 30,8 46,2 64,7 82,2 102,8 120,2 136,6 138,20 135,34 118,38 98,32 78,38 56,33 36,38 18,33 4,35 2,20 4,6" />
+            <polyline class="ova-logbook-arc-secondary" points="6,35 24,39 42,32 62,38 86,33 108,39 134,34 137,16 133,4 110,9 88,2 66,8 40,2 20,9 5,5 3,22 6,35" />
+          </svg>
+          <span class="relative z-10 inline-flex items-center gap-1.5">
+            <span>📖 LOGBOOK</span>
+            <span class="px-1.5 py-0.2 rounded-full bg-amber-300 text-slate-950 font-black text-[10px] leading-tight shadow-[0_0_8px_rgba(250,204,21,0.95)]">⚡${unreadCount}</span>
+          </span>
+        `;
+      }
+      if (withImpactSurge) {
+        btn.classList.remove('ova-logbook-impact');
+        void btn.offsetWidth;
+        btn.classList.add('ova-logbook-impact');
+      }
+    } else if (btn.dataset.unreadCount || btn.classList.contains('ova-logbook-electrified')) {
+      delete btn.dataset.unreadCount;
+      btn.classList.remove('ova-logbook-electrified', 'ova-logbook-impact');
+      btn.removeAttribute('aria-label');
+      btn.title = 'Open NEO Tactical Logbook';
+      btn.textContent = '📖 LOGBOOK';
+    }
+  }
+
+  private triggerLogbookFlashNotice(addedIds: number[]): void {
+    if (this.logbookFlashCleanupTimer !== null) {
+      window.clearTimeout(this.logbookFlashCleanupTimer);
+      this.logbookFlashCleanupTimer = null;
+    }
+    if (this.logbookImpactTimer !== null) {
+      window.clearTimeout(this.logbookImpactTimer);
+      this.logbookImpactTimer = null;
+    }
+    const existing = document.getElementById('ova-logbook-flash');
+    if (existing) {
+      try {
+        if ('hidePopover' in existing && typeof (existing as HTMLElement).hidePopover === 'function') {
+          (existing as HTMLElement).hidePopover();
+        }
+      } catch {
+        // Ignore if not currently open
+      }
+      existing.remove();
+    }
+
+    const firstEntry = getLogbookEntryById(addedIds[addedIds.length - 1] ?? addedIds[0]);
+    const subtitle =
+      addedIds.length === 1 && firstEntry
+        ? `${firstEntry.code} // ${firstEntry.title}`
+        : `+${addedIds.length} NEW MISSION ENTRIES DECRYPTED`;
+    const announcement = `Logbook updated: ${subtitle}. Open Logbook to read.`;
+
+    // Compute exact flight trajectory from viewport center straight into the LOGBOOK nav button
+    let dx = `${Math.round(-window.innerWidth * 0.3)}px`;
+    let dy = `${Math.round(-window.innerHeight * 0.44)}px`;
+    const btn = this.root.querySelector<HTMLElement>('#btn-nav-logbook');
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        dx = `${Math.round(rect.left + rect.width / 2 - window.innerWidth / 2)}px`;
+        dy = `${Math.round(rect.top + rect.height / 2 - window.innerHeight / 2)}px`;
+      }
+    }
+
+    const layer = document.createElement('div');
+    layer.id = 'ova-logbook-flash';
+    layer.className = 'ova-logbook-flash-layer';
+    layer.setAttribute('popover', 'manual');
+    layer.setAttribute('role', 'status');
+    layer.setAttribute('aria-live', 'polite');
+    layer.style.setProperty('--lb-dx', dx);
+    layer.style.setProperty('--lb-dy', dy);
+
+    const safeSub = subtitle
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    layer.innerHTML = `
+      <div class="ova-logbook-flash-card relative rounded-2xl border-2 border-cyan-300/95 bg-slate-950/95 px-7 py-5 text-center shadow-[0_0_45px_rgba(56,189,248,0.85),inset_0_0_24px_rgba(14,165,233,0.3)] ova-scanlines">
+        <div class="ova-logbook-burst-ring" aria-hidden="true"></div>
+        <div class="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-300/70 font-mono text-[10px] font-bold tracking-[0.22em] text-cyan-200 uppercase mb-1.5">
+          <span>⚡ SCOT.DOS // TELEMETRY DECRYPTED</span>
+        </div>
+        <div class="text-2xl sm:text-3xl font-black italic tracking-wider text-amber-300 drop-shadow-[0_0_16px_rgba(250,204,21,0.9)]">
+          📖 LOGBOOK UPDATED
+        </div>
+        <div class="mt-1.5 font-mono text-xs sm:text-sm font-bold tracking-wide text-cyan-100 uppercase">
+          ${safeSub}
+        </div>
+        <div class="mt-2 font-mono text-[10px] tracking-[0.2em] text-amber-200/80 uppercase">
+          CLICK [LOGBOOK] TO READ ENTRY
+        </div>
+      </div>
+    `;
+    document.body.appendChild(layer);
+
+    if (typeof (layer as HTMLElement).showPopover === 'function') {
+      try {
+        (layer as HTMLElement).showPopover();
+      } catch {
+        // Fallback to fixed z-index layer
+      }
+    }
+
+    if ('ariaNotify' in document && typeof (document as Document & { ariaNotify?: (msg: string) => void }).ariaNotify === 'function') {
+      try {
+        (document as Document & { ariaNotify?: (msg: string) => void }).ariaNotify?.(announcement);
+      } catch {
+        // Live region fallback handles announcement
+      }
+    }
+
+    this.audio.playLogbookUpdatedSfx();
+
+    const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    const card = layer.querySelector<HTMLElement>('.ova-logbook-flash-card');
+    const cleanup = () => {
+      if (this.logbookFlashCleanupTimer !== null) {
+        window.clearTimeout(this.logbookFlashCleanupTimer);
+        this.logbookFlashCleanupTimer = null;
+      }
+      try {
+        if ('hidePopover' in layer && typeof (layer as HTMLElement).hidePopover === 'function') {
+          (layer as HTMLElement).hidePopover();
+        }
+      } catch {
+        // Ignore
+      }
+      layer.remove();
+    };
+
+    // Impact-surge the LOGBOOK button right as the spinning notice docks into it
+    this.logbookImpactTimer = window.setTimeout(() => {
+      this.logbookImpactTimer = null;
+      if (this.unreadLogbookIds.size > 0) {
+        this.updateLogbookButtonAlert(!prefersReduced);
+      }
+    }, prefersReduced ? 120 : 1960);
+
+    if (card) {
+      card.addEventListener('animationend', cleanup, { once: true });
+      // Modern Web Guidance: if reduced motion/styles prevent animations from running, don't hang forever
+      if (typeof card.getAnimations === 'function' && card.getAnimations().length === 0) {
+        this.logbookFlashCleanupTimer = window.setTimeout(cleanup, 1900);
+        return;
+      }
+    }
+    this.logbookFlashCleanupTimer = window.setTimeout(cleanup, 2450);
+  }
+
   private unlockSectorLogbook(eclKey: string): void {
     const ids = SECTOR_LOGBOOK_MAP[eclKey];
     if (!ids || ids.length === 0) return;
-    const added = unlockLogbookEntries(this.unlockedLogbookIds, ids);
-    if (added.length > 0) {
-      this.appendLog(`LOGBOOK UPDATED: Decrypted entry #${added.join(', #')} (${eclKey}).`, 'victory');
-      this.showToast(`NEO Logbook updated (+${added.length} entry)!`);
-    }
+    this.unlockAndAnnounceLogbook(ids, { context: eclKey });
   }
 
   private openSettingsModal(): void {
@@ -1735,8 +1931,9 @@ class BuckRogersRemakeApp {
     this.root.querySelector('#btn-nav-gear')?.addEventListener('click', () => this.openGearModal());
     this.root.querySelector('#btn-nav-camp')?.addEventListener('click', () => this.handleCampRest());
     this.root.querySelector('#btn-nav-logbook')?.addEventListener('click', () => {
-      openLogbookDialog(this.unlockedLogbookIds);
+      this.openLogbookAndClearAlert();
     });
+    this.updateLogbookButtonAlert(false);
     this.root.querySelector('#btn-nav-saveload')?.addEventListener('click', () => this.openSaveLoadModal());
     this.root.querySelector('#btn-nav-settings')?.addEventListener('click', () => this.openSettingsModal());
     this.root.querySelectorAll<HTMLButtonElement>('[data-nav-mode]').forEach((btn) => {
@@ -2038,7 +2235,7 @@ class BuckRogersRemakeApp {
   private playSalvationArrivalBriefing(): void {
     // Authentic OG ECL1_B17 (0x8069..0x80E2): Commander Turabian greets you at Salvation Station,
     // delivers LOGBOOK entry #41 ("HIS SPEECH" -> LOG_01), and assigns your tug to the Derelict Vessel (Sector 2-32).
-    unlockLogbookEntries(this.unlockedLogbookIds, [1]);
+    this.unlockAndAnnounceLogbook([1]);
     const getLine = (id: string) => this.bundle.dialogueLineById.get(id);
     const baseLine = getLine('ECL1_B17_80B3') ?? getLine('ECL1_B17_8069');
     const logLine = baseLine
@@ -2154,7 +2351,7 @@ class BuckRogersRemakeApp {
         onOpenRoster: () => this.openRosterModal(),
         onOpenGear: () => this.openGearModal(),
         onOpenSaveLoad: () => this.openSaveLoadModal(),
-        onOpenLogbook: (entryId) => openLogbookDialog(this.unlockedLogbookIds, entryId),
+        onOpenLogbook: (entryId) => this.openLogbookAndClearAlert(entryId),
         onPlayVoiceLineId: (lineId) => {
           const vEntry = this.bundle.voiceManifest?.lines?.[lineId];
           if (vEntry && vEntry.clips?.length > 0) {
@@ -2683,11 +2880,7 @@ class BuckRogersRemakeApp {
           break;
         }
         case 'logbook': {
-          const rawEntryId = Number(eff.data.entryId ?? 0);
-          const mappedId = resolveOgLogbookId(rawEntryId);
-          if (mappedId !== null) {
-            unlockLogbookEntries(this.unlockedLogbookIds, [mappedId]);
-          }
+          // Handled cleanly in y.kind === 'logbook' after preceding dialogue so the zoom-spin flash fires once!
           break;
         }
         default:
@@ -3146,11 +3339,7 @@ class BuckRogersRemakeApp {
         this.activeEclDialogState = null;
         const mappedId = resolveOgLogbookId(y.entryId);
         if (mappedId !== null) {
-          unlockLogbookEntries(this.unlockedLogbookIds, [mappedId]);
-          const entry = getLogbookEntryById(mappedId);
-          const title = entry ? `${entry.code}: ${entry.title}` : `Entry #${mappedId}`;
-          this.appendLog(`LOGBOOK DECRYPTED: ${title}`, 'victory');
-          this.showToast(`Logbook updated — ${title}`);
+          this.unlockAndAnnounceLogbook([mappedId]);
         }
         this.handleLiveEclVmYield(vm.resumeModal());
       } else if (y.kind === 'shop') {
@@ -3883,7 +4072,7 @@ class BuckRogersRemakeApp {
     if (eventId === 3) {
       if (hasVisited('ev3')) return true;
       markVisited('ev3');
-      unlockLogbookEntries(this.unlockedLogbookIds, [2]);
+      this.unlockAndAnnounceLogbook([2]);
       this.showDerelictLines('ECL2_EV3', 'DECK 2 // SPECIMEN BAY LOG', [
         'ECL2_B32_89B9',
         'ECL2_B32_8A59',
@@ -3967,7 +4156,7 @@ class BuckRogersRemakeApp {
                 if (victim) {
                   victim.hpCurrent = Math.max(1, victim.hpCurrent - (Math.floor(Math.random() * 11) + 2));
                 }
-                unlockLogbookEntries(this.unlockedLogbookIds, [3]);
+                this.unlockAndAnnounceLogbook([3]);
                 this.awardLivingPartyXp(250);
                 this.showDerelictLines('ECL2_EV16_WIN', 'VINE PLANT DESTROYED', ['ECL2_B32_96CD', 'ECL2_B32_975D']);
                 this.refreshHud();
@@ -4034,7 +4223,7 @@ class BuckRogersRemakeApp {
     if (eventId === 20) {
       if (hasVisited('ev20')) return true;
       markVisited('ev20');
-      unlockLogbookEntries(this.unlockedLogbookIds, [4]);
+      this.unlockAndAnnounceLogbook([4]);
       this.showDerelictLines('ECL2_EV20', 'DECK 4 // HIDDEN ALCOVE', [
         'ECL2_B32_9B52',
         'ECL2_B32_9B88',
@@ -4190,7 +4379,7 @@ class BuckRogersRemakeApp {
     }
     if (eventId === 26) {
       // Deck 6 Sickbay — Dr. Conchitez Log (LOG_05) + Automated Surgeon!
-      unlockLogbookEntries(this.unlockedLogbookIds, [5]);
+      this.unlockAndAnnounceLogbook([5]);
       const openSurgeonMenu = () => {
         openExplorationChoiceDialog(
           {
@@ -4255,14 +4444,14 @@ class BuckRogersRemakeApp {
     if (eventId === 27) {
       if (hasVisited('ev27')) return true;
       markVisited('ev27');
-      unlockLogbookEntries(this.unlockedLogbookIds, [6]);
+      this.unlockAndAnnounceLogbook([6]);
       this.showDerelictLines('ECL2_EV27', 'DECK 7 // EXECUTIVE QUARTERS', ['ECL2_B33_95E3']);
       return true;
     }
     if (eventId === 28) {
       if (hasVisited('ev28')) return true;
       markVisited('ev28');
-      unlockLogbookEntries(this.unlockedLogbookIds, [7]);
+      this.unlockAndAnnounceLogbook([7]);
       this.showDerelictLines('ECL2_EV28', 'DECK 7 // RANSACKED QUARTERS', ['ECL2_B33_9656']);
       return true;
     }
@@ -4531,7 +4720,7 @@ class BuckRogersRemakeApp {
             this.solvedPasscodes.push(ecl2Term.id);
             divvyCredits(this.party, ecl2Term.rewardCredits);
             if (ecl2Term.unlockLogbookId) {
-              unlockLogbookEntries(this.unlockedLogbookIds, [ecl2Term.unlockLogbookId]);
+              this.unlockAndAnnounceLogbook([ecl2Term.unlockLogbookId]);
             }
             this.playNarratorCallout('sys_ok_hack');
             this.appendLog(
@@ -5119,6 +5308,7 @@ class BuckRogersRemakeApp {
       solarNav: structuredClone(this.solarNav),
       gameClock: structuredClone(this.gameClock),
       unlockedLogbookIds: [...this.unlockedLogbookIds],
+      unreadLogbookIds: Array.from(this.unreadLogbookIds),
       solvedPasscodes: [...this.solvedPasscodes],
       doorMutations: structuredClone(this.doorMutations),
       unlockedDoorZones: Array.from(this.unlockedDoorZones),
@@ -5155,6 +5345,7 @@ class BuckRogersRemakeApp {
     this.solarNav = saved.solarNav ? structuredClone(saved.solarNav) : createInitialSolarNavState();
     this.gameClock = saved.gameClock ?? createInitialGameClock();
     this.unlockedLogbookIds = Array.isArray(saved.unlockedLogbookIds) ? [...saved.unlockedLogbookIds] : [1];
+    this.unreadLogbookIds = new Set(Array.isArray(saved.unreadLogbookIds) ? saved.unreadLogbookIds : []);
     this.solvedPasscodes = Array.isArray(saved.solvedPasscodes) ? [...saved.solvedPasscodes] : [];
     this.doorMutations = Array.isArray(saved.doorMutations) ? structuredClone(saved.doorMutations) : [];
     this.unlockedDoorZones = new Set(Array.isArray(saved.unlockedDoorZones) ? saved.unlockedDoorZones : []);
@@ -6945,6 +7136,8 @@ class BuckRogersRemakeApp {
       pill.title = mission.guidance;
     }
 
+    this.updateLogbookButtonAlert(false);
+
     // 0. Sync live 3D Corridor Viewport Countdown Banner
     const curEcl = this.exploration.sector.eclKey;
     if (curEcl === 'ECL6_B98' && this.coreReactorCountdown !== null) {
@@ -7235,7 +7428,7 @@ class BuckRogersRemakeApp {
               const xpShare = Math.floor(sectorPasscode.rewardXp / Math.max(1, this.party.length));
               for (const ch of this.party) if (ch.status !== 'Dead') ch.xp += xpShare;
               if (sectorPasscode.unlockLogbookId) {
-                unlockLogbookEntries(this.unlockedLogbookIds, [sectorPasscode.unlockLogbookId]);
+                this.unlockAndAnnounceLogbook([sectorPasscode.unlockLogbookId]);
               }
               this.playNarratorCallout('sys_ok_hack');
               this.appendLog(

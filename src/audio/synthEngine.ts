@@ -754,6 +754,47 @@ export class BuckRogersAudioEngine {
     });
   }
 
+  /** Crisp 1988 OVA telemetry decrypt chime + electric charge zap for Logbook updates. */
+  public playLogbookUpdatedSfx(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return;
+    const now = ctx.currentTime;
+    const isOpl2 = this.mode === 'opl2';
+
+    // Rising futuristic telemetry triad (E5 -> B5 -> E6)
+    const freqs = [659.25, 987.77, 1318.51];
+    freqs.forEach((freq, i) => {
+      const start = now + i * 0.065;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = isOpl2 ? 'square' : 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.015, start + 0.16);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(gain);
+      gain.connect(this.sfxBus!);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+
+    // Subtle electric spark crackle at the tail (~1.85s when card docks into button)
+    const zapStart = now + 1.85;
+    const osc2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    osc2.type = 'sawtooth';
+    osc2.frequency.setValueAtTime(1480, zapStart);
+    osc2.frequency.exponentialRampToValueAtTime(520, zapStart + 0.14);
+    g2.gain.setValueAtTime(0.001, zapStart);
+    g2.gain.linearRampToValueAtTime(0.08, zapStart + 0.01);
+    g2.gain.exponentialRampToValueAtTime(0.001, zapStart + 0.16);
+    osc2.connect(g2);
+    g2.connect(this.sfxBus);
+    osc2.start(zapStart);
+    osc2.stop(zapStart + 0.18);
+  }
+
   public isVoiceMuted(): boolean {
     return this.voiceMuted;
   }

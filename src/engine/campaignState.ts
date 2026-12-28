@@ -144,6 +144,7 @@ export interface SavedCampaignPayload {
   solarNav?: SolarNavState;
   gameClock?: GameClockState;
   unlockedLogbookIds?: number[];
+  unreadLogbookIds?: number[];
   solvedPasscodes?: string[];
   doorMutations?: DoorMutationRecord[];
   unlockedDoorZones?: string[];

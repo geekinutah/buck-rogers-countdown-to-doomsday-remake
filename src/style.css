@@ -245,3 +245,209 @@ dialog.ova-dialog.ova-dialog--bottom[open]::backdrop {
     animation: none;
   }
 }
+
+/* ============================================================================
+   1988 Anime OVA Logbook Updated Zoom-Flash -> Spin-Away + Electrified Button
+   ============================================================================ */
+.ova-logbook-flash-layer {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  max-width: min(92vw, 480px);
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.ova-logbook-flash-layer::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
+
+@keyframes ovaLogbookZoomSpin {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.14) rotate(-10deg);
+    filter: brightness(2.4) drop-shadow(0 0 36px rgba(56, 189, 248, 1));
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.12) rotate(1.5deg);
+    filter: brightness(1.4) drop-shadow(0 0 42px rgba(56, 189, 248, 0.95));
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    filter: brightness(1) drop-shadow(0 0 28px rgba(56, 189, 248, 0.8));
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.03) rotate(0deg);
+    filter: brightness(1.08) drop-shadow(0 0 34px rgba(250, 204, 21, 0.85));
+  }
+  74% {
+    opacity: 1;
+    transform: translate3d(calc(var(--lb-dx, -32vw) * 0.14), calc(var(--lb-dy, -42vh) * 0.14), 0) scale(0.9) rotate(48deg);
+    filter: brightness(1.35) drop-shadow(0 0 36px rgba(56, 189, 248, 0.95));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--lb-dx, -32vw), var(--lb-dy, -42vh), 0) scale(0.05) rotate(540deg);
+    filter: brightness(2.2) drop-shadow(0 0 40px rgba(254, 240, 138, 1));
+  }
+}
+
+@keyframes ovaLogbookReducedFade {
+  0%   { opacity: 0; }
+  14%  { opacity: 1; }
+  80%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes ovaLogbookBurstRing {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.ova-logbook-flash-card {
+  position: relative;
+  will-change: transform, opacity, filter;
+  animation: ovaLogbookReducedFade 2.0s ease-in-out forwards;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ova-logbook-flash-card {
+    animation: ovaLogbookZoomSpin 2.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+}
+
+.ova-logbook-burst-ring {
+  position: absolute;
+  inset: -14px;
+  border-radius: 1rem;
+  border: 2px solid rgba(56, 189, 248, 0.85);
+  box-shadow: 0 0 28px rgba(56, 189, 248, 0.7), inset 0 0 18px rgba(250, 204, 21, 0.45);
+  pointer-events: none;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ova-logbook-burst-ring {
+    animation: ovaLogbookBurstRing 0.65s ease-out 0.08s forwards;
+  }
+}
+
+/* Electrified LOGBOOK button (stays energized until clicked) */
+@keyframes ovaElectrifiedAura {
+  0%, 100% {
+    box-shadow:
+      0 0 8px rgba(56, 189, 248, 0.85),
+      0 0 18px rgba(34, 211, 238, 0.55),
+      inset 0 0 10px rgba(56, 189, 248, 0.35);
+    border-color: rgba(56, 189, 248, 0.95);
+  }
+  50% {
+    box-shadow:
+      0 0 12px rgba(250, 204, 21, 0.95),
+      0 0 24px rgba(56, 189, 248, 0.9),
+      0 0 36px rgba(14, 165, 233, 0.55),
+      inset 0 0 14px rgba(254, 240, 138, 0.45);
+    border-color: rgba(254, 240, 138, 0.98);
+  }
+}
+
+@keyframes ovaElectricArcFlow {
+  0%   { stroke-dashoffset: 0; opacity: 0.95; }
+  50%  { opacity: 0.65; }
+  100% { stroke-dashoffset: -140; opacity: 0.95; }
+}
+
+@keyframes ovaElectricArcFlowAlt {
+  0%   { stroke-dashoffset: 0; opacity: 0.7; }
+  50%  { opacity: 1; }
+  100% { stroke-dashoffset: 140; opacity: 0.7; }
+}
+
+@keyframes ovaLogbookImpactPop {
+  0%   { transform: scale(1); filter: brightness(1); }
+  35%  { transform: scale(1.16); filter: brightness(1.65); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+#btn-nav-logbook {
+  position: relative;
+  overflow: visible;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+#btn-nav-logbook.ova-logbook-electrified {
+  background: linear-gradient(135deg, rgba(8, 47, 73, 0.96), rgba(30, 58, 138, 0.92), rgba(14, 116, 144, 0.96));
+  color: #fef08a;
+  border-color: rgba(56, 189, 248, 0.95);
+  font-weight: 800;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.9);
+  box-shadow:
+    0 0 10px rgba(56, 189, 248, 0.85),
+    0 0 20px rgba(34, 211, 238, 0.55),
+    inset 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #btn-nav-logbook.ova-logbook-electrified {
+    animation: ovaElectrifiedAura 1.5s ease-in-out infinite;
+  }
+
+  #btn-nav-logbook.ova-logbook-impact {
+    animation: ovaLogbookImpactPop 0.48s cubic-bezier(0.22, 1, 0.36, 1), ovaElectrifiedAura 1.5s ease-in-out 0.48s infinite;
+  }
+}
+
+.ova-logbook-arcs {
+  position: absolute;
+  inset: -6px -7px;
+  width: calc(100% + 14px);
+  height: calc(100% + 12px);
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ova-logbook-arc-primary {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 22 18 10 20;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.95));
+}
+
+.ova-logbook-arc-secondary {
+  fill: none;
+  stroke: #fef08a;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 14 26 8 22;
+  filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.95));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ova-logbook-arc-primary {
+    animation: ovaElectricArcFlow 1.15s linear infinite;
+  }
+
+  .ova-logbook-arc-secondary {
+    animation: ovaElectricArcFlowAlt 1.45s linear infinite;
+  }
+}
