@@ -128,6 +128,7 @@ export interface SavedCampaignPayload {
   locationLabel: string;
   hubLocation: HubLocation;
   sectorEclKey: string;
+  activeGeoId?: number;
   x: number;
   y: number;
   facing: Direction;
@@ -649,8 +650,10 @@ export function levelUpCharacter(bundle: GameDataBundle, ch: Character): {
 }
 
 export function healSquadFull(party: Character[]): void {
-  // OG Clinics restore HP & status ONLY — ammo is never refilled for free (must be bought at shops: shop.cpp:241-331)
+  // OG Clinics (ECL1_B16/B17, ECL2_B33/B34, ECL3_B48/B50, ECL6_B99): restore all living operatives
+  // (including Comatose) to Okay + full HP, skip Dead (3), and NEVER refill weapon ammo for free.
   for (const ch of party) {
+    if (ch.status === 'Dead') continue;
     ch.hpCurrent = ch.hpMax;
     ch.negativeHp = 0;
     ch.status = 'Okay';
@@ -659,24 +662,32 @@ export function healSquadFull(party: Character[]): void {
 }
 
 export function campRestSquad(party: Character[], days = 1): { healedTotal: number; revivedCount: number } {
-  // Exact OG travel.cpp:150-161 rest(n): heals 1 HP per day for Okay members + wakes Unconscious -> Okay.
-  // Does NOT revive Dying/Comatose/Dead and NEVER refills ammo for free!
+  // Exact OG travel.cpp:150-161 rest(n): wakes Unconscious (5) -> Okay (1), heals 1 HP/day for Okay.
+  // Does NOT revive Dying/Comatose/Poisoned/Dead and NEVER refills ammo for free!
   const restDays = Math.max(1, Math.floor(days));
   let healedTotal = 0;
   let revivedCount = 0;
   for (const ch of party) {
-    if (ch.status === 'Dead' || ch.status === 'Comatose' || ch.status === 'Dying') continue;
+    if (
+      ch.status === 'Dead' ||
+      ch.status === 'Comatose' ||
+      ch.status === 'Dying' ||
+      ch.status === 'Poisoned'
+    ) {
+      continue;
+    }
     if (ch.status === 'Unconscious') {
       ch.status = 'Okay';
       ch.negativeHp = 0;
-      ch.hpCurrent = Math.max(1, ch.hpCurrent);
       revivedCount++;
     }
-    const missing = Math.max(0, ch.hpMax - ch.hpCurrent);
-    if (missing > 0) {
-      const gain = Math.min(missing, restDays);
-      ch.hpCurrent += gain;
-      healedTotal += gain;
+    if (ch.status === 'Okay') {
+      const missing = Math.max(0, ch.hpMax - ch.hpCurrent);
+      if (missing > 0) {
+        const gain = Math.min(missing, restDays);
+        ch.hpCurrent += gain;
+        healedTotal += gain;
+      }
     }
   }
   return { healedTotal, revivedCount };

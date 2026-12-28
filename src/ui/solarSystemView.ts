@@ -55,7 +55,7 @@ function getBestPartySkill(
   let best: Character | null = null;
   let bestTotal = 0;
   for (const ch of party) {
-    if (ch.status === 'Dead' || ch.status === 'Comatose' || ch.status === 'Unconscious') continue;
+    if (ch.status !== 'Okay') continue;
     const t = getSkillTotal(rules, ch, skillId);
     if (!best || t > bestTotal) {
       best = ch;

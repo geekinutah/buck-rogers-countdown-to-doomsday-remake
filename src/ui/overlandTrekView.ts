@@ -199,21 +199,16 @@ export function renderOverlandTrekHub(
   };
 
   const render = (): void => {
-    const visitedSet = new Set(state.visitedTiles);
     const standingLandmark = getLandmarkAt(state.planet, state.x, state.y);
     const activeLandmark =
       landmarks.find((lm) => lm.id === selectedLandmarkId) ?? standingLandmark ?? null;
 
-    const totalTiles = state.width * state.height;
-    const scoutPct = Math.min(100, Math.round((visitedSet.size / Math.max(1, totalTiles)) * 100));
     const travelClock = formatOverlandClock(state.hoursElapsed);
 
     const cellsHtml: string[] = [];
     for (let gy = 0; gy < state.height; gy++) {
       for (let gx = 0; gx < state.width; gx++) {
-        const key = tileKey(gx, gy);
         const isRoverHere = gx === state.x && gy === state.y;
-        const isVisited = visitedSet.has(key);
         const manhattan = Math.abs(gx - state.x) + Math.abs(gy - state.y);
         const isAdjacent = manhattan === 1;
         const lm = landmarks.find((item) => item.gx === gx && item.gy === gy) ?? null;
@@ -244,12 +239,8 @@ export function renderOverlandTrekHub(
               isRoverHere
                 ? 'bg-sky-400/20 border-sky-300/75'
                 : isAdjacent
-                ? isVisited
-                  ? 'bg-amber-300/5 hover:bg-amber-400/25 hover:border-amber-300/80'
-                  : 'bg-slate-950/30 hover:bg-amber-400/25 hover:border-amber-300/80'
-                : isVisited
-                ? 'bg-transparent hover:bg-sky-400/10'
-                : 'bg-slate-950/40 hover:bg-slate-950/20'
+                ? 'bg-amber-300/5 hover:bg-amber-400/25 hover:border-amber-300/80'
+                : 'bg-transparent hover:bg-sky-400/10'
             }"
           >
             ${
@@ -403,7 +394,6 @@ export function renderOverlandTrekHub(
       : `
         <div class="rounded-lg bg-slate-900/80 border border-slate-800 px-3 py-2 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
           <span>Click any adjacent tile or use <strong class="text-amber-300">N/S/E/W</strong> to trek overland, or click a landmark pin to <strong class="text-sky-300">Trek Toward</strong> / <strong class="text-sky-300">Fast Deploy</strong>.</span>
-          <span class="text-[10px] text-slate-400">Surveyed: ${scoutPct}% (${visitedSet.size}/${totalTiles})</span>
         </div>
       `;
 
@@ -478,7 +468,7 @@ export function renderOverlandTrekHub(
 
           <!-- Corner Compass / Telemetry Watermark -->
           <div aria-hidden="true" class="pointer-events-none absolute top-2 left-2 z-30 px-2 py-0.5 rounded bg-slate-950/80 border border-slate-700/80 text-[9px] text-amber-300/90 tracking-widest">
-            12×8 TACTICAL GRID • ${scoutPct}% SURVEYED • STEPS ${state.stepsTaken}
+            12×8 TACTICAL GRID • STEPS ${state.stepsTaken}
           </div>
         </div>
 

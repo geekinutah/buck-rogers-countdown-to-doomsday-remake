@@ -1,7 +1,7 @@
 import type { Character, GameDataBundle, ItemTemplate } from '../engine/types';
 import { hdAssetUrl } from '../engine/assetUrl';
 import { divvyCredits, toggleReadyItem } from '../engine/rulesEngine';
-import { buyAmmoClipForWeapon, getLocationShopCatalog } from '../engine/logbookAndWorld';
+import { getLocationShopCatalog } from '../engine/logbookAndWorld';
 import {
   type CampaignFlags,
   canCharacterLevelUp,
@@ -374,8 +374,8 @@ export function renderSalvationStationHub(
 
     mount.querySelector('#hub-heal')?.addEventListener('click', () => {
       healSquadFull(party);
-      cb.onLog('Salvation Med-Bay: All squad members healed to full HP & ammo resupplied!', 'victory');
-      cb.onToast('MED-BAY: Full squad restored to 100% HP & ammo resupplied!');
+      cb.onLog('Salvation Med-Bay: All living squad members healed to full HP & status restored!', 'victory');
+      cb.onToast('MED-BAY: Living squad restored to 100% HP!');
       cb.onRefreshHud();
       render();
     });
@@ -474,34 +474,9 @@ export function renderSalvationStationHub(
         const sup = supplies[Number(btn.dataset.buySup)];
         if (!sup || buyer.credits < sup.price || buyer.inventory.length >= 16) return;
         buyer.credits -= sup.price;
-        if (sup.id === 'supply_universal_ammo') {
-          let totalPurchased = 0;
-          let totalCost = 0;
-          // Use authentic shop.cpp clip/fill rules on every clip-fed weapon carried by buyer
-          buyer.credits += sup.price; // refund flat price so buyAmmoClipForWeapon charges exact clip cost
-          for (let wi = 0; wi < buyer.inventory.length; wi++) {
-            const clipRes = buyAmmoClipForWeapon(buyer, wi, bundle.items, false);
-            if (clipRes && clipRes.purchased > 0) {
-              totalPurchased += clipRes.purchased;
-              totalCost += clipRes.cost;
-            }
-          }
-          if (totalPurchased === 0) {
-            buyer.credits = Math.max(0, buyer.credits - sup.price);
-            for (const it of buyer.inventory) {
-              if (it.ammoClip) it.quantity = Math.max(100, it.quantity + 60);
-            }
-            cb.onLog(`${buyer.name} replenished weapon ammunition (${sup.price} CR).`, 'victory');
-            cb.onToast(`Ammo packs loaded for ${buyer.name}!`);
-          } else {
-            cb.onLog(`${buyer.name} loaded +${totalPurchased} rounds of weapon clips (${totalCost} CR).`, 'victory');
-            cb.onToast(`Loaded +${totalPurchased} rounds (${totalCost} CR) for ${buyer.name}!`);
-          }
-        } else {
-          buyer.inventory.push({ ...sup.item, readied: false });
-          cb.onLog(`${buyer.name} purchased ${sup.name} (${sup.price} CR).`, 'victory');
-          cb.onToast(`Added ${sup.name} to ${buyer.name}'s pack!`);
-        }
+        buyer.inventory.push({ ...sup.item, readied: false });
+        cb.onLog(`${buyer.name} purchased ${sup.name} (${sup.price} CR).`, 'victory');
+        cb.onToast(`Added ${sup.name} to ${buyer.name}'s pack!`);
         cb.onRefreshHud();
         render();
       });

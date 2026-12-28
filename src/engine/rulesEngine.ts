@@ -152,7 +152,7 @@ export function partySkillCheck(
   let bestChar: Character | null = null;
   let bestRes: ReturnType<typeof evaluateSkillCheck> | null = null;
   for (const ch of party) {
-    if (ch.status === 'Dead' || ch.status === 'Comatose' || ch.status === 'Unconscious') continue;
+    if (ch.status !== 'Okay') continue;
     const total = getSkillTotal(rules, ch, skillId);
     const res = evaluateSkillCheck(total, difficulty);
     if (!bestRes || res.margin > bestRes.margin) {

@@ -35,9 +35,11 @@ import {
   createInitialDerelictShipState,
   DERELICT_AIRSHAFT_DECKS,
   type DerelictShipState,
+  getDerelictDeckForCell,
   getDerelictDeckLabel,
   inferDerelictDeckFromCoords,
   isDerelictManagedEvent,
+  isDerelictSector,
 } from './engine/derelictShipRuntime';
 import {
   advanceCombatTurn,
@@ -51,7 +53,10 @@ import {
   fleeCombatant,
   getActiveDebuffBadges,
   getAdjacentHealTargets,
+  getAdjacentIntimidateTargets,
   getCombatantAt,
+  getCombatantCallsignMap,
+  getConsumableValidTargets,
   getGrenadeInventoryCount,
   getReachableCells,
   getReadiedWeapon,
@@ -70,6 +75,7 @@ import {
   previewAttack,
   runPostCombatMedicalPhase,
   runUnitAiTurn,
+  switchCombatWeapon,
   type TargetPreview,
   throwGrenadeArea,
   toggleCombatJetpack,
@@ -103,8 +109,12 @@ import {
   sealDoorOneWay,
 } from './engine/eclDoorEvents';
 import { BuckRogersAudioEngine } from './audio/synthEngine';
-import { Corridor3DRenderer } from './render/corridor3dRenderer';
+import { Corridor3DRenderer, type CorridorCountdownBanner } from './render/corridor3dRenderer';
 import { renderTacticalMinimap } from './render/minimapRenderer';
+import {
+  getActiveRegionId,
+  getSectorFloorPartition,
+} from './engine/sectorFloorMaps';
 import { IsometricCombatRenderer } from './render/isometricCombatRenderer';
 import { SpaceCombatRenderer } from './render/spaceCombatRenderer';
 import { CutscenePlayer } from './cutscenes/cutscenePlayer';
@@ -256,6 +266,7 @@ class BuckRogersRemakeApp {
   private lastCombatMonsters: MonsterRecord[] = [];
   private spaceCombat: SpaceCombatState | null = null;
   private selectedEnemyUid: string | null = null;
+  private hoveredCombatUnitUid: string | null = null;
   private hoverIsoCell: { gx: number; gy: number } | null = null;
   private isoPointerDown = false;
   private isoDragging = false;
@@ -265,10 +276,21 @@ class BuckRogersRemakeApp {
   private isoLastX = 0;
   private isoLastY = 0;
   private grenadeMode: GrenadeKind | null = null;
+  private combatTargetMode: {
+    kind: 'medic' | 'use' | 'intimidate';
+    invIndex?: number;
+    itemLabel?: string;
+  } | null = null;
+  private selectedCombatConsumableInvIdx: number | null = null;
   private autoQuickCombat = false;
+  private preCombatPartySnapshot = new Map<
+    string,
+    { status: Character['status']; hpCurrent: number; negativeHp: number }
+  >();
   private combatAiTimer: number | null = null;
   private fullMapDialog: HTMLDialogElement | null = null;
   private fullMapCanvas: HTMLCanvasElement | null = null;
+  private fullMapViewDeck: number | null = null;
   private encounterTimers: number[] = [];
   private encounterRevealLocked = false;
   private ecl1BriefingPlayed = false;
@@ -316,6 +338,7 @@ class BuckRogersRemakeApp {
   private pendingOrbitalLaunchToSalvation = false;
   private coreReactorCountdown: number | null = null;
   private psycheCountdown: number | null = null;
+  private vmActiveCountdown: CorridorCountdownBanner | null = null;
   private cancelActiveEscortMarch: (() => void) | null = null;
 
   private root = document.querySelector<HTMLElement>('#app')!;
@@ -494,6 +517,19 @@ class BuckRogersRemakeApp {
 
   private setupGlobalKeys(): void {
     window.addEventListener('keydown', (e) => {
+      // Do not hijack keyboard navigation when user is interacting with a form control (e.g. weapon/consumable <select>)
+      const targetEl = e.target;
+      if (
+        targetEl instanceof HTMLSelectElement ||
+        targetEl instanceof HTMLInputElement ||
+        targetEl instanceof HTMLTextAreaElement
+      ) {
+        if (e.key === 'Escape') {
+          targetEl.blur();
+        }
+        return;
+      }
+
       // Real-time F9 hotkey toggle: [1990 Authentic OPL2] <-> [25th-Century Synth Remaster]
       if (e.key === 'F9') {
         e.preventDefault();
@@ -599,9 +635,22 @@ class BuckRogersRemakeApp {
           this.centerIsoCameraOnActive(true);
           return;
         }
-        if (e.key === 'Escape' && this.grenadeMode) {
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          this.isoRenderer?.adjustZoom(0.15);
+          this.updateIsoZoomLabel();
+          return;
+        }
+        if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          this.isoRenderer?.adjustZoom(-0.15);
+          this.updateIsoZoomLabel();
+          return;
+        }
+        if (e.key === 'Escape' && (this.grenadeMode || this.combatTargetMode)) {
           e.preventDefault();
           this.grenadeMode = null;
+          this.combatTargetMode = null;
           this.refreshHud();
           return;
         }
@@ -894,6 +943,7 @@ class BuckRogersRemakeApp {
     this.ecl1BriefingPlayed = false;
     this.salvationBriefingPlayed = false;
     this.derelictState = createInitialDerelictShipState();
+    this.fullMapViewDeck = null;
     this.activeBoardingContext = null;
     this.shipBoardingState = null;
     this.cancelActiveEscortMarch?.();
@@ -906,6 +956,7 @@ class BuckRogersRemakeApp {
     this.eclVmActivePictureKey = null;
     this.coreReactorCountdown = null;
     this.psycheCountdown = null;
+    this.vmActiveCountdown = null;
     this.initOrSyncEclVm(1, 16);
     this.combat = null;
     this.spaceCombat = null;
@@ -1470,23 +1521,33 @@ class BuckRogersRemakeApp {
         <div class="lg:col-span-8 relative bg-slate-950 min-h-0 flex flex-col overflow-hidden">
           <div id="pixi-host" class="relative flex-1 min-h-0 overflow-hidden ova-scanlines">
             <div id="hub-overlay-mount" class="hidden absolute inset-0 z-20"></div>
+            <div id="iso-zoom-controls" class="hidden absolute bottom-2 right-2 z-10 flex items-center gap-1 rounded-md bg-slate-950/90 border border-sky-400/50 p-1 text-[11px] font-mono shadow-lg">
+              <button id="iso-zoom-out" type="button" title="Zoom Out [-]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-200 font-bold cursor-pointer">−</button>
+              <button id="iso-zoom-reset" type="button" title="Reset Zoom to 100%" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-amber-200 font-bold min-w-[42px] text-center cursor-pointer">100%</button>
+              <button id="iso-zoom-in" type="button" title="Zoom In [+]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-200 font-bold cursor-pointer">+</button>
+              <button id="iso-zoom-fit" type="button" title="Fit Active Battlefield to View" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-bold cursor-pointer">FIT</button>
+              <button id="iso-zoom-center" type="button" title="Center on Active Operative [C]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold cursor-pointer">⌖</button>
+            </div>
           </div>
           <!-- Mode Action Bar -->
           <div id="mode-controls" class="shrink-0 bg-slate-900/95 border-t border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"></div>
         </div>
 
-        <!-- Right HUD: Minimap + Party Roster + Combat/Event Log -->
+        <!-- Right HUD: Minimap / Combat Tracker + Party Roster + Combat/Event Log -->
         <aside class="lg:col-span-4 bg-slate-900/90 border-l border-slate-800 p-3 flex flex-col gap-2.5 min-h-0 overflow-y-auto">
           <div class="flex items-start gap-3">
-            <div class="shrink-0">
+            <div id="hud-radar-block" class="shrink-0">
               <div class="flex items-center justify-between text-[10px] font-mono text-sky-300 mb-1">
                 <span>2D RADAR</span>
                 <button id="btn-full-map" type="button" class="text-amber-300 hover:underline cursor-pointer">[TAB]</button>
               </div>
               <canvas id="hud-minimap" width="416" height="416" class="w-[208px] h-[208px] rounded border border-sky-400/50 bg-slate-950 block"></canvas>
             </div>
-            <div id="mode-telemetry" class="flex-1 text-xs font-mono space-y-1.5"></div>
+            <div id="mode-telemetry" class="flex-1 text-xs font-mono space-y-1.5 min-w-0"></div>
           </div>
+
+          <!-- ISO Combat Initiative & Hostiles Tracker (replaces 2D Radar during combat_iso) -->
+          <div id="hud-combat-tracker" class="hidden space-y-2"></div>
 
           <!-- 6-Person Party Roster Strip -->
           <div class="space-y-1.5">
@@ -1514,12 +1575,13 @@ class BuckRogersRemakeApp {
       this.fullMapDialog.setAttribute('aria-labelledby', 'full-map-title');
       this.fullMapDialog.innerHTML = `
         <div class="bg-slate-950 border-2 border-sky-400/80 rounded-xl p-4 w-[min(92vw,680px)] text-slate-100">
-          <div class="flex items-center justify-between mb-3">
+          <div class="flex items-center justify-between mb-2">
             <h1 id="full-map-title" class="text-sm font-mono font-bold text-amber-300 uppercase">FULL-SCREEN TACTICAL MAP (MODE 2)</h1>
             <form method="dialog">
               <button value="close" autofocus class="px-3 py-1 rounded bg-slate-800 border border-sky-400/50 text-xs font-mono cursor-pointer">CLOSE [TAB / ESC]</button>
             </form>
           </div>
+          <div id="full-map-deck-bar" class="hidden mb-2.5 flex flex-wrap items-center gap-1 font-mono text-[11px]"></div>
           <canvas id="fullscreen-map-canvas" width="600" height="600" class="w-full h-auto rounded border border-sky-400/40 block"></canvas>
           <div class="mt-2 flex justify-between text-[11px] font-mono text-slate-400">
             <span>CYAN = Open Door • AMBER = 1-Way • RED = Locked/Sealed • YELLOW ARROW = Facing</span>
@@ -1527,6 +1589,24 @@ class BuckRogersRemakeApp {
           </div>
         </div>
       `;
+      this.fullMapDialog.addEventListener('keydown', (ev) => {
+        const part = this.getActiveFloorPartition();
+        if (!part || part.regions.length === 0) return;
+        const activeReg = this.getCurrentFloorRegionId();
+        const curReg = this.fullMapViewDeck ?? activeReg;
+        const curIdx = Math.max(0, part.regions.findIndex((r) => r.id === curReg));
+        if (ev.key === '[' || ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          const nextIdx = Math.max(0, curIdx - 1);
+          this.fullMapViewDeck = part.regions[nextIdx].id;
+          this.renderFullscreenMapModal();
+        } else if (ev.key === ']' || ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          const nextIdx = Math.min(part.regions.length - 1, curIdx + 1);
+          this.fullMapViewDeck = part.regions[nextIdx].id;
+          this.renderFullscreenMapModal();
+        }
+      });
       document.body.appendChild(this.fullMapDialog);
       this.fullMapCanvas = this.fullMapDialog.querySelector('#fullscreen-map-canvas');
     }
@@ -1614,9 +1694,32 @@ class BuckRogersRemakeApp {
         if (this.mode !== 'combat_iso' || !this.isoRenderer) return;
         ev.preventDefault();
         this.isoRenderer.adjustZoom(ev.deltaY < 0 ? 0.1 : -0.1);
+        this.updateIsoZoomLabel();
       },
       { passive: false }
     );
+
+    this.root.querySelector('#iso-zoom-out')?.addEventListener('click', () => {
+      this.isoRenderer?.adjustZoom(-0.15);
+      this.updateIsoZoomLabel();
+    });
+    this.root.querySelector('#iso-zoom-in')?.addEventListener('click', () => {
+      this.isoRenderer?.adjustZoom(0.15);
+      this.updateIsoZoomLabel();
+    });
+    this.root.querySelector('#iso-zoom-reset')?.addEventListener('click', () => {
+      this.isoRenderer?.setZoom(1.0);
+      this.updateIsoZoomLabel();
+    });
+    this.root.querySelector('#iso-zoom-fit')?.addEventListener('click', () => {
+      if (this.combat) {
+        this.isoRenderer?.fitArenaToView(this.combat);
+        this.updateIsoZoomLabel();
+      }
+    });
+    this.root.querySelector('#iso-zoom-center')?.addEventListener('click', () => {
+      this.centerIsoCameraOnActive(true);
+    });
 
     app.ticker.add((ticker) => {
       const dt = ticker.deltaMS;
@@ -2500,6 +2603,8 @@ class BuckRogersRemakeApp {
       mount.innerHTML = '';
     }
     this.exploration = loadSector(this.bundle, eclKey, this.doorMutations);
+    this.fullMapViewDeck = null;
+    this.audio.preloadDynamicNumberClips();
     const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
     if (sel) sel.value = eclKey;
     this.audio.setVacuumMode(this.exploration.sector.isZeroG);
@@ -2515,7 +2620,6 @@ class BuckRogersRemakeApp {
     }
 
     this.switchMode('explore_3d');
-    this.saveToSlot(0, true);
     this.eclVmBusy = false;
     this.pendingEclVmCombat = false;
     this.pendingEclVmSpaceCombat = false;
@@ -2537,19 +2641,24 @@ class BuckRogersRemakeApp {
         if (eclKey === 'ECL1_B16' && !this.ecl1BriefingPlayed) {
           vm.eclFile = 1;
           vm.loadBlock(16, true);
+          vm.clearTransientBuffers();
           vm.setPosition(this.exploration.x, this.exploration.y, this.exploration.facing);
+          this.saveToSlot(0, true);
           this.refreshHud();
           return;
         }
         // Enter the real 1990 ECL bytecode block natively!
         const y = vm.enterBlock(this.exploration.sector.dataSet, this.exploration.sector.blockId);
-        if (eclKey === 'ECL6_B98') {
-          this.coreReactorCountdown = vm.getVar0(0x4ccc) || 42;
-        }
+        this.syncVmCountdownState(vm);
         this.handleLiveEclVmYield(y);
+        if (y.kind !== 'idle') {
+          this.saveToSlot(0, true);
+        }
         return;
       }
     }
+
+    this.saveToSlot(0, true);
 
     if (eclKey === 'ECL2_B32') {
       this.derelictState.deck = inferDerelictDeckFromCoords(this.exploration.x, this.exploration.y, 2);
@@ -2612,6 +2721,7 @@ class BuckRogersRemakeApp {
       if (this.eclVm.blockId !== blockId || this.eclVm.eclFile !== dataSet) {
         this.eclVm.eclFile = dataSet;
         this.eclVm.loadBlock(blockId, true);
+        this.eclVm.clearTransientBuffers();
       }
       if (this.exploration) {
         this.eclVm.setPosition(this.exploration.x, this.exploration.y, this.exploration.facing);
@@ -2698,6 +2808,7 @@ class BuckRogersRemakeApp {
           if (this.exploration && prevKey !== nextKey) {
             const loaded = loadSector(this.bundle, nextKey, this.doorMutations);
             this.exploration = loaded;
+            this.fullMapViewDeck = null;
             const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
             if (sel) sel.value = nextKey;
             this.audio.setVacuumMode(loaded.sector.isZeroG);
@@ -2713,7 +2824,13 @@ class BuckRogersRemakeApp {
         }
         case 'load_geo': {
           if (vm.activeGeo && this.exploration) {
+            const oldGeoId = this.exploration.activeGeoId ?? this.exploration.sector.geoId;
+            const newGeoId = Number(eff.data.geoId ?? vm.geoId);
             this.exploration.geo = vm.activeGeo;
+            this.exploration.activeGeoId = newGeoId;
+            if (oldGeoId !== newGeoId) {
+              this.fullMapViewDeck = null;
+            }
           }
           break;
         }
@@ -2965,33 +3082,33 @@ class BuckRogersRemakeApp {
       return;
     }
 
-    // Live-sync active GEO map, sector coords, facing & authentic OG countdown vars into 3D renderer & HUD
+    // Live-sync active GEO map, wallset ID, sector coords, facing & authentic OG countdown vars into 3D renderer & HUD
     if (vm.activeGeo && this.exploration && this.exploration.geo !== vm.activeGeo) {
       this.exploration.geo = vm.activeGeo;
+      this.exploration.activeGeoId = vm.geoId;
     }
     if (this.exploration) {
+      this.exploration.activeWallDefId = vm.wallDefId;
       this.exploration.x = Math.max(0, Math.min(15, vm.x));
       this.exploration.y = Math.max(0, Math.min(15, vm.y));
       this.exploration.facing = vm.getDirection();
       markVisibleExplored(this.exploration);
 
-      // Sync authentic OG countdown variables straight out of EclVm memory!
-      if (vm.eclKey === 'ECL6_B98') {
-        const c = vm.getVar0(0x4ccc);
-        if (c > 0) this.coreReactorCountdown = c;
-      } else if (vm.eclKey === 'ECL2_B32' || vm.eclKey === 'ECL2_B33') {
-        this.derelictState.deck = inferDerelictDeckFromCoords(
-          this.exploration.x,
-          this.exploration.y,
-          this.derelictState.deck
-        );
+      // Sync all 6 authentic OG countdown timers & multi-deck state straight out of EclVm memory!
+      this.syncVmCountdownState(vm);
+      if (isDerelictSector(vm.eclKey)) {
+        const vmDeck = vm.getVar0(0x4c4a);
+        this.derelictState.deck =
+          vmDeck >= 0 && vmDeck <= 10
+            ? vmDeck
+            : getDerelictDeckForCell(this.exploration.x, this.exploration.y);
       }
       this.refreshHud();
     }
 
     const buildNumberClips = (rawNum: number, segStart = 0): VoiceClipRef[] => {
       const n = Math.floor(Math.abs(rawNum));
-      if (!Number.isFinite(n) || n > 9999) return [];
+      if (!Number.isFinite(n) || n > 999999) return [];
       const parts: number[] = [];
       const pushNum = (val: number) => {
         if (val <= 20) {
@@ -3006,7 +3123,8 @@ class BuckRogersRemakeApp {
           const rem = val % 100;
           if (rem > 0) pushNum(rem);
         } else {
-          parts.push(Math.floor(val / 1000), 1000);
+          pushNum(Math.floor(val / 1000));
+          parts.push(1000);
           const rem = val % 1000;
           if (rem > 0) pushNum(rem);
         }
@@ -3026,6 +3144,7 @@ class BuckRogersRemakeApp {
       eclKey: string;
       addrHex: string;
       text: string;
+      rawLastText: string;
       hasDynamicFragment: boolean;
       merged: boolean;
       newlineAfter: boolean;
@@ -3037,19 +3156,30 @@ class BuckRogersRemakeApp {
         this.bundle.voiceManifest?.lines?.[chunk.lineId]?.clips?.length
       );
       const prevEndedSentence = Boolean(prev && /[.!?]["']?$/.test(prev.text.trimEnd()));
-      const shouldKeepSeparate = Boolean(prev && chunkHasOwnVoice && prevEndedSentence);
+      const shouldKeepSeparate = Boolean(
+        prev &&
+          chunkHasOwnVoice &&
+          (prevEndedSentence || prev.newlineAfter)
+      );
       if (!chunk.clear && prev && !shouldKeepSeparate) {
         const cleanChunk = prev.newlineAfter ? chunk.text.trim() : chunk.text.replace(/^\s{2,}/, ' ');
         if (prev.newlineAfter) {
           prev.text = `${prev.text.trimEnd()}\n${cleanChunk}`;
         } else {
+          const prevHadTrailingSpace = /\s$/.test(prev.rawLastText);
+          const curHasLeadingSpace = /^\s/.test(chunk.text);
+          const joiningNumber =
+            (!chunk.isLiteral && /^\d/.test(cleanChunk.trim())) ||
+            (/\d$/.test(prev.text) && /^[A-Za-z]/.test(cleanChunk.trim()));
           const needsSpace =
             prev.text.length > 0 &&
-            !/[\s'"]$/.test(prev.text) &&
             cleanChunk.length > 0 &&
-            !/^[\s.,!?;:'")]/.test(cleanChunk);
-          prev.text = `${prev.text}${needsSpace ? ' ' : ''}${cleanChunk}`;
+            !/^[\s.,!?;:'")]/.test(cleanChunk) &&
+            !/[\s'"]$/.test(prev.text) &&
+            (prevHadTrailingSpace || curHasLeadingSpace || joiningNumber);
+          prev.text = `${prev.text}${needsSpace ? ' ' : ''}${cleanChunk.replace(/^\s+/, '')}`;
         }
+        prev.rawLastText = chunk.text;
         prev.newlineAfter = Boolean(chunk.newlineAfter);
         prev.merged = true;
         if (!chunk.isLiteral) prev.hasDynamicFragment = true;
@@ -3060,6 +3190,7 @@ class BuckRogersRemakeApp {
           eclKey: chunk.eclKey,
           addrHex: chunk.addrHex,
           text: chunk.text.trim(),
+          rawLastText: chunk.text,
           hasDynamicFragment: !chunk.isLiteral,
           merged: false,
           newlineAfter: Boolean(chunk.newlineAfter),
@@ -3076,8 +3207,9 @@ class BuckRogersRemakeApp {
         let usedNumberClip = false;
         for (const ch of entry.chunks) {
           const trimmed = ch.text.trim();
-          if (!ch.isLiteral && /^\d+$/.test(trimmed)) {
-            const numClips = buildNumberClips(parseInt(trimmed, 10), stitched.length);
+          const numMatch = !ch.isLiteral ? trimmed.match(/^-?\d+/) : null;
+          if (numMatch) {
+            const numClips = buildNumberClips(parseInt(numMatch[0], 10), stitched.length);
             if (numClips.length > 0) {
               stitched.push(...numClips);
               usedNumberClip = true;
@@ -3105,7 +3237,7 @@ class BuckRogersRemakeApp {
             ...existing,
             id: textExtended ? `${entry.lineId}__merged` : existing.id,
             text: entry.text,
-            ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 55 } : {}),
+            ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 0 } : {}),
           };
         }
         return existing;
@@ -3128,7 +3260,7 @@ class BuckRogersRemakeApp {
         voice: 'narrator' as const,
         confidence: 'high' as const,
         evidence: 'ecl_vm_live',
-        ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 55 } : {}),
+        ...(dynamicClips ? { dynamicClips, dynamicPauseMs: 0 } : {}),
       };
     });
 
@@ -5295,6 +5427,7 @@ class BuckRogersRemakeApp {
       locationLabel: this.getCurrentLocationLabel(),
       hubLocation: this.hubLocation,
       sectorEclKey: this.exploration.sector.eclKey,
+      activeGeoId: this.exploration.activeGeoId ?? this.exploration.sector.geoId,
       x: this.exploration.x,
       y: this.exploration.y,
       facing: this.exploration.facing,
@@ -5395,12 +5528,54 @@ class BuckRogersRemakeApp {
     this.exploration.y = saved.y;
     this.exploration.facing = saved.facing;
     this.exploration.stepCount = saved.stepCount;
-    this.exploration.explored = new Set(saved.explored);
-    this.exploration.triggeredEvents = new Set(saved.triggeredEvents);
-    markVisibleExplored(this.exploration);
+    this.exploration.triggeredEvents = new Set(
+      Array.isArray(saved.triggeredEvents) ? saved.triggeredEvents : []
+    );
+
     const vm = this.initOrSyncEclVm(this.exploration.sector.dataSet, this.exploration.sector.blockId);
     if (vm && saved.eclVmSnapshot) {
       vm.deserialize(saved.eclVmSnapshot);
+    }
+    if (vm) {
+      vm.clearTransientBuffers();
+    }
+
+    // Sync active GEO map & wallset ID from deserialized VM (or saved activeGeoId) BEFORE restoring explored map
+    const resolvedGeoId =
+      vm && vm.activeGeo && vm.geoId >= 0 && vm.geoId !== 127 && vm.geoId !== 255
+        ? vm.geoId
+        : typeof saved.activeGeoId === 'number' &&
+          saved.activeGeoId >= 0 &&
+          saved.activeGeoId !== 127 &&
+          saved.activeGeoId !== 255
+        ? saved.activeGeoId
+        : this.exploration.sector.geoId;
+    if (vm && vm.activeGeo && vm.geoId === resolvedGeoId) {
+      this.exploration.geo = vm.activeGeo;
+      this.exploration.activeGeoId = vm.geoId;
+      this.exploration.activeWallDefId = vm.wallDefId;
+    } else if (resolvedGeoId !== this.exploration.sector.geoId) {
+      const dsKey = `dataset_${this.exploration.sector.dataSet}`;
+      const rawGeo = this.bundle.maps[dsKey]?.geoBlocks?.[String(resolvedGeoId)];
+      if (rawGeo) {
+        this.exploration.geo = rawGeo;
+        this.exploration.activeGeoId = resolvedGeoId;
+      }
+    }
+
+    this.exploration.explored = new Set(
+      Array.isArray(saved.explored) ? saved.explored : []
+    );
+
+    // Sync multi-floor / derelict deck, search mode & active countdown state immediately on load
+    this.fullMapViewDeck = null;
+    this.derelictState = createInitialDerelictShipState();
+    if (isDerelictSector(this.exploration.sector.eclKey)) {
+      this.derelictState.deck = getDerelictDeckForCell(this.exploration.x, this.exploration.y);
+    }
+    this.searchMode = vm ? vm.isSearchMode() : false;
+    if (vm) {
+      this.syncVmCountdownState(vm);
     }
 
     // Restore full mid-combat isometric battlefield state when loading a save made during ISO combat
@@ -5605,6 +5780,12 @@ class BuckRogersRemakeApp {
         ? []
         : this.getSectorDefaultMonsters();
     this.lastCombatMonsters = roster;
+    this.preCombatPartySnapshot = new Map(
+      this.party.map((ch) => [
+        ch.uid,
+        { status: ch.status, hpCurrent: ch.hpCurrent, negativeHp: ch.negativeHp },
+      ])
+    );
     const isZeroG = contextOpts?.forceZeroG ?? this.exploration.sector.isZeroG;
     this.combat = createCombatEncounter(
       this.bundle.rules,
@@ -5720,22 +5901,160 @@ class BuckRogersRemakeApp {
     }
   }
 
+  private syncVmCountdownState(vm: EclVm): void {
+    const k = vm.eclKey;
+    if (k === 'ECL2_B32' || k === 'ECL2_B33') {
+      const armed = (vm.getVar0(0x4c52) & 8) !== 0;
+      const steps = vm.getVar0(0x4c54);
+      this.derelictState.destructArmed = armed;
+      if (armed && steps > 0) {
+        this.derelictState.destructStepsLeft = steps;
+        this.vmActiveCountdown = { label: '⏱ SELF-DESTRUCT', steps, urgent: steps <= 10 };
+        return;
+      }
+    } else if (k === 'ECL2_B35') {
+      const armed = (vm.getVar0(0x4c59) & 8) !== 0;
+      const steps = vm.getVar0(0x4c5a);
+      this.psycheCountdown = armed && steps > 0 ? steps : null;
+      if (armed && steps > 0) {
+        this.vmActiveCountdown = { label: '💥 ASTEROID BLAST', steps, urgent: steps <= 10 };
+        return;
+      }
+    } else if (k === 'ECL3_B50') {
+      const steps = vm.getVar0(0x4c14);
+      if (steps > 0) {
+        this.vmActiveCountdown = { label: '⏱ TIMER ALERT', steps, urgent: steps <= 2 };
+        return;
+      }
+    } else if (k === 'ECL6_B97' || k === 'ECL6_B98') {
+      const primaryArmed = vm.getVar0(0x4cce) !== 1 && vm.getVar0(0x4cd2) !== 0;
+      const primarySteps = vm.getVar0(0x4ccc);
+      if (k === 'ECL6_B98' && vm.getVar0(0x4ccd) !== 0 && vm.getVar0(0x4ccf) > 0) {
+        const secSteps = vm.getVar0(0x4ccf);
+        this.coreReactorCountdown = secSteps;
+        this.vmActiveCountdown = { label: '☢ CORE BREACH', steps: secSteps, urgent: secSteps <= 10 };
+        return;
+      }
+      if (primaryArmed && primarySteps > 0) {
+        this.coreReactorCountdown = primarySteps;
+        this.vmActiveCountdown = { label: '☢ CORE COUNTDOWN', steps: primarySteps, urgent: primarySteps <= 10 };
+        return;
+      }
+      this.coreReactorCountdown = null;
+    }
+    this.vmActiveCountdown = null;
+  }
+
+  private getActiveFloorPartition() {
+    if (!this.exploration) return null;
+    const geoId = this.exploration.activeGeoId ?? this.exploration.sector.geoId;
+    return getSectorFloorPartition(this.exploration.sector.eclKey, this.exploration.geo, geoId);
+  }
+
+  private getCurrentFloorRegionId(): number {
+    if (!this.exploration) return 0;
+    const eclKey = this.exploration.sector.eclKey;
+    const geoId = this.exploration.activeGeoId ?? this.exploration.sector.geoId;
+    return getActiveRegionId(
+      eclKey,
+      this.exploration.geo,
+      this.exploration.x,
+      this.exploration.y,
+      geoId,
+      isDerelictSector(eclKey) ? this.derelictState.deck : undefined
+    );
+  }
+
+  private getActiveFloorBannerLabel(): string | undefined {
+    const eclKey = this.exploration?.sector?.eclKey;
+    if (!eclKey) return undefined;
+    const part = this.getActiveFloorPartition();
+    if (!part) return undefined;
+    const activeReg = this.getCurrentFloorRegionId();
+    const meta = part.getRegionMeta(activeReg);
+    if (eclKey === 'ECL3_B50' && this.eclVm) {
+      const lv = this.eclVm.getVar0(0x4c12);
+      if (lv >= 1 && lv <= 15) {
+        const gid = this.exploration.activeGeoId ?? this.eclVm.geoId ?? 50;
+        return `LEVEL ${lv} // ${meta.shortLabel} (GEO ${gid})`;
+      }
+    }
+    return meta.label;
+  }
+
+  private renderFullscreenMapModal(): void {
+    if (!this.fullMapDialog || !this.fullMapCanvas) return;
+    const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
+    const devOn = this.dialogueOverlay.isDevDebug();
+    const geoId = this.exploration.activeGeoId ?? this.exploration.sector.geoId;
+    const part = this.getActiveFloorPartition();
+    const activeReg = this.getCurrentFloorRegionId();
+    const viewReg = part ? (this.fullMapViewDeck ?? activeReg) : 0;
+
+    renderTacticalMinimap(
+      this.fullMapCanvas,
+      this.exploration,
+      true,
+      objCleared,
+      devOn,
+      part
+        ? {
+            activeRegion: activeReg,
+            viewRegion: viewReg,
+            geoId,
+            activeBannerLabel: this.getActiveFloorBannerLabel(),
+          }
+        : undefined
+    );
+
+    const deckBar = this.fullMapDialog.querySelector<HTMLElement>('#full-map-deck-bar');
+    if (deckBar) {
+      if (!part) {
+        deckBar.classList.add('hidden');
+        deckBar.innerHTML = '';
+      } else {
+        deckBar.classList.remove('hidden');
+        deckBar.innerHTML =
+          `<span class="text-slate-400 mr-1">${part.groupTitle}</span>` +
+          part.regions
+            .map((reg) => {
+              const isCurrent = reg.id === activeReg;
+              const isSelected = reg.id === viewReg;
+              const cls = isSelected
+                ? 'bg-amber-400 text-slate-950 border-amber-300 font-bold'
+                : isCurrent
+                ? 'bg-amber-500/20 text-amber-200 border-amber-400/70 font-bold'
+                : 'bg-slate-800 hover:bg-slate-700 text-sky-200 border-sky-500/40';
+              return `<button type="button" data-deck-tab="${reg.id}" title="${reg.label}" class="px-2 py-0.5 rounded border cursor-pointer transition ${cls}">${reg.shortLabel}${
+                isCurrent ? '★' : ''
+              }</button>`;
+            })
+            .join('');
+        deckBar.querySelectorAll<HTMLButtonElement>('[data-deck-tab]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this.fullMapViewDeck = Number(btn.dataset.deckTab ?? activeReg);
+            this.renderFullscreenMapModal();
+          });
+        });
+      }
+    }
+
+    const lbl = this.fullMapDialog.querySelector('#full-map-sector');
+    if (lbl) {
+      lbl.textContent = part
+        ? `${this.exploration.sector.label} • ${part.getRegionMeta(viewReg).label}`
+        : this.exploration.sector.label;
+    }
+  }
+
   private toggleFullscreenMap(): void {
     if (!this.fullMapDialog || !this.fullMapCanvas) return;
     if (this.fullMapDialog.open) {
       this.fullMapDialog.close();
       return;
     }
-    const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
-    renderTacticalMinimap(
-      this.fullMapCanvas,
-      this.exploration,
-      true,
-      objCleared,
-      this.dialogueOverlay.isDevDebug()
-    );
-    const lbl = this.fullMapDialog.querySelector('#full-map-sector');
-    if (lbl) lbl.textContent = this.exploration.sector.label;
+    this.fullMapViewDeck = this.getCurrentFloorRegionId();
+    this.renderFullscreenMapModal();
     this.fullMapDialog.showModal();
   }
 
@@ -6146,6 +6465,7 @@ class BuckRogersRemakeApp {
           const nextSec = SECTOR_LIST.find((s) => s.eclKey === targetKey);
           if (nextSec) {
             this.exploration = loadSector(this.bundle, nextSec.eclKey, this.doorMutations);
+            this.fullMapViewDeck = null;
             const sel = this.root.querySelector<HTMLSelectElement>('#sel-sector');
             if (sel) sel.value = nextSec.eclKey;
             this.audio.setVacuumMode(this.exploration.sector.isZeroG);
@@ -6345,18 +6665,38 @@ class BuckRogersRemakeApp {
     this.refreshHud();
   }
 
+  private updateIsoZoomLabel(): void {
+    const btn = this.root.querySelector<HTMLButtonElement>('#iso-zoom-reset');
+    if (btn && this.isoRenderer) {
+      btn.textContent = `${Math.round(this.isoRenderer.getZoom() * 100)}%`;
+    }
+  }
+
   private buildCombatRenderContext() {
     const empty = {
       selectedTargetUid: this.selectedEnemyUid,
+      hoveredUnitUid: this.hoveredCombatUnitUid,
       hoverCell: this.hoverIsoCell,
       reachableCells: new Set<string>(),
       targetPreviews: new Map<string, TargetPreview>(),
+      unitAcByUid: new Map<string, number>(),
       grenadeMode: this.grenadeMode,
+      actionTargetMode: null as {
+        kind: 'medic' | 'use' | 'intimidate';
+        label: string;
+        validUids: Set<string>;
+      } | null,
       weaponLabel: 'UNARMED',
       weaponRange: 1,
       isAutoQuick: this.autoQuickCombat,
     };
     if (!this.combat) return empty;
+    const unitAcByUid = new Map<string, number>();
+    for (const c of this.combat.combatants) {
+      if (!c.hasFled && isUnitActive(c.character)) {
+        unitAcByUid.set(c.character.uid, 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, c.character, false));
+      }
+    }
     const active = this.combat.combatants[this.combat.turnIndex];
     if (
       !active ||
@@ -6364,7 +6704,7 @@ class BuckRogersRemakeApp {
       active.playerControlled === false ||
       this.combat.outcome !== 'ongoing'
     ) {
-      return empty;
+      return { ...empty, unitAcByUid };
     }
     const wpn = getReadiedWeapon(active.character, this.bundle.items);
     const wr = getWeaponRange(active.character, this.bundle.items);
@@ -6378,12 +6718,24 @@ class BuckRogersRemakeApp {
         );
       }
     }
+    let actionTargetMode: typeof empty.actionTargetMode = null;
+    if (this.combatTargetMode) {
+      const validList = this.getValidTargetsForCombatMode(active);
+      actionTargetMode = {
+        kind: this.combatTargetMode.kind,
+        label: this.combatTargetMode.itemLabel ?? this.combatTargetMode.kind,
+        validUids: new Set(validList.map((u) => u.character.uid)),
+      };
+    }
     return {
       selectedTargetUid: this.selectedEnemyUid,
+      hoveredUnitUid: this.hoveredCombatUnitUid,
       hoverCell: this.hoverIsoCell,
       reachableCells,
       targetPreviews,
+      unitAcByUid,
       grenadeMode: this.grenadeMode,
+      actionTargetMode,
       weaponLabel: (wpn?.name ?? 'UNARMED').toUpperCase(),
       weaponRange: wr,
       isAutoQuick: this.autoQuickCombat,
@@ -6499,40 +6851,143 @@ class BuckRogersRemakeApp {
     this.endIsoTurn();
   }
 
+  private getValidTargetsForCombatMode(active: CombatState['combatants'][number]): CombatState['combatants'] {
+    if (!this.combat || !this.combatTargetMode) return [];
+    if (this.combatTargetMode.kind === 'medic') {
+      return getAdjacentHealTargets(this.combat, active);
+    }
+    if (this.combatTargetMode.kind === 'intimidate') {
+      return getAdjacentIntimidateTargets(this.combat, active);
+    }
+    const invIdx = this.combatTargetMode.invIndex;
+    if (invIdx === undefined) return [];
+    const cons = getUsableConsumables(this.bundle.items, active.character).find((c) => c.invIndex === invIdx);
+    if (!cons) return [];
+    return getConsumableValidTargets(this.combat, active, cons.kind);
+  }
+
+  private executeCombatTargetAction(targetUid: string): boolean {
+    if (!this.combat || !this.combatTargetMode || this.combat.outcome !== 'ongoing') return false;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return false;
+    const valid = this.getValidTargetsForCombatMode(active);
+    const target = valid.find((u) => u.character.uid === targetUid);
+    if (!target) {
+      this.audio.playSfx(9, 0);
+      this.showToast('Click a highlighted valid target or press [ESC] to cancel.');
+      return false;
+    }
+
+    const mode = this.combatTargetMode;
+    this.combatTargetMode = null;
+
+    if (mode.kind === 'medic') {
+      const res = performCombatMedicAction(this.bundle.rules, this.combat, active, target);
+      this.audio.playSfx(res.soundCmd, 0);
+      this.showToast(res.log);
+      this.afterCombatPlayerAction();
+      return true;
+    }
+    if (mode.kind === 'intimidate') {
+      const res = performCombatIntimidate(this.bundle.rules, this.combat, active, target);
+      this.audio.playSfx(res.success ? 12 : 9, 0);
+      this.showToast(res.log);
+      this.afterCombatPlayerAction();
+      return true;
+    }
+    if (mode.kind === 'use' && mode.invIndex !== undefined) {
+      const res = useCombatConsumable(this.combat, active, mode.invIndex, target);
+      this.audio.playSfx(res.soundCmd, 0);
+      this.showToast(res.log);
+      if (res.used) {
+        this.afterCombatPlayerAction();
+      } else {
+        this.refreshHud();
+      }
+      return true;
+    }
+    return false;
+  }
+
   private triggerCombatMedic(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
     if (!active || active.character.side !== 0 || active.playerControlled === false) return;
+    if (this.combatTargetMode?.kind === 'medic') {
+      this.combatTargetMode = null;
+      this.refreshHud();
+      return;
+    }
     if (!canPerformCombatMedic(this.bundle.rules, active)) {
-      this.showToast(`${active.character.name} has no Medic / First Aid action ready.`);
+      this.audio.playSfx(9, 0);
+      this.showToast(`${active.character.name} has no First Aid, Treat Light Wounds, or Treat Stun ready.`);
       return;
     }
     const targets = getAdjacentHealTargets(this.combat, active);
     if (targets.length === 0) {
-      this.showToast('Move adjacent to an injured or Dying squadmate to administer medical aid!');
+      this.audio.playSfx(9, 0);
+      this.showToast('Move adjacent to a Dying or Stunned/Dizzy squadmate to administer Aid! (Comatose requires a Med-Clinic.)');
       return;
     }
-    const res = performCombatMedicAction(this.bundle.rules, this.combat, active, targets[0]);
-    this.audio.playSfx(res.soundCmd, 0);
-    this.showToast(res.log);
-    this.afterCombatPlayerAction();
+    this.grenadeMode = null;
+    this.combatTargetMode = { kind: 'medic', itemLabel: 'MEDIC AID' };
+    this.showToast('MEDIC MODE: Click a highlighted adjacent ally on the map (or Squad card) to treat — [ESC] to cancel.');
+    this.refreshHud();
   }
 
   private triggerCombatConsumable(): void {
     if (!this.combat || this.combat.outcome !== 'ongoing') return;
     const active = this.combat.combatants[this.combat.turnIndex];
     if (!active || active.character.side !== 0 || active.playerControlled === false) return;
-    const items = getUsableConsumables(this.bundle.items, active.character);
-    if (items.length === 0) {
-      this.showToast(`${active.character.name} has no Med-Kits, Antidotes, or Stimpacks.`);
+    if (this.combatTargetMode?.kind === 'use') {
+      this.combatTargetMode = null;
+      this.refreshHud();
       return;
     }
-    const adjTargets = getAdjacentHealTargets(this.combat, active);
-    const preferredTarget = adjTargets.find((t) => t.character.status !== 'Okay') ?? adjTargets[0] ?? active;
-    const res = useCombatConsumable(this.combat, active, items[0].invIndex, preferredTarget);
-    this.audio.playSfx(res.soundCmd, 0);
-    this.showToast(res.log);
-    this.afterCombatPlayerAction();
+    const items = getUsableConsumables(this.bundle.items, active.character);
+    if (items.length === 0) {
+      this.audio.playSfx(9, 0);
+      this.showToast(`${active.character.name} has no Poison Antidotes.`);
+      return;
+    }
+    const chosen =
+      items.find((it) => it.invIndex === this.selectedCombatConsumableInvIdx) ?? items[0];
+    const validTargets = getConsumableValidTargets(this.combat, active, chosen.kind);
+    if (validTargets.length === 0) {
+      this.audio.playSfx(9, 0);
+      const itemLabel = chosen.item.displayName ?? chosen.item.name;
+      this.showToast(`No poisoned squadmate adjacent — ${itemLabel} preserved!`);
+      return;
+    }
+    this.grenadeMode = null;
+    this.combatTargetMode = {
+      kind: 'use',
+      invIndex: chosen.invIndex,
+      itemLabel: chosen.item.displayName ?? chosen.item.name,
+    };
+    this.showToast(`USE ${(chosen.item.displayName ?? chosen.item.name).toUpperCase()}: Click a highlighted poisoned ally — [ESC] to cancel.`);
+    this.refreshHud();
+  }
+
+  private triggerCombatIntimidate(): void {
+    if (!this.combat || this.combat.outcome !== 'ongoing') return;
+    const active = this.combat.combatants[this.combat.turnIndex];
+    if (!active || active.character.side !== 0 || active.playerControlled === false) return;
+    if (this.combatTargetMode?.kind === 'intimidate') {
+      this.combatTargetMode = null;
+      this.refreshHud();
+      return;
+    }
+    const targets = getAdjacentIntimidateTargets(this.combat, active);
+    if (targets.length === 0) {
+      this.audio.playSfx(9, 0);
+      this.showToast('Move directly adjacent (1 tile) to a hostile to Intimidate!');
+      return;
+    }
+    this.grenadeMode = null;
+    this.combatTargetMode = { kind: 'intimidate', itemLabel: 'INTIMIDATE' };
+    this.showToast('INTIMIDATE: Click a highlighted adjacent hostile on the map (or Hostiles panel) — [ESC] to cancel.');
+    this.refreshHud();
   }
 
   private triggerCombatSprint(): void {
@@ -6596,6 +7051,36 @@ class BuckRogersRemakeApp {
     }
     const active = this.combat.combatants[this.combat.turnIndex];
     if (!active || active.character.side !== 0 || active.playerControlled === false) return;
+
+    if (this.combatTargetMode) {
+      const valid = this.getValidTargetsForCombatMode(active);
+      const clickedTarget = valid.find((u) => {
+        const fp =
+          u.footprint && u.footprint.length > 0
+            ? u.footprint
+            : u.iconDim === 2
+              ? [
+                  [0, 0],
+                  [1, 0],
+                ]
+              : (u.iconDim ?? 1) >= 3
+                ? [
+                    [0, 0],
+                    [1, 0],
+                    [0, 1],
+                    [1, 1],
+                  ]
+                : [[0, 0]];
+        return fp.some(([fx, fy]) => u.x + fx === gx && u.y + fy === gy);
+      });
+      if (clickedTarget) {
+        this.executeCombatTargetAction(clickedTarget.character.uid);
+      } else {
+        this.audio.playSfx(9, 0);
+        this.showToast('Click one of the highlighted targets — or press [ESC] to cancel.');
+      }
+      return;
+    }
 
     if (this.grenadeMode) {
       const kind = this.grenadeMode;
@@ -6797,21 +7282,28 @@ class BuckRogersRemakeApp {
       </div>
     `;
     host.appendChild(box);
-    box.querySelector('#btn-cbt-retry')?.addEventListener('click', () => {
+    const restorePreCombatSquadForRetry = (): void => {
       for (const ch of this.party) {
-        ch.hpCurrent = ch.hpMax;
+        const snap = this.preCombatPartySnapshot.get(ch.uid);
+        if (snap && (snap.status === 'Comatose' || snap.status === 'Dead')) {
+          // Preserve pre-combat Comatose/Dead statuses on Retry/Retreat (cannot bypass Comatose via wipe!)
+          ch.status = snap.status;
+          ch.hpCurrent = snap.hpCurrent;
+          ch.negativeHp = snap.negativeHp;
+          continue;
+        }
+        ch.hpCurrent = snap ? Math.max(1, snap.hpCurrent) : ch.hpMax;
         ch.negativeHp = 0;
         ch.status = 'Okay';
       }
+    };
+    box.querySelector('#btn-cbt-retry')?.addEventListener('click', () => {
+      restorePreCombatSquadForRetry();
       this.removeCombatOutcomeOverlay();
       this.startCombatWithMonsters(this.lastCombatMonsters);
     });
     box.querySelector('#btn-cbt-retreat')?.addEventListener('click', () => {
-      for (const ch of this.party) {
-        ch.hpCurrent = ch.hpMax;
-        ch.negativeHp = 0;
-        ch.status = 'Okay';
-      }
+      restorePreCombatSquadForRetry();
       this.finishCombatAndReturn();
     });
   }
@@ -6990,6 +7482,8 @@ class BuckRogersRemakeApp {
       return;
     }
     this.grenadeMode = null;
+    this.combatTargetMode = null;
+    this.selectedCombatConsumableInvIdx = null;
     advanceCombatTurn(this.bundle.rules, this.bundle.items, this.combat);
     if (this.combat.outcome !== 'ongoing') {
       this.clearCombatAiTimer();
@@ -7138,9 +7632,11 @@ class BuckRogersRemakeApp {
 
     this.updateLogbookButtonAlert(false);
 
-    // 0. Sync live 3D Corridor Viewport Countdown Banner
+    // 0. Sync live 3D Corridor Viewport Countdown Banner (all 6 real ECL VM timers + legacy fallback)
     const curEcl = this.exploration.sector.eclKey;
-    if (curEcl === 'ECL6_B98' && this.coreReactorCountdown !== null) {
+    if (this.vmActiveCountdown) {
+      this.corridorRenderer?.setCountdownBanner(this.vmActiveCountdown);
+    } else if (curEcl === 'ECL6_B98' && this.coreReactorCountdown !== null) {
       this.corridorRenderer?.setCountdownBanner({
         label: '☢ CORE COUNTDOWN',
         steps: this.coreReactorCountdown,
@@ -7153,7 +7649,7 @@ class BuckRogersRemakeApp {
         urgent: this.psycheCountdown <= 10,
       });
     } else if (
-      curEcl === 'ECL2_B32' &&
+      isDerelictSector(curEcl) &&
       this.derelictState.destructArmed &&
       !this.derelictState.destructAborted
     ) {
@@ -7166,14 +7662,49 @@ class BuckRogersRemakeApp {
       this.corridorRenderer?.setCountdownBanner(null);
     }
 
-    // 1. Update 2D Minimap (trigger dots & objective diamond strictly gated to DEV mode)
+    // 1. Toggle 2D Minimap vs ISO Combat Tactical Tracker & Zoom Controls
+    const inIsoCombat = this.mode === 'combat_iso' && Boolean(this.combat);
+    const radarBlock = this.root.querySelector<HTMLElement>('#hud-radar-block');
+    const combatTracker = this.root.querySelector<HTMLElement>('#hud-combat-tracker');
+    const isoZoomBar = this.root.querySelector<HTMLElement>('#iso-zoom-controls');
+    if (radarBlock) radarBlock.classList.toggle('hidden', inIsoCombat);
+    if (combatTracker) combatTracker.classList.toggle('hidden', !inIsoCombat);
+    if (isoZoomBar) isoZoomBar.classList.toggle('hidden', !inIsoCombat);
+    if (!inIsoCombat) {
+      this.hoveredCombatUnitUid = null;
+      this.combatTargetMode = null;
+      this.selectedCombatConsumableInvIdx = null;
+    } else {
+      this.updateIsoZoomLabel();
+    }
+
     const mini = this.root.querySelector<HTMLCanvasElement>('#hud-minimap');
     const objCleared = this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
-    if (mini) renderTacticalMinimap(mini, this.exploration, false, objCleared, devOn);
+    const activeFloorPart = this.getActiveFloorPartition();
+    const activeFloorReg = this.getCurrentFloorRegionId();
+    const activeGeoId = this.exploration.activeGeoId ?? this.exploration.sector.geoId;
+    if (mini && !inIsoCombat) {
+      renderTacticalMinimap(
+        mini,
+        this.exploration,
+        false,
+        objCleared,
+        devOn,
+        activeFloorPart
+          ? {
+              activeRegion: activeFloorReg,
+              viewRegion: activeFloorReg,
+              geoId: activeGeoId,
+              activeBannerLabel: this.getActiveFloorBannerLabel(),
+            }
+          : undefined
+      );
+    }
 
     // 2. Update Party Grid (supports 6 player operatives + up to 2 ADD_NPC companions; click any card for full Character Sheet & Gear!)
     const pGrid = this.root.querySelector('#hud-party-grid');
     if (pGrid) {
+      const combatCallsigns = inIsoCombat && this.combat ? getCombatantCallsignMap(this.combat) : null;
       pGrid.innerHTML = this.party
         .map((ch, idx) => {
           const isTurn =
@@ -7182,8 +7713,9 @@ class BuckRogersRemakeApp {
           const isStashed = Array.isArray(ch.stash) && ch.stash.length > 0;
           const canLevel = !ch.isCompanion && canCharacterLevelUp(ch, this.bundle.rules);
           const acVal = 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, ch, false);
+          const csTag = combatCallsigns?.get(ch.uid) ?? '';
           return `
-            <button data-inspect-char="${idx}" type="button" title="Click to open ${ch.name}'s full Stat Sheet, Skills & Equipment" class="text-left w-full flex items-center gap-2 rounded bg-slate-950/90 hover:bg-slate-900 border ${
+            <button data-inspect-char="${idx}" data-party-uid="${ch.uid}" type="button" title="Click to open ${ch.name}'s full Stat Sheet, Skills & Equipment" class="text-left w-full flex items-center gap-2 rounded bg-slate-950/90 hover:bg-slate-900 border ${
               isTurn
                 ? 'border-sky-400 ring-1 ring-sky-400'
                 : canLevel
@@ -7199,6 +7731,7 @@ class BuckRogersRemakeApp {
               </div>
               <div class="min-w-0 flex-1 text-[10px] font-mono">
                 <div class="flex items-center gap-1">
+                  ${csTag ? `<span class="px-1 rounded text-[8px] font-black shrink-0 ${isTurn ? 'bg-amber-400 text-slate-950' : 'bg-sky-900/90 text-sky-200 border border-sky-500/40'}">${csTag}</span>` : ''}
                   <span class="font-bold ${canLevel ? 'text-fuchsia-300' : 'text-amber-200'} truncate">${ch.name}</span>
                   ${canLevel ? '<span class="px-1 rounded bg-fuchsia-500/25 text-fuchsia-200 text-[8px] font-bold shrink-0">LVL</span>' : ''}
                   ${ch.isCompanion ? '<span class="px-1 rounded bg-cyan-500/20 text-cyan-300 text-[8px] font-bold shrink-0">ALLY</span>' : ''}
@@ -7215,7 +7748,24 @@ class BuckRogersRemakeApp {
         })
         .join('');
       pGrid.querySelectorAll<HTMLButtonElement>('[data-inspect-char]').forEach((btn) => {
+        const uid = btn.dataset.partyUid;
+        if (inIsoCombat && uid) {
+          btn.addEventListener('pointerenter', () => {
+            this.hoveredCombatUnitUid = uid;
+          });
+          btn.addEventListener('pointerleave', () => {
+            if (this.hoveredCombatUnitUid === uid) this.hoveredCombatUnitUid = null;
+          });
+        }
         btn.addEventListener('click', () => {
+          if (
+            inIsoCombat &&
+            uid &&
+            (this.combatTargetMode?.kind === 'medic' || this.combatTargetMode?.kind === 'use')
+          ) {
+            this.executeCombatTargetAction(uid);
+            return;
+          }
           this.openGearModal(Number(btn.dataset.inspectChar));
         });
       });
@@ -7258,12 +7808,12 @@ class BuckRogersRemakeApp {
           <span>FACING ${dirs[this.exploration.facing]}</span>
         </div>
         <div class="text-slate-300 text-[11px]">Coords: (${this.exploration.x}, ${this.exploration.y})${
-          this.exploration.sector.eclKey === 'ECL2_B32'
-            ? ` • <span class="text-amber-300 font-bold">${getDerelictDeckLabel(this.derelictState.deck)}</span>${
-                this.derelictState.destructArmed && !this.derelictState.destructAborted
-                  ? ` • <span class="text-rose-400 font-black animate-pulse">⏱ ${this.derelictState.destructStepsLeft}</span>`
-                  : ''
-              }`
+          activeFloorPart
+            ? ` • <span class="text-amber-300 font-bold">${this.getActiveFloorBannerLabel() ?? activeFloorPart.getRegionMeta(activeFloorReg).label}</span>`
+            : ''
+        }${
+          this.vmActiveCountdown
+            ? ` • <span class="${this.vmActiveCountdown.urgent ? 'text-rose-400 animate-pulse' : 'text-amber-300'} font-black">${this.vmActiveCountdown.label} ${this.vmActiveCountdown.steps}</span>`
             : this.exploration.sector.eclKey === 'ECL6_B98' && this.coreReactorCountdown !== null
             ? ` • <span class="${this.coreReactorCountdown <= 10 ? 'text-rose-400 animate-pulse' : 'text-amber-300'} font-black">☢ CORE ${this.coreReactorCountdown}</span>`
             : this.exploration.sector.eclKey === 'ECL2_B35' && this.psycheCountdown !== null
@@ -7271,7 +7821,6 @@ class BuckRogersRemakeApp {
             : ''
         } • ${this.exploration.sector.isZeroG ? '<span class="text-rose-300">ZERO-G</span>' : '<span class="text-emerald-300">1G</span>'}</div>
         <div class="text-sky-300/90 text-[10px]">${formatGameClock(this.gameClock)}${this.searchMode ? ' • <span class="text-emerald-300 font-bold">SEARCHING</span>' : ''}</div>
-        <div class="text-slate-400 text-[10px]">Explored: ${this.exploration.explored.size}/256</div>
         ${
           devOn && sectorObj
             ? `<div class="text-emerald-300 text-[11px] font-bold">◆ DEV OBJ (${sectorObj.x},${sectorObj.y}) • ${objDist} tiles</div>
@@ -7476,24 +8025,30 @@ class BuckRogersRemakeApp {
       const isPlayerTurn = Boolean(
         act && act.character.side === 0 && act.playerControlled !== false && this.combat.outcome === 'ongoing'
       );
-      const actWeapons = act
-        ? act.character.inventory.filter((it) => this.bundle.items.itemTypes[it.itemType]?.slot === 0)
-        : [];
-      const readiedWpn = actWeapons.find((w) => w.readied) ?? actWeapons[0] ?? null;
+      const actWeapons: Array<{ invIndex: number; item: (typeof act.character.inventory)[number] }> = [];
+      if (act) {
+        act.character.inventory.forEach((it, invIndex) => {
+          const def = this.bundle.items.itemTypes[it.itemType];
+          if (def && def.slot === 0 && def.weaponClassOrArmor !== 8) {
+            actWeapons.push({ invIndex, item: it });
+          }
+        });
+      }
+      const readiedWpnEntry = actWeapons.find((w) => w.item.readied) ?? null;
+      const readiedWpn = readiedWpnEntry?.item ?? null;
       const wpnRange = act ? getWeaponRange(act.character, this.bundle.items) : 1;
-      const livingEnemies = this.combat.combatants.filter(
+      const livingEnemiesList = this.combat.combatants.filter(
         (c) => c.character.side === 1 && !c.hasFled && isUnitActive(c.character)
-      ).length;
-      const inspectedEnemy =
-        this.combat.combatants.find((c) => c.character.uid === this.selectedEnemyUid && c.character.side === 1 && !c.hasFled) ??
-        this.combat.combatants.find((c) => c.character.side === 1 && !c.hasFled && isUnitActive(c.character)) ??
-        null;
-      const enemyAc = inspectedEnemy
-        ? 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, inspectedEnemy.character, false)
-        : null;
+      );
+      const livingEnemies = livingEnemiesList.length;
+      const callsigns = getCombatantCallsignMap(this.combat);
+      const activeCallsign = act ? (callsigns.get(act.character.uid) ?? '') : '';
       telem.innerHTML = `
-        <div class="text-emerald-300 font-bold">MODE 3: TACTICAL COMBAT R${this.combat.round}</div>
-        <div class="text-amber-200 font-bold">Turn: ${act?.character.name ?? '-'} ${
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-emerald-300 font-bold">MODE 3: TACTICAL COMBAT R${this.combat.round}</span>
+          <span class="text-[10px] text-rose-300 font-bold">${livingEnemies} HOSTILE${livingEnemies === 1 ? '' : 'S'}</span>
+        </div>
+        <div class="text-amber-200 font-bold">Turn: ${activeCallsign ? `[${activeCallsign}] ` : ''}${act?.character.name ?? '-'} ${
           act?.character.side === 1
             ? '<span class="text-rose-400">(HOSTILE)</span>'
             : act?.ledByName
@@ -7502,26 +8057,187 @@ class BuckRogersRemakeApp {
                 ? '<span class="text-cyan-300">(ALLIED AI)</span>'
                 : '<span class="text-sky-300">(SQUAD)</span>'
         }</div>
-        <div class="text-slate-300">Wpn: <span class="text-sky-300">${readiedWpn?.name ?? 'Unarmed'}</span> (RNG ${wpnRange}${readiedWpn?.ammoClip ? `, ${readiedWpn.quantity} rds` : ''})</div>
-        <div class="text-slate-300">MP: ${act?.mpRemaining ?? 0} • ROF: ${act?.attacksRemaining ?? 0} • Hostiles: <span class="text-rose-300">${livingEnemies}</span></div>
-        ${
-          inspectedEnemy
-            ? (() => {
-                const debuffs = getActiveDebuffBadges(inspectedEnemy.character);
-                const debuffHtml =
-                  debuffs.length > 0
-                    ? ` • <span class="text-amber-300 font-bold">${debuffs.map((d) => d.label).join(' ')}</span>`
-                    : '';
-                return `<div class="text-[10px] text-rose-300/95 truncate">TGT: ${inspectedEnemy.character.name} • HP ${inspectedEnemy.character.hpCurrent}/${inspectedEnemy.character.hpMax} • AC ${enemyAc} • ${inspectedEnemy.character.status}${debuffHtml}</div>`;
-              })()
-            : `<div class="text-[10px] text-emerald-300/90">Green = Move • Red = Fire • Drag Pan • Wheel Zoom • [C] Center</div>`
-        }
+        <div class="text-slate-300">Wpn: <span class="text-sky-300">${readiedWpn?.name ?? 'Unarmed'}</span> (RNG ${wpnRange}${readiedWpn?.ammoClip ? `, ${readiedWpn.quantity} rds` : ''}) • MP: ${act?.mpRemaining ?? 0} • ROF: ${act?.attacksRemaining ?? 0}</div>
       `;
+
+      // Populate Initiative Order Strip + Interactive Hostiles Tracker in right HUD
+      if (combatTracker) {
+        const orderedActive: typeof this.combat.combatants = [];
+        const totalC = this.combat.combatants.length;
+        for (let offset = 0; offset < totalC && orderedActive.length < 7; offset++) {
+          const idx = (this.combat.turnIndex + offset) % totalC;
+          const u = this.combat.combatants[idx];
+          if (u && !u.hasFled && isUnitActive(u.character)) {
+            orderedActive.push(u);
+          }
+        }
+        const initHtml = orderedActive
+          .map((u, idx) => {
+            const cs = callsigns.get(u.character.uid) ?? '?';
+            const isCurr = idx === 0;
+            const isHostile = u.character.side === 1;
+            const isAlly = u.character.side === 0 && Boolean(u.character.isCompanion || u.character.isNpc);
+            const cls = isCurr
+              ? 'bg-amber-400 text-slate-950 border-amber-300 font-black'
+              : isHostile
+                ? 'bg-rose-950/90 text-rose-200 border-rose-500/60'
+                : isAlly
+                  ? 'bg-cyan-950/90 text-cyan-200 border-cyan-500/60'
+                  : 'bg-sky-950/90 text-sky-200 border-sky-500/60';
+            return `<span title="${u.character.name}" class="px-1.5 py-0.5 rounded border text-[10px] font-mono ${cls}">${cs}</span>`;
+          })
+          .join('<span class="text-slate-600 text-[9px]">›</span>');
+
+        const sortedHostiles = [...livingEnemiesList].sort((a, b) => {
+          const ca = callsigns.get(a.character.uid) ?? '';
+          const cb = callsigns.get(b.character.uid) ?? '';
+          const na = Number.parseInt(ca.replace(/\D+/g, ''), 10) || 0;
+          const nb = Number.parseInt(cb.replace(/\D+/g, ''), 10) || 0;
+          return na - nb;
+        });
+
+        const hostilesHtml =
+          sortedHostiles.length === 0
+            ? `<div class="text-[10px] font-mono text-emerald-300/90 px-2 py-1.5">No active hostiles remaining.</div>`
+            : sortedHostiles
+                .map((enemy) => {
+                  const cs = callsigns.get(enemy.character.uid) ?? 'E?';
+                  const hpPct = Math.max(
+                    0,
+                    Math.min(100, Math.round((enemy.character.hpCurrent / Math.max(1, enemy.character.hpMax)) * 100))
+                  );
+                  const barCol = hpPct > 50 ? 'bg-emerald-400' : hpPct > 25 ? 'bg-amber-400' : 'bg-rose-500';
+                  const ac = 60 - computeDerivedAC(this.bundle.rules, this.bundle.items, enemy.character, false);
+                  const debuffs = getActiveDebuffBadges(enemy.character);
+                  const isSel = this.selectedEnemyUid === enemy.character.uid;
+                  const pv =
+                    isPlayerTurn && act
+                      ? previewAttack(this.bundle.rules, this.bundle.items, this.combat!, act, enemy)
+                      : null;
+                  const statusRight = pv
+                    ? pv.canAttack
+                      ? `<button data-hostile-fire="${enemy.character.uid}" type="button" title="Fire at ${enemy.character.name}" class="shrink-0 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer">🎯 ${pv.hitChancePct}%</button>`
+                      : pv.reason === 'los_blocked'
+                        ? `<span class="shrink-0 px-1 py-0.5 rounded bg-amber-950/90 border border-amber-500/40 text-amber-300 text-[9px]">LOS</span>`
+                        : pv.reason === 'out_of_range'
+                          ? `<span class="shrink-0 px-1 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px]">R${pv.distance}</span>`
+                          : pv.reason === 'no_ammo'
+                            ? `<span class="shrink-0 px-1 py-0.5 rounded bg-rose-950 text-rose-300 text-[9px]">AMMO</span>`
+                            : ''
+                    : '';
+                  const debuffHtml =
+                    debuffs.length > 0
+                      ? `<span class="text-[9px] text-amber-300 font-bold truncate">${debuffs.map((d) => d.label).join(' ')}</span>`
+                      : '';
+                  return `
+                    <div data-hostile-row="${enemy.character.uid}" class="flex items-center gap-1.5 rounded px-1.5 py-1 border transition cursor-pointer ${
+                      isSel
+                        ? 'bg-rose-950/60 border-amber-300 ring-1 ring-amber-300/60'
+                        : 'bg-slate-950/90 hover:bg-slate-900 border-slate-800 hover:border-rose-400/70'
+                    }">
+                      <span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-black ${
+                        isSel ? 'bg-amber-400 text-slate-950' : 'bg-rose-900/80 text-rose-200 border border-rose-500/50'
+                      }">${cs}</span>
+                      <div class="min-w-0 flex-1 font-mono">
+                        <div class="flex items-center justify-between gap-1 text-[10px]">
+                          <span class="font-bold text-rose-100 truncate">${enemy.character.name}</span>
+                          <span class="shrink-0 text-[9px] text-slate-400">HP ${enemy.character.hpCurrent}/${enemy.character.hpMax} • AC ${ac}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 mt-0.5">
+                          <div class="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div class="h-full ${barCol}" style="width:${hpPct}%"></div>
+                          </div>
+                          ${debuffHtml}
+                        </div>
+                      </div>
+                      ${statusRight}
+                    </div>
+                  `;
+                })
+                .join('');
+
+        combatTracker.innerHTML = `
+          <div class="rounded bg-slate-950/85 border border-slate-800 px-2 py-1.5">
+            <div class="flex items-center justify-between text-[9px] font-mono text-amber-300/90 uppercase tracking-wider mb-1">
+              <span>TURN ORDER</span>
+              <span class="text-slate-400">HOVER/CLICK TO FOCUS</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1">${initHtml}</div>
+          </div>
+          <div class="rounded bg-slate-950/85 border border-rose-500/35 p-1.5 space-y-1">
+            <div class="flex items-center justify-between text-[10px] font-mono font-bold text-rose-300 uppercase tracking-wider px-0.5">
+              <span>HOSTILES (${sortedHostiles.length})</span>
+              <span class="text-[9px] font-normal text-slate-400">CLICK = FOCUS • 🎯 = FIRE</span>
+            </div>
+            <div class="space-y-1 max-h-[168px] overflow-y-auto pr-0.5">${hostilesHtml}</div>
+          </div>
+        `;
+
+        combatTracker.querySelectorAll<HTMLElement>('[data-hostile-row]').forEach((row) => {
+          const uid = row.dataset.hostileRow;
+          if (!uid) return;
+          row.addEventListener('pointerenter', () => {
+            this.hoveredCombatUnitUid = uid;
+          });
+          row.addEventListener('pointerleave', () => {
+            if (this.hoveredCombatUnitUid === uid) this.hoveredCombatUnitUid = null;
+          });
+          row.addEventListener('click', () => {
+            if (!this.combat) return;
+            const target = this.combat.combatants.find((c) => c.character.uid === uid);
+            if (!target) return;
+            if (this.combatTargetMode?.kind === 'intimidate') {
+              this.executeCombatTargetAction(uid);
+              return;
+            }
+            const wasSelected = this.selectedEnemyUid === uid;
+            this.selectedEnemyUid = uid;
+            this.isoRenderer?.centerOnUnit(target.x, target.y, false);
+            if (wasSelected && isPlayerTurn && !this.autoQuickCombat && act) {
+              const pv = previewAttack(this.bundle.rules, this.bundle.items, this.combat, act, target);
+              if (pv.canAttack) {
+                this.fireAtSelectedOrNearestEnemy();
+                return;
+              }
+            }
+            this.refreshHud();
+          });
+        });
+
+        combatTracker.onpointerleave = () => {
+          this.hoveredCombatUnitUid = null;
+        };
+
+        combatTracker.querySelectorAll<HTMLButtonElement>('[data-hostile-fire]').forEach((btn) => {
+          const uid = btn.dataset.hostileFire;
+          if (!uid) return;
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (!this.combat || !isPlayerTurn || this.autoQuickCombat) return;
+            const target = this.combat.combatants.find((c) => c.character.uid === uid);
+            if (!target) return;
+            this.hoveredCombatUnitUid = null;
+            this.selectedEnemyUid = uid;
+            this.isoRenderer?.centerOnUnit(target.x, target.y, false);
+            this.fireAtSelectedOrNearestEnemy();
+          });
+        });
+      }
       const canMedicNow = Boolean(
         act && isPlayerTurn && canPerformCombatMedic(this.bundle.rules, act) && getAdjacentHealTargets(this.combat, act).length > 0
       );
       const consumables = act && isPlayerTurn ? getUsableConsumables(this.bundle.items, act.character) : [];
-      const firstConsumable = consumables[0] ?? null;
+      const selectedConsumable =
+        consumables.find((c) => c.invIndex === this.selectedCombatConsumableInvIdx) ?? consumables[0] ?? null;
+      if (selectedConsumable) {
+        this.selectedCombatConsumableInvIdx = selectedConsumable.invIndex;
+      }
+      const canUseConsumableNow = Boolean(
+        act &&
+          isPlayerTurn &&
+          selectedConsumable &&
+          getConsumableValidTargets(this.combat, act, selectedConsumable.kind).length > 0
+      );
       const isJetpackOn = Boolean(act && act.character.status === 'UsingJetpack');
       const hasJetpackGear = Boolean(
         act &&
@@ -7529,15 +8245,10 @@ class BuckRogersRemakeApp {
             (it) => it.itemType === 30 || it.name.toLowerCase().includes('jetpack')
           )
       );
-      const adjIntimidateTarget =
-        act && isPlayerTurn
-          ? this.combat.combatants.find(
-              (c) =>
-                c.character.side === 1 &&
-                isUnitActive(c.character) &&
-                Math.max(Math.abs(c.x - act.x), Math.abs(c.y - act.y)) <= 2
-            ) ?? null
-          : null;
+      const adjIntimidateTargets =
+        act && isPlayerTurn ? getAdjacentIntimidateTargets(this.combat, act) : [];
+      const canIntimidateNow = adjIntimidateTargets.length > 0;
+      const canSwitchWeaponNow = Boolean(isPlayerTurn && act && act.attacksRemaining > 0 && !this.autoQuickCombat);
       const gCounts: Record<GrenadeKind, number> = {
         frag: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'frag') : 0,
         chaff: act ? getGrenadeInventoryCount(this.bundle.items, act.character, 'chaff') : 0,
@@ -7551,20 +8262,30 @@ class BuckRogersRemakeApp {
           <button id="cbt-fire" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold cursor-pointer">🎯 FIRE [T]</button>
           ${
             actWeapons.length > 0 && isPlayerTurn
-              ? `<select id="cbt-wpn-sel" aria-label="Ready Weapon" class="rounded bg-slate-950 border border-sky-400/60 px-2 py-1 text-sky-200">
+              ? `<select id="cbt-wpn-sel" aria-label="Ready Weapon" ${!canSwitchWeaponNow ? 'disabled' : ''} title="${canSwitchWeaponNow ? "Switch readied weapon (OG rule: uses this turn's attack action)" : 'No combat action left this turn to switch weapons'}" class="rounded bg-slate-950 border border-sky-400/60 px-2 py-1 text-sky-200 disabled:opacity-45 cursor-pointer">
+                  <option value="-1" ${!readiedWpnEntry ? 'selected' : ''}>Unarmed (R1)</option>
                   ${actWeapons
-                    .map((w, wi) => {
-                      const r = this.bundle.items.itemTypes[w.itemType]?.range || 1;
-                      const ammoLbl = w.ammoClip ? ` • ${w.quantity}r` : '';
-                      return `<option value="${wi}" ${w === readiedWpn ? 'selected' : ''}>${w.name} (R${r}${ammoLbl})</option>`;
+                    .map((w) => {
+                      const r = this.bundle.items.itemTypes[w.item.itemType]?.range || 1;
+                      const ammoLbl = w.item.ammoClip ? ` • ${w.item.quantity}r` : '';
+                      return `<option value="${w.invIndex}" ${w === readiedWpnEntry ? 'selected' : ''}>${w.item.name} (R${r}${ammoLbl})</option>`;
                     })
                     .join('')}
                 </select>`
               : ''
           }
-          <button id="cbt-medic" type="button" ${!canMedicNow || this.autoQuickCombat ? 'disabled' : ''} class="px-2.5 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${canMedicNow ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-bold' : 'bg-slate-800 border-cyan-500/40 text-cyan-200'}">✚ MEDIC [M]</button>
-          <button id="cbt-use" type="button" ${!firstConsumable || !isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-emerald-400/50 text-emerald-200 cursor-pointer">💊 ${firstConsumable ? `${firstConsumable.item.name.split(' ')[0].toUpperCase()} (${firstConsumable.item.quantity}) [U]` : 'USE [U]'}</button>
-          <button id="cbt-intimidate" type="button" ${!adjIntimidateTarget || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-rose-400/50 text-rose-200 cursor-pointer">💢 INTIM</button>
+          <button id="cbt-medic" type="button" ${(!canMedicNow && this.combatTargetMode?.kind !== 'medic') || this.autoQuickCombat ? 'disabled' : ''} title="Select an adjacent Dying or Stunned/Dizzy ally to Aid [M]" class="px-2.5 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${this.combatTargetMode?.kind === 'medic' ? 'bg-amber-300 text-slate-950 border-amber-200 font-black ring-2 ring-cyan-300' : canMedicNow ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-bold' : 'bg-slate-800 border-cyan-500/40 text-cyan-200'}">✚ MEDIC [M]</button>
+          ${
+            consumables.length > 1 && isPlayerTurn
+              ? `<select id="cbt-item-sel" aria-label="Select Consumable" ${this.autoQuickCombat ? 'disabled' : ''} class="rounded bg-slate-950 border border-emerald-400/60 px-1.5 py-1 text-emerald-200 cursor-pointer">
+                  ${consumables
+                    .map((c) => `<option value="${c.invIndex}" ${c.invIndex === selectedConsumable?.invIndex ? 'selected' : ''}>${c.item.name} (${c.item.quantity})</option>`)
+                    .join('')}
+                </select>`
+              : ''
+          }
+          <button id="cbt-use" type="button" ${(!canUseConsumableNow && this.combatTargetMode?.kind !== 'use') || !isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} title="${selectedConsumable ? (canUseConsumableNow ? `Target an adjacent Poisoned ally to administer ${selectedConsumable.item.name} [U]` : `Carrying ${selectedConsumable.item.name} — move adjacent to a Poisoned ally to use`) : 'No Poison Antidotes carried'}" class="px-2.5 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${this.combatTargetMode?.kind === 'use' ? 'bg-emerald-300 text-slate-950 border-emerald-200 font-black ring-2 ring-amber-300' : canUseConsumableNow ? 'bg-emerald-500/25 hover:bg-emerald-500/40 border-emerald-300 text-emerald-200 font-bold' : 'bg-slate-800 hover:bg-slate-700 border-emerald-400/40 text-emerald-200/80'}">🧪 ${selectedConsumable ? `ANTIDOTE (${selectedConsumable.item.quantity}) [U]` : 'USE [U]'}</button>
+          <button id="cbt-intimidate" type="button" ${(!canIntimidateNow && this.combatTargetMode?.kind !== 'intimidate') || this.autoQuickCombat ? 'disabled' : ''} title="Select an adjacent (1-tile) hostile to Intimidate" class="px-2 py-1.5 rounded border disabled:opacity-40 cursor-pointer ${this.combatTargetMode?.kind === 'intimidate' ? 'bg-rose-400 text-slate-950 border-amber-200 font-black ring-2 ring-amber-300' : canIntimidateNow ? 'bg-rose-600/35 hover:bg-rose-600/55 border-rose-400 text-rose-100 font-bold' : 'bg-slate-800 border-rose-400/40 text-rose-200'}">💢 INTIM</button>
           <button id="cbt-sprint" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-slate-200 cursor-pointer">SPRINT [P]</button>
           <button id="cbt-delay" type="button" ${!isPlayerTurn || this.autoQuickCombat ? 'disabled' : ''} class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-slate-200 cursor-pointer">WAIT [L]</button>
           ${
@@ -7595,47 +8316,64 @@ class BuckRogersRemakeApp {
       controls.querySelector('#cbt-fire')?.addEventListener('click', () => this.fireAtSelectedOrNearestEnemy());
       controls.querySelector('#cbt-medic')?.addEventListener('click', () => this.triggerCombatMedic());
       controls.querySelector('#cbt-use')?.addEventListener('click', () => this.triggerCombatConsumable());
-      controls.querySelector('#cbt-intimidate')?.addEventListener('click', () => {
-        if (!this.combat || !act || !adjIntimidateTarget) return;
-        const res = performCombatIntimidate(this.bundle.rules, this.combat, act, adjIntimidateTarget);
-        this.audio.playSfx(res.success ? 12 : 9, 0);
-        this.showToast(res.log);
-        this.afterCombatPlayerAction();
+      controls.querySelector('#cbt-item-sel')?.addEventListener('change', (e) => {
+        const sel = e.target as HTMLSelectElement;
+        this.selectedCombatConsumableInvIdx = Number(sel.value);
+        if (this.combatTargetMode?.kind === 'use') {
+          this.combatTargetMode = null;
+        }
+        sel.blur();
+        this.refreshHud();
       });
+      controls.querySelector('#cbt-intimidate')?.addEventListener('click', () => this.triggerCombatIntimidate());
       controls.querySelector('#cbt-sprint')?.addEventListener('click', () => this.triggerCombatSprint());
       controls.querySelector('#cbt-delay')?.addEventListener('click', () => this.triggerCombatDelay());
       controls.querySelector('#cbt-jetpack')?.addEventListener('click', () => this.triggerCombatJetpack());
       controls.querySelector('#cbt-wpn-sel')?.addEventListener('change', (e) => {
-        if (!act) return;
-        const chosenIdx = Number((e.target as HTMLSelectElement).value);
-        actWeapons.forEach((w, idx) => {
-          w.readied = idx === chosenIdx;
-        });
-        this.refreshHud();
+        if (!act || !this.combat) return;
+        const sel = e.target as HTMLSelectElement;
+        const val = Number(sel.value);
+        sel.blur();
+        const res = switchCombatWeapon(this.bundle.items, this.combat, act, val < 0 ? null : val);
+        this.audio.playSfx(res.soundCmd, 0);
+        this.showToast(res.log);
+        if (res.switched) {
+          this.combatTargetMode = null;
+          this.grenadeMode = null;
+          this.afterCombatPlayerAction();
+        } else {
+          this.refreshHud();
+        }
       });
       controls.querySelector('#cbt-dodge')?.addEventListener('click', () => this.performPlayerStance('dodge'));
       controls.querySelector('#cbt-guard')?.addEventListener('click', () => this.performPlayerStance('guard'));
       controls.querySelector('#cbt-frag')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'frag' ? null : 'frag';
         this.refreshHud();
       });
       controls.querySelector('#cbt-chaff')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'chaff' ? null : 'chaff';
         this.refreshHud();
       });
       controls.querySelector('#cbt-mist')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'mist' ? null : 'mist';
         this.refreshHud();
       });
       controls.querySelector('#cbt-gas')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'gas' ? null : 'gas';
         this.refreshHud();
       });
       controls.querySelector('#cbt-dazzle')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'dazzle' ? null : 'dazzle';
         this.refreshHud();
       });
       controls.querySelector('#cbt-stun')?.addEventListener('click', () => {
+        this.combatTargetMode = null;
         this.grenadeMode = this.grenadeMode === 'stun' ? null : 'stun';
         this.refreshHud();
       });
@@ -7813,6 +8551,14 @@ class BuckRogersRemakeApp {
           return;
         } else if (this.spaceCombat.outcome === 'victory') {
           applyPostSpaceRepairs();
+          // Exact OG shipcbt.pas:1280-1283 / space_combat.cpp:1160-1163: run post-combat medical phase after space victory
+          const spaceMedReport = runPostCombatMedicalPhase(this.bundle.rules, this.party);
+          for (const m of spaceMedReport.entries) {
+            this.appendLog(
+              `MEDIC: ${m.medicName} treated ${m.patientName} (${m.skillName}${m.hpHealed > 0 ? ` +${m.hpHealed} HP` : ''}${m.revived ? ', STABILIZED' : ''}).`,
+              'victory'
+            );
+          }
           const shipXp = getSpaceCombatXpReward(this.bundle.rules, this.spaceCombat);
           const shipCr = Math.max(300, Math.round(shipXp * 0.75));
           divvyCredits(this.party, shipCr);

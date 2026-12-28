@@ -272,7 +272,7 @@ function cloneItemTemplate(tmpl: ItemTemplate, overrides?: Partial<ItemTemplate>
 
 function createSupplyItem(
   bundle: GameDataBundle,
-  kind: 'medkit' | 'frag_grenade' | 'stun_grenade'
+  kind: 'antidote' | 'frag_grenade' | 'stun_grenade'
 ): ItemTemplate {
   if (kind === 'frag_grenade') {
     const frag =
@@ -313,34 +313,31 @@ function createSupplyItem(
     }
   }
 
-  // Field Med-Kit (built on Misc utility itemType 31 from items.json)
-  const baseMisc = bundle.items.templates.find((t) => t.id === 31);
-  if (baseMisc) {
-    return cloneItemTemplate(baseMisc, {
-      id: 901,
-      name: 'Field Med-Kit',
-      displayName: 'Field Med-Kit',
+  // Authentic 1990 OG Poison Antidote (itemType 31 from items.json)
+  const baseAntidote = bundle.items.templates.find((t) => t.itemType === 31);
+  if (baseAntidote) {
+    return cloneItemTemplate(baseAntidote, {
+      name: 'Poison Antidote',
+      displayName: 'Poison Antidote',
       quantity: 1,
-      value: 150,
-      special: [17, 12, 0],
     });
   }
   return {
-    id: 901,
+    id: 31,
     itemType: 31,
-    name: 'Field Med-Kit',
-    displayName: 'Field Med-Kit',
-    nameIds: [31],
+    name: 'Poison Antidote',
+    displayName: 'Poison Antidote',
+    nameIds: [0, 0, 31],
     plus: 0,
     saveBonus: 0,
     flags: 0,
     readied: false,
     notTreasure: false,
     ammoClip: false,
-    weight: 2,
+    weight: 1,
     quantity: 1,
-    value: 150,
-    special: [17, 12, 0],
+    value: 90,
+    special: [0, 0, 0],
   };
 }
 
@@ -540,7 +537,7 @@ export function resolveExplorationChoice(
  * Performs a 1990 Gold Box `SEARCH [X]` sweep on the squad's current square,
  * rolling once per square (`search:<eclKey>:<x>,<y>` in `state.triggeredEvents`)
  * using the party's best Notice / Bypass Security / Sensor Operation skill to
- * uncover hidden supply caches (Med-Kits, Frag Grenades, 75–220 CR) or detect
+ * uncover hidden supply caches (Poison Antidotes, Frag Grenades, 75–220 CR) or detect
  * concealed / sealed doors nearby.
  *
  * Note: Mutates `state.triggeredEvents` (and `state.explored` on secret door discovery),
@@ -597,7 +594,7 @@ export function performSectorSearch(
       const itemRoll = rollDice(1, 10);
       let item: ItemTemplate | null = null;
       if (blockedSides >= 3 || itemRoll <= 7) {
-        if (itemRoll <= 4) item = createSupplyItem(bundle, 'medkit');
+        if (itemRoll <= 4) item = createSupplyItem(bundle, 'antidote');
         else if (itemRoll <= 8) item = createSupplyItem(bundle, 'frag_grenade');
         else item = createSupplyItem(bundle, 'stun_grenade');
       }

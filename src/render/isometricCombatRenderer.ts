@@ -1,6 +1,7 @@
 import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
 import {
   getActiveDebuffBadges,
+  getCombatantCallsignMap,
   type Combatant,
   type CombatState,
   type CombatTheme,
@@ -13,6 +14,7 @@ import { hdAssetUrl } from '../engine/assetUrl';
 import { getIconUrl } from '../ui/portraitCanvas';
 
 export type WeaponAnimKind =
+  | 'unarmed'
   | 'melee'
   | 'laser'
   | 'bolt'
@@ -30,10 +32,17 @@ export type WeaponAnimKind =
 
 export interface CombatRenderContext {
   selectedTargetUid: string | null;
+  hoveredUnitUid?: string | null;
   hoverCell: { gx: number; gy: number } | null;
   reachableCells: Set<string>;
   targetPreviews: Map<string, TargetPreview>;
+  unitAcByUid?: Map<string, number>;
   grenadeMode: GrenadeKind | null;
+  actionTargetMode?: {
+    kind: 'medic' | 'use' | 'intimidate';
+    label: string;
+    validUids: Set<string>;
+  } | null;
   weaponLabel: string;
   weaponRange: number;
   isAutoQuick: boolean;
@@ -174,26 +183,39 @@ const THEME_PALETTES: Record<CombatTheme, ThemePalette> = {
   },
 };
 
-const BASE_TILE_W = 54;
-const BASE_TILE_H = 27;
-const MIN_ZOOM = 0.7;
-const MAX_ZOOM = 1.5;
+const BASE_TILE_W = 76;
+const BASE_TILE_H = 38;
+const MIN_ZOOM = 0.6;
+const MAX_ZOOM = 2.0;
+
+const SHORT_DEBUFF_CODE: Record<string, string> = {
+  blind: 'BLD',
+  stun: 'STN',
+  dizzy: 'DIZ',
+  scared: 'SCR',
+  poison: 'PSN',
+  slip: '0G',
+};
 
 // Mode 3: Scrolling Isometric 2D Turn-Based Ground & Zero-G Combat Renderer (PixiJS v8)
 // - Supports multi-room GEO-projected 28x20 arenas, 30x20 Mars/Venus wilderness arenas, & legacy 16x12 arenas
-// - Smooth camera tracking (camX/camY -> targetCamX/targetCamY) + drag pan + wheel zoom (0.7x..1.5x) + [C] snap
+// - Smooth camera tracking (camX/camY -> targetCamX/targetCamY) + drag pan + wheel/button zoom (0.6x..2.0x) + [C] snap
 // - Exact algebraic inverse screenToIso(px, py) at any camera offset & zoom
-// - Pooled sprites & pooled overhead Text labels for leak-free 60fps rendering
+// - Pooled sprites & pooled compact base callsign/HP plates + floating hover/selected unit inspector card
 export class IsometricCombatRenderer {
   private container = new Container();
   private tileGfx = new Graphics();
   private unitBaseGfx = new Graphics();
   private spriteLayer = new Container();
+  private overlayGfx = new Graphics();
   private fxGfx = new Graphics();
   private labelLayer = new Container();
   private popupLayer = new Container();
   private bannerGfx = new Graphics();
   private bannerText: Text;
+  private focusBadgeText: Text;
+  private inspectorTitleText: Text;
+  private inspectorBodyText: Text;
   private cameraHintText: Text;
 
   private attacks: AttackVisual[] = [];
@@ -216,6 +238,7 @@ export class IsometricCombatRenderer {
   private cameraInitialized = false;
   private lastTrackedTurnKey = '';
   private lastTrackedUnitPos = '';
+  private turnFocusAnim: { uid: string; side: number; startMs: number; durationMs: number } | null = null;
 
   // Live projection metrics updated each frame (used by isoToScreen & screenToIso)
   private tileW = BASE_TILE_W;
@@ -229,6 +252,7 @@ export class IsometricCombatRenderer {
     this.container.addChild(this.tileGfx);
     this.container.addChild(this.unitBaseGfx);
     this.container.addChild(this.spriteLayer);
+    this.container.addChild(this.overlayGfx);
     this.container.addChild(this.fxGfx);
     this.container.addChild(this.labelLayer);
     this.container.addChild(this.popupLayer);
@@ -248,6 +272,44 @@ export class IsometricCombatRenderer {
     this.bannerText.anchor.set(0.5, 0);
     this.container.addChild(this.bannerText);
 
+    this.focusBadgeText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 11,
+        fontWeight: 'bold',
+        fill: '#fef08a',
+        dropShadow: { color: '#000000', alpha: 1, distance: 1, blur: 2 },
+      }),
+    });
+    this.focusBadgeText.anchor.set(0.5, 1);
+    this.focusBadgeText.visible = false;
+    this.container.addChild(this.focusBadgeText);
+
+    this.inspectorTitleText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 11,
+        fontWeight: 'bold',
+        fill: '#fde047',
+      }),
+    });
+    this.inspectorTitleText.visible = false;
+    this.container.addChild(this.inspectorTitleText);
+
+    this.inspectorBodyText = new Text({
+      text: '',
+      style: new TextStyle({
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 10,
+        fill: '#e2e8f0',
+        lineHeight: 14,
+      }),
+    });
+    this.inspectorBodyText.visible = false;
+    this.container.addChild(this.inspectorBodyText);
+
     this.cameraHintText = new Text({
       text: '',
       style: new TextStyle({
@@ -258,7 +320,7 @@ export class IsometricCombatRenderer {
         dropShadow: { color: '#000000', alpha: 0.95, distance: 1, blur: 2 },
       }),
     });
-    this.cameraHintText.anchor.set(1, 1);
+    this.cameraHintText.anchor.set(0, 1);
     this.container.addChild(this.cameraHintText);
   }
 
@@ -268,6 +330,38 @@ export class IsometricCombatRenderer {
 
   public getZoom(): number {
     return this.zoom;
+  }
+
+  public setZoom(value: number): void {
+    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(value * 100) / 100));
+  }
+
+  public fitArenaToView(state: CombatState): void {
+    const W = Math.max(320, this.app.screen.width - 48);
+    const H = Math.max(240, this.app.screen.height - 96);
+    const living = state.combatants.filter(
+      (c) => !c.hasFled && c.character.status !== 'Dead' && c.character.status !== 'Comatose'
+    );
+    let minX = 0;
+    let maxX = state.width - 1;
+    let minY = 0;
+    let maxY = state.height - 1;
+    if (living.length > 0) {
+      minX = Math.max(0, Math.min(...living.map((u) => u.x)) - 2);
+      maxX = Math.min(state.width - 1, Math.max(...living.map((u) => u.x)) + 2);
+      minY = Math.max(0, Math.min(...living.map((u) => u.y)) - 2);
+      maxY = Math.min(state.height - 1, Math.max(...living.map((u) => u.y)) + 2);
+    }
+    const spanIsoX = Math.max(4, maxX - minX + (maxY - minY) + 2);
+    const spanIsoY = Math.max(4, maxX - minX + (maxY - minY) + 2);
+    const zW = W / (spanIsoX * (BASE_TILE_W * 0.5));
+    const zH = H / (spanIsoY * (BASE_TILE_H * 0.5));
+    this.setZoom(Math.min(1.25, Math.min(zW, zH)));
+    this.camX = (minX + maxX) * 0.5;
+    this.camY = (minY + maxY) * 0.5;
+    this.targetCamX = this.camX;
+    this.targetCamY = this.camY;
+    this.manualPanLocked = true;
   }
 
   public resetCameraForEncounter(state: CombatState): void {
@@ -281,14 +375,18 @@ export class IsometricCombatRenderer {
     for (const sp of this.spritePool.values()) sp.visible = false;
     for (const lbl of this.unitLabelPool.values()) lbl.visible = false;
     for (const dlbl of this.debuffLabelPool.values()) dlbl.visible = false;
+    this.focusBadgeText.visible = false;
+    this.inspectorTitleText.visible = false;
+    this.inspectorBodyText.visible = false;
 
     this.lastGridW = state.width;
     this.lastGridH = state.height;
-    this.zoom = state.width <= 18 ? 0.95 : 1.0;
+    this.zoom = 1.0;
     this.manualPanLocked = false;
     this.cameraInitialized = true;
     this.lastTrackedTurnKey = '';
     this.lastTrackedUnitPos = '';
+    this.turnFocusAnim = null;
 
     const active = state.combatants[state.turnIndex];
     if (active) {
@@ -423,15 +521,16 @@ export class IsometricCombatRenderer {
     damage: number
   ): void {
     const now = performance.now();
+    const isCloseQuarters = kind === 'melee' || kind === 'unarmed';
     this.unitAnims.set(attackerUid, {
       uid: attackerUid,
-      kind: kind === 'melee' ? 'melee_lunge' : 'ranged_recoil',
+      kind: isCloseQuarters ? 'melee_lunge' : 'ranged_recoil',
       fromX,
       fromY,
       toX,
       toY,
       startMs: now,
-      durationMs: kind === 'melee' ? 280 : 260,
+      durationMs: isCloseQuarters ? 260 : 260,
       useActionFrame: true,
     });
 
@@ -451,17 +550,19 @@ export class IsometricCombatRenderer {
       hit,
       startMs: now,
       durationMs:
-        kind === 'melee'
-          ? 280
-          : kind === 'rocket'
-            ? 360
-            : kind === 'plasma'
-              ? 340
-              : kind === 'gas'
-                ? 460
-                : kind === 'dazzle'
-                  ? 380
-                  : 260,
+        kind === 'unarmed'
+          ? 260
+          : kind === 'melee'
+            ? 280
+            : kind === 'rocket'
+              ? 360
+              : kind === 'plasma'
+                ? 340
+                : kind === 'gas'
+                  ? 460
+                  : kind === 'dazzle'
+                    ? 380
+                    : 260,
     });
 
     if (defenderUid && hit) {
@@ -636,7 +737,16 @@ export class IsometricCombatRenderer {
     if (active) {
       const turnKey = `${state.round}:${state.turnIndex}:${active.character.uid}`;
       const posKey = `${active.x},${active.y}`;
-      if (turnKey !== this.lastTrackedTurnKey || posKey !== this.lastTrackedUnitPos) {
+      const turnChanged = turnKey !== this.lastTrackedTurnKey;
+      if (turnChanged || posKey !== this.lastTrackedUnitPos) {
+        if (turnChanged) {
+          this.turnFocusAnim = {
+            uid: active.character.uid,
+            side: active.character.side,
+            startMs: now,
+            durationMs: 420,
+          };
+        }
         this.lastTrackedTurnKey = turnKey;
         this.lastTrackedUnitPos = posKey;
         this.manualPanLocked = false;
@@ -660,12 +770,17 @@ export class IsometricCombatRenderer {
 
     const tg = this.tileGfx;
     const ug = this.unitBaseGfx;
+    const og = this.overlayGfx;
     const fg = this.fxGfx;
     const bg = this.bannerGfx;
     tg.clear();
     ug.clear();
+    og.clear();
     fg.clear();
     bg.clear();
+    this.focusBadgeText.visible = false;
+    this.inspectorTitleText.visible = false;
+    this.inspectorBodyText.visible = false;
 
     // Backdrop
     tg.rect(0, 0, W, H).fill(state.isZeroG ? pal.backdropZeroG : pal.backdrop);
@@ -694,7 +809,8 @@ export class IsometricCombatRenderer {
         const cellKey = `${x},${y}`;
         const isDoor = kind === 'door' || Boolean(state.doorCells?.has(cellKey));
         const isHover = Boolean(hover && hover.gx === x && hover.gy === y);
-        const isReachable = isPlayerTurn && !ctx.grenadeMode && ctx.reachableCells.has(cellKey);
+        const isReachable =
+          isPlayerTurn && !ctx.grenadeMode && !ctx.actionTargetMode && ctx.reachableCells.has(cellKey);
         const inGrenadeBlast = Boolean(
           isPlayerTurn &&
             ctx.grenadeMode &&
@@ -818,7 +934,14 @@ export class IsometricCombatRenderer {
     }
 
     // Hover movement guide line from active hero to hovered reachable tile
-    if (isPlayerTurn && active && hover && !ctx.grenadeMode && ctx.reachableCells.has(`${hover.gx},${hover.gy}`)) {
+    if (
+      isPlayerTurn &&
+      active &&
+      hover &&
+      !ctx.grenadeMode &&
+      !ctx.actionTargetMode &&
+      ctx.reachableCells.has(`${hover.gx},${hover.gy}`)
+    ) {
       const p0 = this.isoToScreen(active.x, active.y);
       const p1 = this.isoToScreen(hover.gx, hover.gy);
       ug.moveTo(p0.x, p0.y).lineTo(p1.x, p1.y).stroke({ color: 0x34d399, width: 2.5, alpha: 0.75 });
@@ -878,14 +1001,26 @@ export class IsometricCombatRenderer {
       const by = b.y + fpb.reduce((s, [, fy]) => s + fy, 0) / fpb.length;
       return ax + ay - (bx + by);
     });
-    const spriteScale = Math.max(1.15, this.tileW / 24);
+    const callsigns = getCombatantCallsignMap(state);
+    const spriteScale = Math.max(1.05, this.tileW / 38);
+    type InspectedUnitInfo = {
+      unit: Combatant;
+      screenX: number;
+      screenY: number;
+      spriteTop: number;
+      preview?: TargetPreview;
+      isHovered: boolean;
+    };
+    let hoveredFound: InspectedUnitInfo | null = null;
+    let selectedFound: InspectedUnitInfo | null = null;
+    let activeScreenPos: { x: number; y: number; side: number; bossMult: number } | null = null;
 
     for (const c of sorted) {
       const ch = c.character;
       const fp = getFootprint(c);
       const iconDim = c.iconDim ?? (fp.length >= 4 ? 3 : fp.length === 2 ? 2 : 1);
       const isBossMultiTile = iconDim >= 2 || fp.length > 1;
-      const bossMult = iconDim >= 3 ? 1.65 : iconDim === 2 ? 1.35 : 1.0;
+      const bossMult = iconDim >= 3 ? 1.55 : iconDim === 2 ? 1.3 : 1.0;
       const unitScale = spriteScale * bossMult;
       const avgFx = fp.reduce((s, [fx]) => s + fx, 0) / fp.length;
       const avgFy = fp.reduce((s, [, fy]) => s + fy, 0) / fp.length;
@@ -926,7 +1061,7 @@ export class IsometricCombatRenderer {
 
       const p = this.isoToScreen(drawX + avgFx, drawY + avgFy);
       // Skip units way outside viewport
-      if (p.x < -120 || p.x > W + 120 || p.y < -120 || p.y > H + 120) {
+      if (p.x < -140 || p.x > W + 140 || p.y < -140 || p.y > H + 140) {
         continue;
       }
 
@@ -941,7 +1076,8 @@ export class IsometricCombatRenderer {
       const isAlliedNpc = ch.side === 0 && Boolean(ch.isCompanion || ch.isNpc);
       const preview = isEnemy && isPlayerTurn ? ctx.targetPreviews.get(ch.uid) : undefined;
       const isHoveredUnit = Boolean(
-        hover && fp.some(([fx, fy]) => hover.gx === c.x + fx && hover.gy === c.y + fy)
+        (ctx.hoveredUnitUid && ctx.hoveredUnitUid === ch.uid) ||
+          (hover && fp.some(([fx, fy]) => hover.gx === c.x + fx && hover.gy === c.y + fy))
       );
 
       // Bold crimson multi-tile boss footprint outlines under iconDim >= 2 units
@@ -966,54 +1102,170 @@ export class IsometricCombatRenderer {
         }
       }
 
+      // Clear faction base tile outline so squad vs. hostiles stand out immediately
+      if (!isDown && !isBossMultiTile && !isActive) {
+        const baseFill = isEnemy ? 0x881337 : isAlliedNpc ? 0x064e3b : 0x0c4a6e;
+        const baseRim = isEnemy
+          ? isSelected || isHoveredUnit
+            ? 0xfef08a
+            : 0xf43f5e
+          : isAlliedNpc
+            ? c.playerControlled
+              ? 0x34d399
+              : 0x22d3ee
+            : isHoveredUnit
+              ? 0xfef08a
+              : 0x38bdf8;
+        ug.poly([
+          p.x,
+          p.y - hh * 0.88,
+          p.x + hw * 0.88,
+          p.y,
+          p.x,
+          p.y + hh * 0.88,
+          p.x - hw * 0.88,
+          p.y,
+        ])
+          .fill({ color: baseFill, alpha: isHoveredUnit || isSelected ? 0.36 : 0.18 })
+          .stroke({ color: baseRim, width: isHoveredUnit || isSelected ? 2.6 : 1.5, alpha: 0.85 });
+      }
+
+      const isActionTarget = Boolean(
+        isPlayerTurn && ctx.actionTargetMode && ctx.actionTargetMode.validUids.has(ch.uid)
+      );
+
       if (isActive && !isDown) {
-        const pulse = 0.65 + 0.35 * Math.sin(now * 0.008);
+        activeScreenPos = { x: p.x, y: p.y, side: ch.side, bossMult };
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.011);
+        const primaryFill = ch.side === 0 ? 0x38bdf8 : 0xf43f5e;
+        const primaryRim = ch.side === 0 ? 0xfde047 : 0xfb7185;
+        const glowRim = ch.side === 0 ? 0x38bdf8 : 0xf97316;
         if (isBossMultiTile) {
           for (const [fx, fy] of fp) {
             const tp = this.isoToScreen(drawX + fx, drawY + fy);
             ug.poly([tp.x, tp.y - hh, tp.x + hw, tp.y, tp.x, tp.y + hh, tp.x - hw, tp.y])
-              .fill({ color: ch.side === 0 ? 0x38bdf8 : 0xf43f5e, alpha: 0.22 * pulse })
-              .stroke({ color: ch.side === 0 ? 0xfef08a : 0xfb7185, width: 3 });
+              .fill({ color: primaryFill, alpha: 0.25 + 0.24 * pulse })
+              .stroke({ color: primaryRim, width: 3.2 + 1.8 * pulse, alpha: 0.95 });
           }
         } else {
           ug.poly([p.x, p.y - hh, p.x + hw, p.y, p.x, p.y + hh, p.x - hw, p.y])
-            .fill({ color: ch.side === 0 ? 0x38bdf8 : 0xf43f5e, alpha: 0.24 * pulse })
-            .stroke({ color: ch.side === 0 ? 0xfef08a : 0xfb7185, width: 3 });
+            .fill({ color: primaryFill, alpha: 0.25 + 0.24 * pulse })
+            .stroke({ color: primaryRim, width: 3.2 + 1.8 * pulse, alpha: 0.98 });
+          const outerPad = 3 + 4 * pulse;
+          ug.poly([
+            p.x,
+            p.y - hh - outerPad * 0.5,
+            p.x + hw + outerPad,
+            p.y,
+            p.x,
+            p.y + hh + outerPad * 0.5,
+            p.x - hw - outerPad,
+            p.y,
+          ]).stroke({ color: glowRim, width: 1.8, alpha: 0.35 + 0.55 * pulse });
         }
+
+        // Bold pulsing tactical square frame around the active combatant throughout their turn
+        const sqHalf = (Math.max(hw * 0.62, 24 * this.zoom) * bossMult) + pulse * 4.5 * this.zoom;
+        const sqCx = p.x;
+        const sqCy = p.y - 10 * this.zoom * bossMult;
+        const brLen = Math.max(8, sqHalf * 0.38);
+        const lx = sqCx - sqHalf;
+        const rx = sqCx + sqHalf;
+        const ty = sqCy - sqHalf;
+        const by = sqCy + sqHalf;
+        og.rect(lx, ty, sqHalf * 2, sqHalf * 2).stroke({
+          color: glowRim,
+          width: 1.5,
+          alpha: 0.28 + 0.34 * pulse,
+        });
+        // Four bold L-corner lock brackets pulsing crisply
+        og.moveTo(lx, ty + brLen).lineTo(lx, ty).lineTo(lx + brLen, ty)
+          .moveTo(rx - brLen, ty).lineTo(rx, ty).lineTo(rx, ty + brLen)
+          .moveTo(rx, by - brLen).lineTo(rx, by).lineTo(rx - brLen, by)
+          .moveTo(lx + brLen, by).lineTo(lx, by).lineTo(lx, by - brLen)
+          .stroke({ color: primaryRim, width: 2.6 + 1.4 * pulse, alpha: 0.8 + 0.2 * pulse });
       }
 
-      if (isAlliedNpc && !isDown && !isActive) {
-        ug.ellipse(p.x, p.y + 1, hw * 0.72 * bossMult, hh * 0.72 * bossMult).stroke({
-          color: c.playerControlled ? 0x34d399 : 0x22d3ee,
-          width: 1.8,
-          alpha: 0.75,
+      // Highlight valid targets when in MEDIC / USE / INTIMIDATE click-to-target mode
+      if (isActionTarget) {
+        const tPulse = 0.55 + 0.45 * Math.sin(now * 0.012);
+        const tCol = ctx.actionTargetMode?.kind === 'intimidate' ? 0xfb7185 : 0x22d3ee;
+        const tRim = isHoveredUnit ? 0xfef08a : ctx.actionTargetMode?.kind === 'intimidate' ? 0xfacc15 : 0x34d399;
+        for (const [fx, fy] of fp) {
+          const tp = this.isoToScreen(drawX + fx, drawY + fy);
+          ug.poly([tp.x, tp.y - hh, tp.x + hw, tp.y, tp.x, tp.y + hh, tp.x - hw, tp.y])
+            .fill({ color: tCol, alpha: isHoveredUnit ? 0.46 : 0.24 + 0.16 * tPulse })
+            .stroke({ color: tRim, width: isHoveredUnit ? 3.4 : 2.4, alpha: 0.95 });
+        }
+        og.circle(p.x, p.y - 6 * this.zoom, (16 + tPulse * 6) * this.zoom * bossMult).stroke({
+          color: tRim,
+          width: isHoveredUnit ? 2.6 : 1.8,
+          alpha: 0.75 + 0.25 * tPulse,
         });
       }
 
       if (c.isGuarding && !isDown) {
-        ug.ellipse(p.x, p.y, hw * 0.76 * bossMult, hh * 0.76 * bossMult).stroke({
+        ug.ellipse(p.x, p.y, hw * 0.72 * bossMult, hh * 0.72 * bossMult).stroke({
           color: ch.side === 0 ? 0x38bdf8 : 0xf59e0b,
           width: 2,
           alpha: 0.85,
         });
       }
 
-      if (isEnemy && !isDown && isPlayerTurn && preview?.canAttack) {
-        const pulse = 0.6 + 0.4 * Math.sin(now * 0.009);
-        ug.ellipse(p.x, p.y, hw * 0.82 * bossMult, hh * 0.82 * bossMult).stroke({
+      if (isEnemy && !isDown && isPlayerTurn && !ctx.actionTargetMode && preview?.canAttack) {
+        const pulse = 0.62 + 0.38 * Math.sin(now * 0.009);
+        ug.ellipse(p.x, p.y, hw * 0.78 * bossMult, hh * 0.78 * bossMult).stroke({
           color: isSelected || isHoveredUnit ? 0xfef08a : 0xf43f5e,
           width: isSelected || isHoveredUnit ? 3 : 2,
           alpha: pulse,
         });
-      } else if (isSelected && !isDown) {
-        ug.ellipse(p.x, p.y, hw * 0.86 * bossMult, hh * 0.86 * bossMult).stroke({ color: 0xf43f5e, width: 2.5 });
+      } else if ((isSelected || isHoveredUnit) && !isDown) {
+        ug.ellipse(p.x, p.y, hw * 0.82 * bossMult, hh * 0.82 * bossMult).stroke({
+          color: isHoveredUnit ? 0xfef08a : 0xf43f5e,
+          width: 2.5,
+        });
       }
 
       if (isDown) {
         if (c.hasFled) continue;
-        ug.ellipse(p.x, p.y + 2, 10 * bossMult * this.zoom, 5 * bossMult * this.zoom)
-          .fill({ color: ch.side === 0 ? 0x1d4ed8 : 0x991b1b, alpha: 0.45 })
-          .stroke({ color: 0x090d16, width: 1.5 });
+        ug.ellipse(p.x, p.y + 2, 11 * bossMult * this.zoom, 5.5 * bossMult * this.zoom)
+          .fill({ color: ch.side === 0 ? 0x1d4ed8 : 0x991b1b, alpha: isActionTarget ? 0.75 : 0.45 })
+          .stroke({ color: isActionTarget ? 0x34d399 : 0x090d16, width: isActionTarget ? 2.2 : 1.5 });
+        // If this downed ally is a valid Medic / Use target, show their callsign plate & allow hover inspection!
+        if (isActionTarget) {
+          const callsign = callsigns.get(ch.uid) ?? 'P?';
+          const plateY = Math.round(p.y + Math.min(18, hh * 0.42));
+          const plateW = 46;
+          const plateH = 12;
+          const plateX = Math.round(p.x - plateW * 0.5);
+          og.roundRect(plateX, plateY, plateW, plateH, 3)
+            .fill({ color: 0x022c22, alpha: 0.94 })
+            .stroke({ color: isHoveredUnit ? 0xfef08a : 0x34d399, width: 1.5 });
+          let lbl = this.unitLabelPool.get(ch.uid);
+          if (!lbl) {
+            lbl = new Text({
+              text: `${callsign} ✚`,
+              style: new TextStyle({
+                fontFamily: 'ui-monospace, monospace',
+                fontSize: 9,
+                fontWeight: 'bold',
+                fill: '#6ee7b7',
+              }),
+            });
+            lbl.anchor.set(0.5, 0.5);
+            this.labelLayer.addChild(lbl);
+            this.unitLabelPool.set(ch.uid, lbl);
+          }
+          const downTxt = `${callsign} ✚`;
+          if (lbl.text !== downTxt) lbl.text = downTxt;
+          if (lbl.style.fill !== '#6ee7b7') lbl.style.fill = '#6ee7b7';
+          lbl.x = Math.round(p.x);
+          lbl.y = Math.round(plateY + plateH * 0.5);
+          lbl.visible = true;
+          if (isHoveredUnit) {
+            hoveredFound = { unit: c, screenX: p.x, screenY: p.y, spriteTop: p.y - 16, preview: undefined, isHovered: true };
+          }
+        }
         continue;
       }
 
@@ -1022,7 +1274,7 @@ export class IsometricCombatRenderer {
         : Math.sin(now * 0.006 + c.y * 2) > 0.35
           ? -1
           : 0;
-      ug.ellipse(p.x, p.y + 3 * this.zoom, 12 * bossMult * this.zoom, 5 * bossMult * this.zoom).fill({
+      ug.ellipse(p.x, p.y + 2 * this.zoom, 13 * bossMult * this.zoom, 5.5 * bossMult * this.zoom).fill({
         color: 0x000000,
         alpha: 0.55,
       });
@@ -1030,7 +1282,7 @@ export class IsometricCombatRenderer {
       const frameKey: 'ready' | 'action' = useActionFrame ? 'action' : 'ready';
       const cpicTex = ch.cpicKey ? this.getCpicTexture(ch.cpicKey, frameKey) : null;
       const tex = cpicTex ?? this.getIconTexture(ch.iconId ?? ch.portraitId ?? 0, frameKey);
-      const effectiveScale = cpicTex && cpicTex.width > 36 ? spriteScale * 1.15 : unitScale;
+      const effectiveScale = cpicTex && cpicTex.width > 36 ? spriteScale * 1.1 : unitScale;
       if (tex) {
         let sp = this.spritePool.get(ch.uid);
         if (!sp) {
@@ -1044,85 +1296,100 @@ export class IsometricCombatRenderer {
         const faceLeft = c.facing >= 5 || ch.side === 1;
         sp.scale.set(faceLeft ? -effectiveScale : effectiveScale, effectiveScale);
         sp.x = Math.round(p.x + shakeX);
-        sp.y = Math.round(p.y + 4 * this.zoom + hopY + bob);
+        sp.y = Math.round(p.y + 3 * this.zoom + hopY + bob);
         sp.tint = isHitFlash ? 0xff7070 : !cpicTex && ch.side === 1 ? 0xffd0d0 : 0xffffff;
         this.spriteLayer.setChildIndex(sp, this.spriteLayer.children.length - 1);
       } else {
         ug.roundRect(
-          p.x - 8 * bossMult * this.zoom,
-          p.y - 26 * bossMult * this.zoom,
-          16 * bossMult * this.zoom,
-          22 * bossMult * this.zoom,
+          p.x - 9 * bossMult * this.zoom,
+          p.y - 28 * bossMult * this.zoom,
+          18 * bossMult * this.zoom,
+          24 * bossMult * this.zoom,
           4
         )
           .fill(ch.side === 0 ? 0x2563eb : 0xb91c1c)
           .stroke({ color: 0x090d16, width: 2 });
       }
 
-      // HP bar & overhead badge
-      const spriteTop = p.y - 25 * unitScale + hopY;
-      const hpRatio = Math.max(0, ch.hpCurrent / Math.max(1, ch.hpMax));
-      const hpBarW = Math.round(30 * (isBossMultiTile ? 1.45 : 1));
-      const hpHalf = Math.round(hpBarW * 0.5);
-      ug.rect(p.x - hpHalf, spriteTop - 4, hpBarW, 4).fill(0x090d16);
-      ug.rect(p.x - hpHalf + 1, spriteTop - 3, (hpBarW - 2) * hpRatio, 2).fill(
-        hpRatio > 0.5 ? 0x4ade80 : hpRatio > 0.25 ? 0xfacc15 : 0xef4444
-      );
-
+      const spriteTop = p.y - 24 * unitScale + hopY;
       const debuffs = getActiveDebuffBadges(ch);
-      if (isActive && ch.side === 0) {
-        const ay = spriteTop - (debuffs.length > 0 ? 36 : 22) + Math.sin(now * 0.008) * 3;
-        fg.poly([p.x, ay + 7, p.x - 6, ay, p.x + 6, ay]).fill(0xfacc15).stroke({ color: 0x090d16, width: 1.5 });
+      const callsign = callsigns.get(ch.uid) ?? (isEnemy ? 'E?' : 'P?');
+
+      // Compact base-anchored Callsign + HP plate (drawn on overlayGfx ABOVE all sprites so it never hides behind foreground units or collides with rows above!)
+      const hpRatio = Math.max(0, ch.hpCurrent / Math.max(1, ch.hpMax));
+      const plateY = Math.round(p.y + Math.min(18, hh * 0.42) + hopY);
+      const tagW = callsign.length >= 3 ? 23 : 19;
+      const barW = Math.round((isBossMultiTile ? 42 : 30) * Math.max(0.85, Math.min(1.25, this.zoom)));
+      const plateW = tagW + barW + 5;
+      const plateH = 12;
+      const plateX = Math.round(p.x - plateW * 0.5);
+      const plateBorder = isActive
+        ? 0xfde047
+        : isSelected || isHoveredUnit
+          ? 0xfef08a
+          : isEnemy
+            ? 0xf43f5e
+            : isAlliedNpc
+              ? 0x22d3ee
+              : 0x38bdf8;
+      const tagBg = isEnemy ? 0x4c0519 : isAlliedNpc ? 0x064e3b : 0x082f49;
+
+      og.roundRect(plateX, plateY, plateW, plateH, 3)
+        .fill({ color: 0x020617, alpha: 0.9 })
+        .stroke({ color: plateBorder, width: isActive || isSelected || isHoveredUnit ? 1.5 : 1, alpha: 0.92 });
+      og.roundRect(plateX + 1, plateY + 1, tagW - 1, plateH - 2, 2).fill({ color: tagBg, alpha: 0.95 });
+
+      const hpX = plateX + tagW + 2;
+      const hpY = plateY + 3;
+      const hpH = plateH - 6;
+      og.rect(hpX, hpY, barW, hpH).fill(0x1e293b);
+      if (hpRatio > 0) {
+        og.rect(hpX, hpY, Math.max(2, Math.round(barW * hpRatio)), hpH).fill(
+          hpRatio > 0.5 ? 0x4ade80 : hpRatio > 0.25 ? 0xfacc15 : 0xef4444
+        );
       }
 
-      let badgeLine = isAlliedNpc
-        ? `${c.playerControlled ? '★' : '◈'}${ch.name.slice(0, 10)}`
-        : ch.name.slice(0, 11);
-      let badgeFill = isActive
+      // Compact callsign label inside left compartment of the base plate
+      const tagFill = isActive
         ? '#fde047'
-        : isAlliedNpc
-          ? c.playerControlled
-            ? '#6ee7b7'
-            : '#67e8f9'
-          : ch.side === 0
-            ? '#f8fafc'
-            : '#fca5a5';
-      if (isEnemy && isPlayerTurn && (isHoveredUnit || isSelected) && preview) {
-        if (preview.canAttack) {
-          badgeLine = `🎯 ${preview.hitChancePct}% (D:${preview.distance})`;
-          badgeFill = '#fef08a';
-        } else if (preview.reason === 'out_of_range') {
-          badgeLine = `OUT OF RNG (${preview.distance}>${preview.weaponRange})`;
-          badgeFill = '#94a3b8';
-        } else if (preview.reason === 'los_blocked') {
-          badgeLine = 'LOS BLOCKED';
-          badgeFill = '#fb923c';
-        }
-      }
-
+        : isEnemy
+          ? '#fda4af'
+          : isAlliedNpc
+            ? '#67e8f9'
+            : '#bae6fd';
       let lbl = this.unitLabelPool.get(ch.uid);
       if (!lbl) {
         lbl = new Text({
-          text: badgeLine,
+          text: callsign,
           style: new TextStyle({
             fontFamily: 'ui-monospace, monospace',
-            fontSize: 10,
+            fontSize: 9,
             fontWeight: 'bold',
-            fill: badgeFill,
-            dropShadow: { color: '#000000', alpha: 0.95, distance: 1, blur: 2 },
+            fill: tagFill,
           }),
         });
-        lbl.anchor.set(0.5, 1);
+        lbl.anchor.set(0.5, 0.5);
         this.labelLayer.addChild(lbl);
         this.unitLabelPool.set(ch.uid, lbl);
       }
-      if (lbl.text !== badgeLine) lbl.text = badgeLine;
-      if (lbl.style.fill !== badgeFill) lbl.style.fill = badgeFill;
-      lbl.x = Math.round(p.x);
-      lbl.y = Math.round(spriteTop - 6);
+      if (lbl.text !== callsign) lbl.text = callsign;
+      if (lbl.style.fill !== tagFill) lbl.style.fill = tagFill;
+      lbl.x = Math.round(plateX + tagW * 0.5);
+      lbl.y = Math.round(plateY + plateH * 0.5);
       lbl.visible = true;
 
-      // Persistent on-unit debuff badges & animated OVA status halos (BLIND / STUN / DIZZY / SCARED / POISON / 0G-SLIP)
+      if (isActive && ch.side === 0) {
+        const ay = spriteTop - (debuffs.length > 0 ? 22 : 10) + Math.sin(now * 0.008) * 3;
+        fg.poly([p.x, ay + 7, p.x - 6, ay, p.x + 6, ay]).fill(0xfacc15).stroke({ color: 0x090d16, width: 1.5 });
+      }
+
+      if (isHoveredUnit) {
+        hoveredFound = { unit: c, screenX: p.x, screenY: p.y, spriteTop, preview, isHovered: true };
+      } else if (isSelected && isEnemy) {
+        selectedFound = { unit: c, screenX: p.x, screenY: p.y, spriteTop, preview, isHovered: false };
+      }
+
+      // Persistent compact debuff chips & animated OVA status halos (only shown on affected units)
       if (debuffs.length > 0) {
         const primary = debuffs[0];
         const headY = spriteTop + 6 * this.zoom;
@@ -1138,7 +1405,7 @@ export class IsometricCombatRenderer {
             const ang = now * 0.0045 + (si * Math.PI * 2) / 3;
             const sx = p.x + Math.cos(ang) * rx;
             const sy = headY + Math.sin(ang) * ry;
-            const sr = 3.2 * this.zoom;
+            const sr = 3.0 * this.zoom;
             fg.poly([sx, sy - sr, sx + sr * 0.45, sy, sx, sy + sr, sx - sr * 0.45, sy]).fill(0xffffff);
             fg.poly([sx - sr, sy, sx, sy - sr * 0.45, sx + sr, sy, sx, sy + sr * 0.45]).fill(0xfde047);
           }
@@ -1165,34 +1432,70 @@ export class IsometricCombatRenderer {
           });
         }
 
-        const pillText = debuffs.map((d) => d.label).join(' ');
+        const pillText = debuffs.map((d) => SHORT_DEBUFF_CODE[d.key] ?? d.label.slice(0, 3)).join('·');
         let dlbl = this.debuffLabelPool.get(ch.uid);
         if (!dlbl) {
           dlbl = new Text({
             text: pillText,
             style: new TextStyle({
               fontFamily: 'ui-monospace, monospace',
-              fontSize: 9,
+              fontSize: 8.5,
               fontWeight: 'bold',
               fill: primary.color,
-              dropShadow: { color: '#000000', alpha: 1, distance: 1, blur: 1 },
             }),
           });
-          dlbl.anchor.set(0.5, 1);
+          dlbl.anchor.set(0.5, 0.5);
           this.labelLayer.addChild(dlbl);
           this.debuffLabelPool.set(ch.uid, dlbl);
         }
         if (dlbl.text !== pillText) dlbl.text = pillText;
         if (dlbl.style.fill !== primary.color) dlbl.style.fill = primary.color;
-        const pillY = Math.round(spriteTop - 20);
-        const pillW = Math.max(38, pillText.length * 6.1 + 10);
-        const pillH = 14;
-        fg.roundRect(p.x - pillW * 0.5, pillY - pillH, pillW, pillH, 4)
-          .fill({ color: primary.bgColor, alpha: 0.9 })
-          .stroke({ color: primary.strokeColor, width: 1.3, alpha: 0.95 });
+        const pillY = Math.round(spriteTop - 3);
+        const pillW = Math.max(24, pillText.length * 5.6 + 8);
+        const pillH = 11;
+        og.roundRect(p.x - pillW * 0.5, pillY - pillH, pillW, pillH, 3)
+          .fill({ color: primary.bgColor, alpha: 0.92 })
+          .stroke({ color: primary.strokeColor, width: 1.1, alpha: 0.95 });
         dlbl.x = Math.round(p.x);
-        dlbl.y = pillY - 1;
+        dlbl.y = Math.round(pillY - pillH * 0.5);
         dlbl.visible = true;
+      }
+    }
+
+    const inspectedUnit: InspectedUnitInfo | null = hoveredFound ?? selectedFound;
+    if (inspectedUnit && inspectedUnit.unit.character.side === 1 && isPlayerTurn && inspectedUnit.preview) {
+      const pv = inspectedUnit.preview;
+      let focusMsg = '';
+      let focusFill = '#fef08a';
+      let focusStroke = 0xfacc15;
+      if (pv.canAttack) {
+        focusMsg = `🎯 ${pv.hitChancePct}% • D:${pv.distance}`;
+      } else if (pv.reason === 'out_of_range') {
+        focusMsg = `OUT OF RNG (${pv.distance}>${pv.weaponRange})`;
+        focusFill = '#cbd5e1';
+        focusStroke = 0x64748b;
+      } else if (pv.reason === 'los_blocked') {
+        focusMsg = 'LOS BLOCKED';
+        focusFill = '#fdba74';
+        focusStroke = 0xf97316;
+      } else if (pv.reason === 'no_ammo') {
+        focusMsg = 'NO AMMO';
+        focusFill = '#fda4af';
+        focusStroke = 0xf43f5e;
+      }
+      if (focusMsg) {
+        if (this.focusBadgeText.text !== focusMsg) this.focusBadgeText.text = focusMsg;
+        if (this.focusBadgeText.style.fill !== focusFill) this.focusBadgeText.style.fill = focusFill;
+        const fw = Math.ceil(this.focusBadgeText.width) + 12;
+        const fh = 16;
+        const fx = Math.max(fw * 0.5 + 8, Math.min(W - fw * 0.5 - 8, inspectedUnit.screenX));
+        const fy = Math.max(54, inspectedUnit.spriteTop - 16);
+        bg.roundRect(fx - fw * 0.5, fy - fh, fw, fh, 4)
+          .fill({ color: 0x020617, alpha: 0.92 })
+          .stroke({ color: focusStroke, width: 1.4, alpha: 0.95 });
+        this.focusBadgeText.x = Math.round(fx);
+        this.focusBadgeText.y = Math.round(fy - 1);
+        this.focusBadgeText.visible = true;
       }
     }
 
@@ -1205,14 +1508,69 @@ export class IsometricCombatRenderer {
       const p1 = this.isoToScreen(a.x1, a.y1);
       const muzzleLift = 18 * this.zoom;
 
-      if (a.kind === 'melee') {
+      if (a.kind === 'unarmed') {
+        // 1988 Anime OVA Kinetic Strike: directional impact shockwave + radiating action spikes (never a cyan arc/laser)
+        const dirAng = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+        const cx = p1.x - Math.cos(dirAng) * 4 * this.zoom;
+        const cy = p1.y - muzzleLift;
+        if (a.hit) {
+          if (t < 0.45) {
+            const flashAlpha = (1 - t / 0.45) * 0.8;
+            fg.circle(cx, cy, (6 + t * 10) * this.zoom).fill({ color: 0xfef08a, alpha: flashAlpha });
+            fg.circle(cx, cy, (3 + t * 6) * this.zoom).fill({ color: 0xffffff, alpha: flashAlpha });
+          }
+          fg.circle(cx, cy, (6 + t * 19) * this.zoom).stroke({
+            color: 0xf59e0b,
+            width: (3.8 * alpha + 1) * this.zoom,
+            alpha,
+          });
+          fg.circle(cx, cy, (4 + t * 13) * this.zoom).stroke({
+            color: 0xffffff,
+            width: 1.8 * this.zoom,
+            alpha: alpha * 0.9,
+          });
+          for (let i = 0; i < 6; i++) {
+            const ang = dirAng + (i - 2.5) * 0.58;
+            const innerR = (5 + t * 6) * this.zoom;
+            const outerR = (13 + (i % 2 === 0 ? 11 : 6) * t + (i === 2 || i === 3 ? 5 : 0)) * this.zoom;
+            fg.moveTo(cx + Math.cos(ang) * innerR, cy + Math.sin(ang) * innerR)
+              .lineTo(cx + Math.cos(ang) * outerR, cy + Math.sin(ang) * outerR)
+              .stroke({
+                color: i % 2 === 0 ? 0xffffff : 0xfde047,
+                width: (i % 2 === 0 ? 2.4 : 1.8) * alpha + 0.6,
+                alpha,
+              });
+          }
+        } else {
+          // Whiff speed-lines sweeping past target on unarmed miss
+          const perp = dirAng + Math.PI * 0.5;
+          for (let s = -1; s <= 1; s++) {
+            const off = s * 5 * this.zoom;
+            const startD = (-10 + t * 16) * this.zoom;
+            const endD = (4 + t * 22) * this.zoom;
+            fg.moveTo(cx + Math.cos(dirAng) * startD + Math.cos(perp) * off, cy + Math.sin(dirAng) * startD + Math.sin(perp) * off)
+              .lineTo(cx + Math.cos(dirAng) * endD + Math.cos(perp) * off, cy + Math.sin(dirAng) * endD + Math.sin(perp) * off)
+              .stroke({ color: 0xcbd5e1, width: 1.8 * alpha + 0.5, alpha: alpha * 0.85 });
+          }
+        }
+      } else if (a.kind === 'melee') {
+        // Directional steel/silver bladed slash with explicit moveTo() before arc() (prevents PixiJS v8 stray line from prior path)
+        const dirAng = Math.atan2(p1.y - p0.y, p1.x - p0.x);
         const cx = p1.x;
         const cy = p1.y - muzzleLift;
-        const r = (18 + t * 12) * this.zoom;
-        const startAng = -Math.PI * 0.85 + t * 0.4;
-        const endAng = startAng + Math.PI * 0.9;
-        fg.arc(cx, cy, r, startAng, endAng).stroke({ color: 0x38bdf8, width: 6 * alpha + 1, alpha });
-        fg.arc(cx, cy, r - 2, startAng + 0.1, endAng - 0.1).stroke({ color: 0xffffff, width: 2.5, alpha });
+        const r = (18 + t * 10) * this.zoom;
+        const startAng = dirAng - Math.PI * 0.52 + t * 0.32;
+        const endAng = startAng + Math.PI * 0.85;
+        const outerCol = a.hit ? 0xe2e8f0 : 0x94a3b8;
+        fg.moveTo(cx + Math.cos(startAng) * r, cy + Math.sin(startAng) * r)
+          .arc(cx, cy, r, startAng, endAng)
+          .stroke({ color: outerCol, width: (a.hit ? 5.5 : 3.2) * alpha + 1, alpha });
+        const rIn = Math.max(4, r - 2.5 * this.zoom);
+        const inStart = startAng + 0.08;
+        const inEnd = endAng - 0.08;
+        fg.moveTo(cx + Math.cos(inStart) * rIn, cy + Math.sin(inStart) * rIn)
+          .arc(cx, cy, rIn, inStart, inEnd)
+          .stroke({ color: 0xffffff, width: (a.hit ? 2.4 : 1.3) * alpha + 0.5, alpha: a.hit ? alpha : alpha * 0.7 });
       } else if (a.kind === 'plasma') {
         // 1988 Anime OVA Superheated Magenta/Cyan Plasma Lance & Shockwave
         const prog = Math.min(1, t * 1.55);
@@ -1470,6 +1828,55 @@ export class IsometricCombatRenderer {
       }
     }
 
+    // 3b. Shrinking Turn-Transition Lock-On Square (big viewport frame -> snaps tightly onto newly active combatant)
+    if (this.turnFocusAnim && activeScreenPos && active?.character.uid === this.turnFocusAnim.uid) {
+      const elapsed = now - this.turnFocusAnim.startMs;
+      if (elapsed >= this.turnFocusAnim.durationMs) {
+        this.turnFocusAnim = null;
+      } else if (elapsed >= 0) {
+        const t = elapsed / this.turnFocusAnim.durationMs;
+        const ease = 1 - Math.pow(1 - t, 3);
+        const startHalf = Math.max(150, Math.min(W, H) * 0.38);
+        const endHalf = Math.max(hw * 0.62, 24 * this.zoom) * activeScreenPos.bossMult;
+        const half = startHalf + (endHalf - startHalf) * ease;
+        const cx = activeScreenPos.x;
+        const cy = activeScreenPos.y - 10 * this.zoom * activeScreenPos.bossMult;
+        const mainCol = activeScreenPos.side === 0 ? 0xfde047 : 0xf43f5e;
+        const accentCol = activeScreenPos.side === 0 ? 0x38bdf8 : 0xfb923c;
+        const alpha = 0.95 - t * 0.18;
+        const lx = cx - half;
+        const rx = cx + half;
+        const ty = cy - half;
+        const by = cy + half;
+        const br = Math.max(12, half * 0.28);
+
+        fg.rect(lx, ty, half * 2, half * 2)
+          .fill({ color: mainCol, alpha: (1 - ease) * 0.08 })
+          .stroke({ color: accentCol, width: 2.2, alpha: alpha * 0.65 });
+        fg.moveTo(lx, ty + br).lineTo(lx, ty).lineTo(lx + br, ty)
+          .moveTo(rx - br, ty).lineTo(rx, ty).lineTo(rx, ty + br)
+          .moveTo(rx, by - br).lineTo(rx, by).lineTo(rx - br, by)
+          .moveTo(lx + br, by).lineTo(lx, by).lineTo(lx, by - br)
+          .stroke({ color: mainCol, width: 4.2 - 1.2 * ease, alpha });
+        // Midpoint tactical reticle ticks
+        const tick = Math.max(6, half * 0.1);
+        fg.moveTo(cx, ty).lineTo(cx, ty + tick)
+          .moveTo(cx, by).lineTo(cx, by - tick)
+          .moveTo(lx, cy).lineTo(lx + tick, cy)
+          .moveTo(rx, cy).lineTo(rx - tick, cy)
+          .stroke({ color: 0xffffff, width: 2, alpha: alpha * 0.85 });
+        // Crisp white lock-on flash as square reaches target
+        if (t > 0.78) {
+          const ft = (t - 0.78) / 0.22;
+          fg.rect(lx - 2, ty - 2, half * 2 + 4, half * 2 + 4).stroke({
+            color: 0xffffff,
+            width: 3 * (1 - ft) + 1,
+            alpha: (1 - ft) * 0.95,
+          });
+        }
+      }
+    }
+
     // 4. Floating damage / miss popups (managed lifecycle, zero texture leaks)
     const alivePopups: FloatingPopup[] = [];
     for (const pop of this.popups) {
@@ -1513,6 +1920,17 @@ export class IsometricCombatRenderer {
     } else if (ctx.grenadeMode) {
       bannerMsg = `THROW ${ctx.grenadeMode.toUpperCase()} GRENADE — CLICK TARGET TILE (3×3 BLAST) OR [ESC] TO CANCEL`;
       borderCol = 0xfacc15;
+    } else if (ctx.actionTargetMode) {
+      if (ctx.actionTargetMode.kind === 'medic') {
+        bannerMsg = '✚ MEDIC AID — CLICK A HIGHLIGHTED ALLY TO TREAT OR [ESC] TO CANCEL';
+        borderCol = 0x22d3ee;
+      } else if (ctx.actionTargetMode.kind === 'use') {
+        bannerMsg = `💊 USE ${ctx.actionTargetMode.label.toUpperCase()} — CLICK A HIGHLIGHTED ALLY OR [ESC] TO CANCEL`;
+        borderCol = 0x34d399;
+      } else {
+        bannerMsg = '💢 INTIMIDATE — CLICK AN ADJACENT HIGHLIGHTED HOSTILE OR [ESC] TO CANCEL';
+        borderCol = 0xfb7185;
+      }
     } else if (ctx.isAutoQuick) {
       bannerMsg = `ROUND ${state.round} • QUICK AUTO-COMBAT ACTIVE — PRESS [Q] TO TAKE MANUAL CONTROL`;
       borderCol = 0x38bdf8;
@@ -1535,15 +1953,62 @@ export class IsometricCombatRenderer {
     this.bannerText.x = W * 0.5;
     this.bannerText.y = 14;
 
-    // Subtle bottom-right camera zoom/pan badge
+    // 5b. Clean Top-Left Floating Unit Inspector Card (hovered unit or selected enemy — zero map overlap!)
+    if (inspectedUnit) {
+      const iu = inspectedUnit.unit;
+      const ich = iu.character;
+      const ics = callsigns.get(ich.uid) ?? '';
+      const isHostile = ich.side === 1;
+      const acVal = ctx.unitAcByUid?.get(ich.uid);
+      const idebuffs = getActiveDebuffBadges(ich);
+      const titleLine = `[${ics}] ${ich.name.toUpperCase()}${iu.isGuarding ? ' • GUARD' : ''}`;
+      const pv = inspectedUnit.preview;
+      const statParts: string[] = [`HP ${ich.hpCurrent}/${ich.hpMax}`];
+      if (acVal !== undefined) statParts.push(`AC ${acVal}`);
+      if (isHostile && pv) {
+        if (pv.canAttack) statParts.push(`🎯 ${pv.hitChancePct}% (D:${pv.distance})`);
+        else if (pv.reason === 'out_of_range') statParts.push(`OOR (${pv.distance}>${pv.weaponRange})`);
+        else if (pv.reason === 'los_blocked') statParts.push('LOS BLOCKED');
+        else if (pv.reason === 'no_ammo') statParts.push('NO AMMO');
+      } else if (!isHostile) {
+        statParts.push(`MP ${iu.mpRemaining}`);
+        statParts.push(`ROF ${iu.attacksRemaining}`);
+      }
+      const bodyLines = [statParts.join(' • ')];
+      if (idebuffs.length > 0) {
+        bodyLines.push(`STATUS: ${idebuffs.map((d) => d.label).join(' · ')}`);
+      }
+      const bodyStr = bodyLines.join('\n');
+      const titleColor = isHostile ? '#fda4af' : ich.isCompanion || ich.isNpc ? '#67e8f9' : '#bae6fd';
+      const cardBorder = isHostile ? 0xf43f5e : ich.isCompanion || ich.isNpc ? 0x22d3ee : 0x38bdf8;
+      if (this.inspectorTitleText.text !== titleLine) this.inspectorTitleText.text = titleLine;
+      if (this.inspectorTitleText.style.fill !== titleColor) this.inspectorTitleText.style.fill = titleColor;
+      if (this.inspectorBodyText.text !== bodyStr) this.inspectorBodyText.text = bodyStr;
+
+      const cardW = Math.min(W - 24, Math.max(210, Math.ceil(Math.max(this.inspectorTitleText.width, this.inspectorBodyText.width)) + 20));
+      const cardH = 38 + (bodyLines.length > 1 ? 14 : 0);
+      const cardX = 12;
+      const cardY = 44;
+      bg.roundRect(cardX, cardY, cardW, cardH, 6)
+        .fill({ color: 0x020617, alpha: 0.92 })
+        .stroke({ color: cardBorder, width: 1.5, alpha: 0.9 });
+      this.inspectorTitleText.x = cardX + 10;
+      this.inspectorTitleText.y = cardY + 6;
+      this.inspectorTitleText.visible = true;
+      this.inspectorBodyText.x = cardX + 10;
+      this.inspectorBodyText.y = cardY + 21;
+      this.inspectorBodyText.visible = true;
+    }
+
+    // Subtle bottom-left camera pan/zoom badge (leaves bottom-right clear for interactive zoom buttons)
     const zoomPct = Math.round(this.zoom * 100);
-    const camBadge = `CAM ${state.width}×${state.height} • ZOOM ${zoomPct}% • DRAG PAN • WHEEL ZOOM • [C] CENTER`;
+    const camBadge = `MAP ${state.width}×${state.height} • ZOOM ${zoomPct}% • DRAG PAN • WHEEL`;
     if (this.cameraHintText.text !== camBadge) this.cameraHintText.text = camBadge;
-    const chW = Math.ceil(this.cameraHintText.width) + 16;
-    bg.roundRect(W - chW - 10, H - 24, chW, 18, 4)
+    const chW = Math.ceil(this.cameraHintText.width) + 14;
+    bg.roundRect(10, H - 24, chW, 18, 4)
       .fill({ color: 0x020617, alpha: 0.72 })
       .stroke({ color: 0x334155, width: 1, alpha: 0.7 });
-    this.cameraHintText.x = W - 18;
+    this.cameraHintText.x = 17;
     this.cameraHintText.y = H - 10;
   }
 }

@@ -536,8 +536,8 @@ export function renderInteractiveSalvationStation(
                   }</div>
                 </button>
                 <button id="port-medsup" type="button" class="text-left p-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-400/60 text-emerald-200 transition cursor-pointer">
-                  <div class="text-xs font-black">💊 MED SUPPLIES</div>
-                  <div class="text-[10px] opacity-80">Buy Field Med-Kit (80 CR)</div>
+                  <div class="text-xs font-black">🧪 POISON ANTIDOTE</div>
+                  <div class="text-[10px] opacity-80">Buy Poison Antidote (400 CR)</div>
                 </button>
               </div>
               <button id="port-full-drydock" type="button" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 text-xs font-bold cursor-pointer">
@@ -825,8 +825,8 @@ export function renderInteractiveSalvationStation(
       btn.addEventListener('click', () => {
         const ch = party[Number(btn.dataset.hqTrain)];
         if (!ch) return;
-        if (ch.status === 'Dead') {
-          cb.onToast(`${ch.name} must be conscious to train — visit Med-Bay Clinic first.`);
+        if (ch.status !== 'Okay') {
+          cb.onToast(`${ch.name} must be healthy (Okay) to train — visit Med-Bay Clinic first.`);
           return;
         }
         if (ch.level >= 8) {
@@ -1005,22 +1005,22 @@ export function renderInteractiveSalvationStation(
       render();
     });
     mount.querySelector('#port-medsup')?.addEventListener('click', () => {
-      const med = supplies.find((s) => s.id === 'supply_medkit');
-      if (!med) return;
+      const antidote = supplies.find((s) => s.id === 'supply_antidote_vial');
+      if (!antidote) return;
       const target = party.find((c) => c.inventory.length < 16) ?? buyer;
-      if (!deductSquadCredits(party, med.price)) {
-        cb.onToast(`Need ${med.price} CR for a Field Med-Kit.`);
+      if (!deductSquadCredits(party, antidote.price)) {
+        cb.onToast(`Need ${antidote.price} CR for a Poison Antidote.`);
         return;
       }
-      const clone = { ...med.item, nameIds: [...med.item.nameIds], special: [...med.item.special] };
+      const clone = { ...antidote.item, nameIds: [...antidote.item.nameIds], special: [...antidote.item.special] };
       if (!giveItemSafe(target, clone, 16)) {
-        divvyCredits(party, med.price);
+        divvyCredits(party, antidote.price);
         cb.onToast('All squad packs are full (16/16)!');
         return;
       }
       cb.onPlayVoiceLineId?.('ECL1_B17_9585');
-      cb.onLog(`Salvation Port: Loaded Field Med-Kit into ${target.name}'s pack (-${med.price} CR).`, 'info');
-      cb.onToast(`Loaded Field Med-Kit onto ${target.name}!`);
+      cb.onLog(`Salvation Port: Loaded Poison Antidote into ${target.name}'s pack (-${antidote.price} CR).`, 'info');
+      cb.onToast(`Loaded Poison Antidote onto ${target.name}!`);
       cb.onRefreshHud();
       render();
     });

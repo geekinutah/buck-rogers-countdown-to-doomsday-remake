@@ -51,7 +51,7 @@ const ECL6_B97_LEVELS: ReadonlyArray<{ level: number; x: number; y: number; labe
   { level: 8, x: 15, y: 15, label: 'Level 8 — Core Bulkhead Access' },
 ];
 
-export function inferCurrentFloor(eclKey: string, x: number, y: number): number {
+export function inferCurrentFloor(eclKey: string, x: number, y: number, geoId?: number): number {
   if (eclKey === 'ECL5_B82') {
     if (x < 8 && y < 8) return 1;
     if (x >= 8 && y < 8) return 2;
@@ -62,22 +62,39 @@ export function inferCurrentFloor(eclKey: string, x: number, y: number): number 
     for (const lv of ECL6_B97_LEVELS) {
       if (lv.x === x && lv.y === y) return lv.level;
     }
-    if (x < 8 && y < 8) return 1;
-    if (x < 8 && y >= 8) return 2;
-    if (x >= 8 && y < 8) return 3;
+    // Level 4 wraps around South (y>=14, x<=13) and East (x>=14, y<=13)!
     if (x >= 14 && y >= 14) return 5;
+    if (x >= 14 || y >= 14) return 4;
+    if (x <= 6 && y <= 6) return 1;
+    if (x <= 6 && y >= 8 && y <= 13) return 2;
+    if (x >= 7 && x <= 13 && y <= 6) return 3;
     return 4;
   }
   if (eclKey === 'ECL6_B98') {
-    if (y >= 8) return 1;
-    if (x >= 8) return 2;
+    // Tier 1: SW x[0..6] y[9..15]; Tier 2: NE x[9..15] y[0..6]; Tier 3: L-wraparound rest!
+    if (x <= 6 && y >= 9) return 1;
+    if (x >= 9 && y <= 6) return 2;
     return 3;
   }
   if (eclKey === 'ECL3_B50') {
-    if (y < 6) return 1;
-    if (y >= 11 && x < 5) return 3;
-    if (y >= 11) return 2;
-    return 4;
+    const is51 = geoId === 51;
+    if (x >= 5 && x <= 9 && y >= 5 && y <= 9) return is51 ? 15 : 13;
+    if (is51) {
+      if (x >= 9 && y <= 6) return 1;
+      if (x >= 9 && y >= 9) return 5;
+      if (x <= 6 && y >= 9) return 10;
+      return 12;
+    }
+    if (x <= 8 && y <= 6) return 11;
+    if (x >= 9 && y <= 6) return 3;
+    if (x <= 6 && y >= 9) return 2;
+    return 6;
+  }
+  if (eclKey === 'ECL4_B66') {
+    if (x <= 6 && y <= 6) return 2;
+    if (x >= 7 && x <= 11 && y <= 4) return 3;
+    if (x <= 9 && y >= 5 && !(x === 9 && y === 5)) return 1;
+    return 0;
   }
   return 1;
 }
@@ -200,7 +217,7 @@ export function buildMultiFloorPrompt(
         ? [
             { n: 1, x: 6, y: 15, name: 'Tier 1 — Lower Reactor Shaft' },
             { n: 2, x: 15, y: 6, name: 'Tier 2 — Mid Reactor Shaft' },
-            { n: 3, x: 0, y: 2, name: 'Tier 3 — Upper Core Access' },
+            { n: 3, x: 6, y: 8, name: 'Tier 3 — Upper Core Access' },
           ]
         : [
             { n: 1, x: 0, y: 9, name: 'Tier 1 — Lower Core Ring' },

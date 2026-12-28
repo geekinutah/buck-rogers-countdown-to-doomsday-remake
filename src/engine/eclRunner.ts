@@ -55,23 +55,23 @@ export const SECTOR_LIST: SectorInfo[] = [
     eclKey: 'ECL1_B17',
     dataSet: 1,
     blockId: 17,
-    geoId: 16,
+    geoId: 127,
     label: 'SECTOR 1-17 // SALVATION STATION',
     isZeroG: false,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x334155, wallAccent: 0x38bdf8, floor: 0x0f172a, ceiling: 0x020617, doorGlow: 0xfbbf24 },
+    wallPalette: { wallPrimary: 0x334155, wallAccent: 0x38bdf8, floor: 0x0f172a, ceiling: 0x020617, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL1_B18',
     dataSet: 1,
     blockId: 18,
-    geoId: 18,
-    label: 'SECTOR 1-18 // NEO ORBITAL OUTPOST',
-    isZeroG: true,
-    isOutdoor: false,
-    skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x334155, wallAccent: 0x38bdf8, floor: 0x0f172a, ceiling: 0x020617, doorGlow: 0x22d3ee },
+    geoId: 16,
+    label: 'SECTOR 1-18 // NEO HQ COMPOUND (RETURN)',
+    isZeroG: false,
+    isOutdoor: true,
+    skyTheme: 'chicagorg_night',
+    wallPalette: { wallPrimary: 0x64748b, wallAccent: 0x38bdf8, floor: 0x1b2130, ceiling: 0x0c0e2b, doorGlow: 0xe879f9 },
   },
   {
     eclKey: 'ECL2_B32',
@@ -82,7 +82,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x5c222a, wallAccent: 0x38bdf8, floor: 0x1e1116, ceiling: 0x0d080c, doorGlow: 0xf43f5e },
+    wallPalette: { wallPrimary: 0x6b2730, wallAccent: 0xe11d48, floor: 0x1b1218, ceiling: 0x2a1016, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL2_B33',
@@ -93,13 +93,13 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x5c222a, wallAccent: 0x38bdf8, floor: 0x1e1116, ceiling: 0x0d080c, doorGlow: 0xf43f5e },
+    wallPalette: { wallPrimary: 0x6b2730, wallAccent: 0xe11d48, floor: 0x1b1218, ceiling: 0x2a1016, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL2_B34',
     dataSet: 2,
     blockId: 34,
-    geoId: 32,
+    geoId: 127,
     label: 'SECTOR 2-34 // SOLAR SYSTEM TRANSIT',
     isZeroG: true,
     isOutdoor: false,
@@ -115,7 +115,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x3d4f66, wallAccent: 0xf59e0b, floor: 0x0f172a, ceiling: 0x020617, doorGlow: 0x22d3ee },
+    wallPalette: { wallPrimary: 0x6b2730, wallAccent: 0xe11d48, floor: 0x1b1218, ceiling: 0x2a1016, doorGlow: 0x22d3ee },
   },
   {
     eclKey: 'ECL3_B48',
@@ -159,18 +159,18 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x475569, wallAccent: 0xf43f5e, floor: 0x1e293b, ceiling: 0x0f172a, doorGlow: 0xfb7185 },
+    wallPalette: { wallPrimary: 0x475569, wallAccent: 0xc084fc, floor: 0x1e1b2e, ceiling: 0x1e1036, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL4_B64',
     dataSet: 4,
     blockId: 64,
-    geoId: 65,
+    geoId: 127,
     label: 'SECTOR 4-64 // MARS CANYON OVERLAND',
     isZeroG: false,
     isOutdoor: true,
     skyTheme: 'mars_canyon',
-    wallPalette: { wallPrimary: 0x8a3818, wallAccent: 0xfbbf24, floor: 0x3b1708, ceiling: 0x1f0c14, doorGlow: 0xf97316 },
+    wallPalette: { wallPrimary: 0x9a4626, wallAccent: 0xfbbf24, floor: 0x3b1708, ceiling: 0x1f0c14, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL4_B65',
@@ -181,7 +181,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: false,
     isOutdoor: true,
     skyTheme: 'mars_canyon',
-    wallPalette: { wallPrimary: 0x8a3818, wallAccent: 0xfbbf24, floor: 0x3b1708, ceiling: 0x1f0c14, doorGlow: 0xf97316 },
+    wallPalette: { wallPrimary: 0x9a4626, wallAccent: 0xfbbf24, floor: 0x3b1708, ceiling: 0x1f0c14, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL4_B66',
@@ -192,7 +192,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: false,
     isOutdoor: true,
     skyTheme: 'mars_canyon',
-    wallPalette: { wallPrimary: 0x7c2d12, wallAccent: 0xf59e0b, floor: 0x351407, ceiling: 0x1a090d, doorGlow: 0xfb923c },
+    wallPalette: { wallPrimary: 0x475569, wallAccent: 0xef4444, floor: 0x181c26, ceiling: 0x1c1926, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL4_B67',
@@ -209,12 +209,12 @@ export const SECTOR_LIST: SectorInfo[] = [
     eclKey: 'ECL5_B80',
     dataSet: 5,
     blockId: 80,
-    geoId: 81,
+    geoId: 127,
     label: 'SECTOR 5-80 // VENUS LOWLANDS OVERLAND',
     isZeroG: false,
     isOutdoor: true,
     skyTheme: 'venus_jungle',
-    wallPalette: { wallPrimary: 0x1e6038, wallAccent: 0xa3e635, floor: 0x0a291c, ceiling: 0x041e17, doorGlow: 0x4ade80 },
+    wallPalette: { wallPrimary: 0x1e6038, wallAccent: 0xa3e635, floor: 0x0a291c, ceiling: 0x041e17, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL5_B81',
@@ -253,7 +253,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     eclKey: 'ECL6_B94',
     dataSet: 6,
     blockId: 94,
-    geoId: 96,
+    geoId: 127,
     label: 'SECTOR 6-94 // MARIPOSA OUTER RING',
     isZeroG: false,
     isOutdoor: false,
@@ -264,12 +264,12 @@ export const SECTOR_LIST: SectorInfo[] = [
     eclKey: 'ECL6_B95',
     dataSet: 6,
     blockId: 95,
-    geoId: 96,
-    label: 'SECTOR 6-95 // MARIPOSA INNER RING',
-    isZeroG: false,
+    geoId: 99,
+    label: 'SECTOR 6-95 // MERCURY ORBITAL APPROACH',
+    isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x254875, wallAccent: 0xfacc15, floor: 0x0c1b2e, ceiling: 0x060d18, doorGlow: 0x60a5fa },
+    wallPalette: { wallPrimary: 0x254875, wallAccent: 0xfacc15, floor: 0x0c1b2e, ceiling: 0x060d18, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL6_B96',
@@ -280,7 +280,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: false,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x254875, wallAccent: 0xfacc15, floor: 0x0c1b2e, ceiling: 0x060d18, doorGlow: 0x60a5fa },
+    wallPalette: { wallPrimary: 0x2d3246, wallAccent: 0xfacc15, floor: 0x1c1714, ceiling: 0x261a0c, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL6_B97',
@@ -288,10 +288,10 @@ export const SECTOR_LIST: SectorInfo[] = [
     blockId: 97,
     geoId: 97,
     label: 'SECTOR 6-97 // CITADEL THRONE COURT',
-    isZeroG: false,
+    isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x3b2f63, wallAccent: 0xfde047, floor: 0x1a1333, ceiling: 0x0c081c, doorGlow: 0xfbbf24 },
+    wallPalette: { wallPrimary: 0x302b48, wallAccent: 0xfde047, floor: 0x1c1614, ceiling: 0x2a1c0c, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL6_B98',
@@ -302,7 +302,7 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: true,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x56247c, wallAccent: 0x38bdf8, floor: 0x1b0b29, ceiling: 0x090412, doorGlow: 0xf43f5e },
+    wallPalette: { wallPrimary: 0x3a2648, wallAccent: 0xfbbf24, floor: 0x1a1414, ceiling: 0x29180d, doorGlow: 0x38bdf8 },
   },
   {
     eclKey: 'ECL6_B99',
@@ -313,13 +313,15 @@ export const SECTOR_LIST: SectorInfo[] = [
     isZeroG: false,
     isOutdoor: false,
     skyTheme: 'indoor',
-    wallPalette: { wallPrimary: 0x1e3a5f, wallAccent: 0x38bdf8, floor: 0x0f172a, ceiling: 0x020617, doorGlow: 0x22d3ee },
+    wallPalette: { wallPrimary: 0x263854, wallAccent: 0xfacc15, floor: 0x171820, ceiling: 0x24190d, doorGlow: 0x22d3ee },
   },
 ];
 
 export interface ExplorationState {
   sector: SectorInfo;
   geo: GeoMap;
+  activeGeoId?: number;
+  activeWallDefId?: number;
   ecl: EclBlock | null;
   x: number;
   y: number;
@@ -411,6 +413,8 @@ export function loadSector(
   const state: ExplorationState = {
     sector,
     geo,
+    activeGeoId: sector.geoId,
+    activeWallDefId: 0,
     ecl,
     x: sx,
     y: sy,

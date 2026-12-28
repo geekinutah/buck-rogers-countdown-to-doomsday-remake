@@ -373,25 +373,25 @@ export function openCampScreenDialog(
 
           <button id="camp-rest-short" type="button" class="rounded-xl p-3.5 text-left border border-sky-400/60 bg-sky-500/15 hover:bg-sky-500/30 transition cursor-pointer">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-black text-sky-200 tracking-wide">REST 1 HOUR</span>
+              <span class="text-xs font-black text-sky-200 tracking-wide">REST 1 DAY</span>
               <span class="text-[10px] font-bold ${
                 ctx.isSafeZone ? 'text-emerald-300' : 'text-amber-300'
               }">${ctx.isSafeZone ? '0% RISK' : '~5% RISK'}</span>
             </div>
             <div class="text-[11px] text-slate-300 mt-1 leading-snug">
-              Low-profile breather. Restores ~25% HP, stabilizes bleeding, and tops off ammo clips.
+              1990s rest(1): wakes Unconscious operatives &amp; heals +1 HP. Never cures Comatose/Dying/Dead.
             </div>
           </button>
 
           <button id="camp-rest-full" type="button" class="rounded-xl p-3.5 text-left border border-amber-400/70 bg-amber-500/15 hover:bg-amber-500/30 transition cursor-pointer">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-black text-amber-200 tracking-wide">REST 8 HOURS / FULL</span>
+              <span class="text-xs font-black text-amber-200 tracking-wide">REST 7 DAYS</span>
               <span class="text-[10px] font-bold ${
                 ctx.isSafeZone ? 'text-emerald-300' : 'text-rose-300'
               }">${ctx.isSafeZone ? '0% RISK' : '~18% RISK'}</span>
             </div>
             <div class="text-[11px] text-slate-300 mt-1 leading-snug">
-              Full recovery to 100% HP, stabilizes Unconscious/Dying operatives, and refills ammo clips.
+              1990s rest(7): wakes Unconscious operatives &amp; heals +7 HP (+1 HP/day). Visit a Clinic for Comatose.
             </div>
           </button>
         </div>
@@ -731,7 +731,7 @@ export function openCampScreenDialog(
               ${
                 isReadOnlyInv
                   ? `<div class="rounded-lg bg-amber-950/35 border border-amber-400/40 px-2.5 py-1.5 text-[10px] text-amber-200">
-                      Tactical combat in progress — inspecting loadout in read-only mode. Use Combat HUD controls on your turn to swap weapons or use med-kits.
+                      Tactical combat in progress — inspecting loadout in read-only mode. Use Combat HUD controls on your turn to swap weapons or use consumables.
                     </div>`
                   : ''
               }
@@ -845,7 +845,7 @@ export function openCampScreenDialog(
                           }">${it.readied ? 'UNREADY' : 'EQUIP / READY'}</button>
 
                                 ${
-                                  consumableKind && consumableKind !== 'stim'
+                                  consumableKind === 'antidote'
                                     ? `<button data-item-use="${itemIdx}" type="button" class="px-2.5 py-1 rounded text-[10px] font-bold border transition cursor-pointer bg-emerald-500/20 hover:bg-emerald-400 hover:text-slate-950 border-emerald-400/70 text-emerald-200">USE</button>`
                                     : ''
                                 }
@@ -1223,7 +1223,7 @@ export function openCampScreenDialog(
       });
     });
 
-    // Tab B: Use consumable (Med-Kit / Antidote) out of combat
+    // Tab B: Use consumable (Poison Antidote) out of combat
     dlg.querySelectorAll<HTMLButtonElement>('[data-item-use]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const ch = party[selectedCharIdx];

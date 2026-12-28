@@ -88,28 +88,74 @@ export const DERELICT_LADDER_A_DECKS: Record<number, { x: number; y: number }> =
   1: { x: 7, y: 10 },
 };
 
-export function inferDerelictDeckFromCoords(x: number, y: number, fallbackDeck = 2): number {
-  const exactTables: Array<Record<number, { x: number; y: number }>> = [
-    DERELICT_LADDER_A_DECKS,
-    DERELICT_LADDER_B_DECKS,
-    DERELICT_LADDER_C_DECKS,
-    DERELICT_LADDER_D_DECKS,
-    DERELICT_LADDER_E_DECKS,
-    DERELICT_AIRSHAFT_DECKS,
-  ];
-  for (const tbl of exactTables) {
-    for (const [d, pos] of Object.entries(tbl)) {
-      if (pos.x === x && pos.y === y) return Number(d);
-    }
+export function isDerelictSector(eclKey: string): boolean {
+  return eclKey === 'ECL2_B32' || eclKey === 'ECL2_B33';
+}
+
+/**
+ * Exact 256/256 disjoint deck partition of the shared 16×16 GEO2#32 derelict vessel grid.
+ * SSI packed all 11 decks (Decks 0..10) into a single 16×16 GEO map separated by single walls.
+ */
+export function getDerelictDeckForCell(x: number, y: number): number {
+  const cx = Math.max(0, Math.min(15, x));
+  const cy = Math.max(0, Math.min(15, y));
+  if (cy <= 4) {
+    if (cx <= 5) return 3;
+    if (cx <= 10) return 7;
+    return 6;
   }
-  for (const [d, pos] of Object.entries(DERELICT_AIRSHAFT_DECKS)) {
-    if (pos.x + 1 === x && pos.y === y) return Number(d);
+  if (cy === 5) {
+    if (cx <= 4) return 3;
+    if (cx <= 10) return 1;
+    return 5;
   }
-  // Deck 10 Command Deck region: (7..9, 6..9)
-  if (x >= 7 && x <= 9 && y >= 6 && y <= 9) return 10;
-  // Deck 0 Utility Shaft region: (6..9, 11)
-  if (x >= 6 && x <= 9 && y === 11) return 0;
-  return fallbackDeck;
+  if (cy <= 8) {
+    if (cx <= 4) return 9;
+    if (cx >= 7 && cx <= 9) return 10;
+    if (cx <= 10) return 1;
+    return 5;
+  }
+  if (cy === 9) {
+    if (cx <= 4) return 9;
+    if (cx <= 10) return 1;
+    return 5;
+  }
+  if (cy === 10) {
+    if (cx <= 4) return 2;
+    if (cx <= 9) return 1;
+    return 4;
+  }
+  if (cy === 11) {
+    if (cx <= 5) return 2;
+    if (cx <= 9) return 0;
+    return 4;
+  }
+  // cy ∈ [12..15]
+  if (cx <= 5) return 2;
+  if (cx <= 9) return 8;
+  return 4;
+}
+
+export const DERELICT_DECK_BOUNDS: Record<number, { minX: number; maxX: number; minY: number; maxY: number }> = {
+  0: { minX: 6, maxX: 9, minY: 11, maxY: 11 },
+  1: { minX: 5, maxX: 10, minY: 5, maxY: 10 },
+  2: { minX: 0, maxX: 5, minY: 10, maxY: 15 },
+  3: { minX: 0, maxX: 5, minY: 0, maxY: 5 },
+  4: { minX: 10, maxX: 15, minY: 10, maxY: 15 },
+  5: { minX: 11, maxX: 15, minY: 5, maxY: 9 },
+  6: { minX: 11, maxX: 15, minY: 0, maxY: 4 },
+  7: { minX: 6, maxX: 10, minY: 0, maxY: 4 },
+  8: { minX: 6, maxX: 9, minY: 12, maxY: 15 },
+  9: { minX: 0, maxX: 4, minY: 6, maxY: 9 },
+  10: { minX: 7, maxX: 9, minY: 6, maxY: 8 },
+};
+
+export function getDerelictDeckBounds(deck: number): { minX: number; maxX: number; minY: number; maxY: number } {
+  return DERELICT_DECK_BOUNDS[deck] ?? DERELICT_DECK_BOUNDS[2];
+}
+
+export function inferDerelictDeckFromCoords(x: number, y: number, _fallbackDeck = 2): number {
+  return getDerelictDeckForCell(x, y);
 }
 
 export function getDerelictDeckLabel(deck: number): string {

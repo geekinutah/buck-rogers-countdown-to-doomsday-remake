@@ -1702,7 +1702,7 @@ export function openRosterManagementDialog(
               <div class="rounded-lg bg-slate-950/85 border border-emerald-400/30 p-3 space-y-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-bold text-emerald-300 uppercase">SELECT PORTRAIT &amp; ICON (00–35)</span>
-                  <span class="text-[10px] text-slate-400">Starting gear &amp; Field Med-Kit included</span>
+                  <span class="text-[10px] text-slate-400">Standard career starting gear included</span>
                 </div>
                 ${renderIconGrid(recruitIconId)}
               </div>

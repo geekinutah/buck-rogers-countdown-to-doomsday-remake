@@ -1384,45 +1384,67 @@ export function crewSpecialAction(
     }
     markStationActed(state, 'engineering');
   } else if (action === 'aid') {
-    const medOp = resolveStationOperative(state, party, 'medical', 17);
+    // Exact 1990 OG shipcbt.pas:1074, 1100 -> TreatPatients:
+    // - Bandages Dying (4) -> Unconscious (5) at 0 HP (no roll; requires First Aid #13 or Treat Light #17)
+    // - Clears Dizzy (0x1D) / Stunned (0x0E) on active crew via Treat Stun (#21, diff 2)
+    // - NEVER heals HP mid-combat, NEVER wakes Unconscious, NEVER cures Comatose!
+    const medOp =
+      resolveStationOperative(state, party, 'medical', 17) ??
+      party.find(
+        (c) =>
+          c.status === 'Okay' &&
+          ((c.skills[13] ?? 0) > 0 || (c.skills[17] ?? 0) > 0 || (c.skills[21] ?? 0) > 0)
+      ) ??
+      null;
     const medName = medOp ? medOp.name : 'Medical';
-    // Prioritize Dying crew first so Medical stabilizes bleeding before -10 Dead
-    const patient =
-      party.find((c) => c.status === 'Dying') ??
-      party.find((c) => c.status === 'Unconscious') ??
-      party.find((c) => c.status !== 'Dead' && c.status !== 'Comatose' && c.hpCurrent < c.hpMax);
-    if (!patient) {
-      state.log.push({ text: `${medName} reports all bridge personnel at full health.`, tone: 'info' });
+    if (!medOp) {
+      state.log.push({ text: `${medName}: No active crew member with First Aid / Treat Light / Treat Stun.`, tone: 'info' });
       return;
     }
-    const medSkill = medOp
-      ? Math.max(
-          getSkillTotal(rules, medOp, 19),
-          getSkillTotal(rules, medOp, 18),
-          getSkillTotal(rules, medOp, 17),
-          getSkillTotal(rules, medOp, 13),
-          medOp.careerId === 2 ? 35 : 20
+    const canBandage = (medOp.skills[13] ?? 0) > 0 || (medOp.skills[17] ?? 0) > 0;
+    const canTreatStun = (medOp.skills[21] ?? 0) > 0;
+    const dyingCrew = canBandage ? party.filter((c) => c.status === 'Dying') : [];
+    const stunnedCrew = canTreatStun
+      ? party.filter(
+          (c) =>
+            c.status === 'Okay' &&
+            c.effects.some((e) => e.effectId === 0x0e || e.effectId === 0x1d)
         )
-      : 20;
-    const res = evaluateSkillCheck(medSkill, 2);
-    if (res.success) {
-      const wasDowned = patient.status === 'Unconscious' || patient.status === 'Dying';
-      const heal = rollDice(2, 6) + (medOp?.careerId === 2 ? 4 : 0);
-      patient.negativeHp = 0;
-      patient.hpCurrent = Math.min(patient.hpMax, Math.max(1, patient.hpCurrent + heal));
-      if (wasDowned) {
-        patient.status = 'Okay';
-      }
+      : [];
+
+    if (dyingCrew.length === 0 && stunnedCrew.length === 0) {
       state.log.push({
-        text: wasDowned
-          ? `${medName} stabilizes ${patient.name} (+${heal} HP → ${patient.hpCurrent}/${patient.hpMax}, OKAY).`
-          : `${medName} treats ${patient.name} (+${heal} HP → ${patient.hpCurrent}/${patient.hpMax}).`,
+        text: `${medName}: No Dying or Stunned/Dizzy bridge crew require field Aid (wounds & Comatose are treated after combat / at a Med-Clinic).`,
         tone: 'info',
       });
-      refreshHelmPilotStatus(state, party, false);
-    } else {
-      state.log.push({ text: `${medName}'s field aid attempt disrupted by ship turbulence.`, tone: 'miss' });
+      return;
     }
+
+    for (const pat of dyingCrew) {
+      pat.status = 'Unconscious';
+      pat.negativeHp = 0;
+      pat.hpCurrent = 0;
+      state.log.push({
+        text: `${medName} bandages ${pat.name} — bleeding stopped (Unconscious).`,
+        tone: 'info',
+      });
+    }
+    const stunTotal = getSkillTotal(rules, medOp, 21);
+    for (const pat of stunnedCrew) {
+      if (evaluateSkillCheck(stunTotal, 2).success) {
+        pat.effects = pat.effects.filter((e) => e.effectId !== 0x0e && e.effectId !== 0x1d);
+        state.log.push({
+          text: `${medName} treats ${pat.name} — Stun/Dizziness cleared!`,
+          tone: 'info',
+        });
+      } else {
+        state.log.push({
+          text: `${medName}'s Treat Stun/Paralysis on ${pat.name} fails!`,
+          tone: 'miss',
+        });
+      }
+    }
+    refreshHelmPilotStatus(state, party, false);
     markStationActed(state, 'medical');
   }
 }
@@ -1474,7 +1496,7 @@ export function runEnemySpaceTurn(
       } else if (member.negativeHp >= 10) {
         member.status = 'Comatose';
         state.log.push({
-          text: `${member.name} slipped into a COMA (-10) — needs medical stabilization!`,
+          text: `${member.name} slipped into a COMA (-10) — requires a Med-Clinic!`,
           tone: 'hazard',
         });
       } else {

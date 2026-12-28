@@ -25,6 +25,7 @@ export const MAX_ARENA_H = 25;
 export type CombatTheme = 'indoor' | 'chicagorg_night' | 'mars_canyon' | 'venus_jungle';
 export type TerrainKind = 'open' | 'door' | 'cover' | 'wall' | 'chaff' | 'gas' | 'mist';
 export type AttackVisualKind =
+  | 'unarmed'
   | 'melee'
   | 'laser'
   | 'bolt'
@@ -63,6 +64,7 @@ export interface Combatant {
   hasActed: boolean;
   hasMoved: boolean;
   isGuarding: boolean;
+  isMonster?: boolean; // OG cb[0x0F] === 1 (loaded monster past partyCount; false for party members even when side===1)
   playerControlled?: boolean; // OG b(0xD7) === 0: true for party operatives & Leadership-led allies
   ledByName?: string; // Name of party operative who led this allied NPC via Leadership (skill 73)
   jetpackBoostedRound?: number;
@@ -72,6 +74,7 @@ export interface Combatant {
   moraleCheckedRound?: number;
   targetedCountThisRound?: number;
   unarmedAttacks?: Array<{ rof2: number; rolls: number; dice: number; bonus: number }>;
+  callsign?: string;
 }
 
 export interface GuardReactionResult {
@@ -324,12 +327,78 @@ function getGrenadeThrowRange(ch: Character, items?: ItemsData): number {
 }
 
 export function getReadiedWeapon(c: Character, items: ItemsData): ItemTemplate | null {
+  const nonGrenade = c.inventory.find((i) => {
+    const def = items.itemTypes[i.itemType];
+    return i.readied && def && def.slot === 0 && def.weaponClassOrArmor !== 8;
+  });
+  if (nonGrenade) return nonGrenade;
   return (
     c.inventory.find((i) => {
       const def = items.itemTypes[i.itemType];
       return i.readied && def && def.slot === 0;
     }) ?? null
   );
+}
+
+// OG Buck Rogers combat READY rule: switching / readying a weapon mid-combat
+// consumes the character's remaining attack action for the current round.
+export function switchCombatWeapon(
+  items: ItemsData,
+  state: CombatState,
+  actor: Combatant,
+  targetInvIndex: number | null
+): { switched: boolean; soundCmd: number; log: string } {
+  const ch = actor.character;
+  if (!isUnitActive(ch)) {
+    const log = `${ch.name} cannot switch weapons right now.`;
+    state.log.push({ text: log, tone: 'info' });
+    return { switched: false, soundCmd: 9, log };
+  }
+  if (actor.attacksRemaining <= 0) {
+    const log = `${ch.name} has no action remaining this round to ready another weapon.`;
+    state.log.push({ text: log, tone: 'info' });
+    return { switched: false, soundCmd: 9, log };
+  }
+
+  let chosen: ItemTemplate | null = null;
+  if (targetInvIndex !== null) {
+    const cand = ch.inventory[targetInvIndex];
+    const def = cand ? items.itemTypes[cand.itemType] : null;
+    if (!cand || !def || def.slot !== 0 || def.weaponClassOrArmor === 8) {
+      const log = `${ch.name}: Invalid weapon selection.`;
+      state.log.push({ text: log, tone: 'info' });
+      return { switched: false, soundCmd: 9, log };
+    }
+    chosen = cand;
+  }
+
+  const current = getReadiedWeapon(ch, items);
+  if ((chosen === null && current === null) || (chosen !== null && current === chosen)) {
+    const label = chosen ? chosen.name : 'Unarmed';
+    const log = `${ch.name} already has ${label} readied.`;
+    return { switched: false, soundCmd: 9, log };
+  }
+
+  // Clear readied flag on EVERY slot-0 item so no stale weapon or grenade shadows the selection
+  for (const it of ch.inventory) {
+    const def = items.itemTypes[it.itemType];
+    if (def && def.slot === 0) {
+      it.readied = false;
+    }
+  }
+  if (chosen) {
+    chosen.readied = true;
+  }
+
+  // OG combat READY cost: readying a new weapon uses this turn's attack action
+  actor.attacksRemaining = 0;
+  actor.hasActed = true;
+
+  const log = chosen
+    ? `${ch.name} readies ${chosen.name} (combat action used).`
+    : `${ch.name} stows weapon for Unarmed combat (combat action used).`;
+  state.log.push({ text: log, tone: 'info' });
+  return { switched: true, soundCmd: 10, log };
 }
 
 export function getReadiedArmor(c: Character, items: ItemsData): ItemTemplate | null {
@@ -1220,6 +1289,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: false,
         iconDim: 1,
         footprint: [[0, 0]],
       });
@@ -1278,6 +1348,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim: footprint.length > 1 ? iconDim : 1,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -1361,6 +1432,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim: footprint.length > 1 ? iconDim : 1,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -1451,6 +1523,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: false,
         iconDim: 1,
         footprint: [[0, 0]],
       });
@@ -1491,6 +1564,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -1524,6 +1598,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -1576,6 +1651,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: false,
         iconDim: 1,
         footprint: [[0, 0]],
       });
@@ -1616,6 +1692,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -1654,6 +1731,7 @@ export function createCombatEncounter(
         hasActed: false,
         hasMoved: false,
         isGuarding: false,
+        isMonster: true,
         iconDim,
         footprint,
         unarmedAttacks: m.unarmed ? m.unarmed.map((u) => ({ ...u })) : undefined,
@@ -2324,13 +2402,19 @@ function applyGasCloudHazard(state: CombatState, target: Combatant, items?: Item
       tone: 'hazard',
     });
     if (wasActive && !isUnitActive(target.character) && target.character.side === 1) {
-      collectDefeatedEnemyLoot(state, target.character);
+      collectDefeatedEnemyLoot(state, target);
     }
     checkCombatOutcome(state);
   }
 }
 
-function collectDefeatedEnemyLoot(state: CombatState, tgt: Character): void {
+function collectDefeatedEnemyLoot(state: CombatState, target: Combatant): void {
+  // Exact OG combat_after.cpp:211 / postcbt.pas:113:
+  // Only spawned monsters (cb[0x0F] === 1 / isMonster === true) on hostile side (side === 1)
+  // award XP, credits, and dropped gear. Party members turned hostile (isMonster === false)
+  // NEVER drop/clone their gear, credits, or XP!
+  if (!target.isMonster) return;
+  const tgt = target.character;
   if (tgt.side !== 1) return;
   state.xpEarned += Math.max(45, tgt.xpAward ?? 75);
   state.creditsEarned += Math.max(20, tgt.credits ?? 0);
@@ -2408,7 +2492,7 @@ export function performAttack(
 
   // Pick authentic SFX command + visual animation kind strictly matching equipped weapon class
   let soundCmd = 7;
-  let attackKind: AttackVisualKind = 'melee';
+  let attackKind: AttackVisualKind = wpn && wpnDef ? 'melee' : 'unarmed';
   if (wpnDef && wcls !== 0) {
     if (wcls === 3) {
       soundCmd = 14;
@@ -2520,8 +2604,14 @@ export function performAttack(
   }
 
   if (!hit) {
+    const missAction =
+      attackKind === 'unarmed'
+        ? `swings unarmed at ${tgt.name}`
+        : attackKind === 'melee'
+          ? `strikes with ${weaponName} at ${tgt.name}`
+          : `fires ${weaponName} at ${tgt.name}`;
     state.log.push({
-      text: `${ch.name} ${attackKind === 'melee' ? 'strikes with' : 'fires'} ${weaponName} at ${tgt.name} — MISS!`,
+      text: `${ch.name} ${missAction} — MISS!`,
       tone: 'miss',
     });
     return { hit: false, damage: 0, soundCmd: 9, attackKind, weaponName };
@@ -2698,7 +2788,7 @@ export function performAttack(
   }
 
   if (wasActive && !isUnitActive(tgt)) {
-    collectDefeatedEnemyLoot(state, tgt);
+    collectDefeatedEnemyLoot(state, defender);
   }
 
   checkCombatOutcome(state);
@@ -2733,6 +2823,36 @@ export interface ActiveDebuffBadge {
   bgColor: number;
   strokeColor: number;
   rounds?: number;
+}
+
+export function getCombatantCallsignMap(state: CombatState): Map<string, string> {
+  const used = new Set<string>();
+  for (const c of state.combatants) {
+    if (c.callsign) used.add(c.callsign);
+  }
+  let partyIdx = 1;
+  let allyIdx = 1;
+  let enemyIdx = 1;
+  const out = new Map<string, string>();
+  for (const c of state.combatants) {
+    if (!c.callsign) {
+      let tag = '';
+      if (c.character.side === 1) {
+        while (used.has(`E${enemyIdx}`)) enemyIdx++;
+        tag = `E${enemyIdx++}`;
+      } else if (c.character.isCompanion || c.character.isNpc) {
+        while (used.has(`A${allyIdx}`)) allyIdx++;
+        tag = `A${allyIdx++}`;
+      } else {
+        while (used.has(`P${partyIdx}`)) partyIdx++;
+        tag = `P${partyIdx++}`;
+      }
+      c.callsign = tag;
+      used.add(tag);
+    }
+    out.set(c.character.uid, c.callsign);
+  }
+  return out;
 }
 
 export function getActiveDebuffBadges(ch: Character): ActiveDebuffBadge[] {
@@ -3031,7 +3151,7 @@ export function throwGrenadeArea(
         });
         affectedUnits.push({ uid: target.character.uid, x: target.x, y: target.y, label: '☠ POISONED!', color: '#4ade80', affected: true });
         if (wasActive && !isUnitActive(target.character) && target.character.side === 1) {
-          collectDefeatedEnemyLoot(state, target.character);
+          collectDefeatedEnemyLoot(state, target);
         }
       } else {
         state.log.push({ text: `${target.character.name} resists the toxic gas cloud.`, tone: 'info' });
@@ -3063,7 +3183,9 @@ export function throwGrenadeArea(
 
   let hits = 0;
   for (const target of state.combatants) {
-    if (target.hasFled || target.character.status === 'Dead') continue;
+    // Exact OG combat.cpp:706 & combat_area.cpp:613: downed/Comatose/Unconscious/Dying/Dead
+    // units have isEnabled === 0 (passive body tiles) and are never hit by AoE blasts.
+    if (target.hasFled || !isUnitActive(target.character)) continue;
     const tCells = getCombatantFootprintCells(target);
     if (tCells.some((tc) => Math.abs(tc.x - cx) <= 1 && Math.abs(tc.y - cy) <= 1)) {
       hits++;
@@ -3138,7 +3260,7 @@ export function throwGrenadeArea(
           affected: dmg > 0,
         });
         if (wasActive && !isUnitActive(target.character) && target.character.side === 1) {
-          collectDefeatedEnemyLoot(state, target.character);
+          collectDefeatedEnemyLoot(state, target);
         }
       }
     }
@@ -3313,7 +3435,7 @@ export function advanceCombatTurn(
           ch.status = 'Comatose';
           if (isFriendly) {
             state.log.push({
-              text: `${ch.name} is bleeding out — slipped into a coma! Stabilize with a Medic!`,
+              text: `${ch.name} is bleeding out — slipped into a coma! Requires a Med-Clinic!`,
               tone: 'hazard',
             });
           }
@@ -3358,36 +3480,34 @@ export function advanceCombatTurn(
   return null;
 }
 
-const COMBAT_MEDIC_SKILL_IDS = [13, 17, 18, 19, 20, 21] as const;
+// Exact 1990 OG FindPatients / TreatPatients (viewchar.pas:956-1015, combat_turn.cpp:370-429):
+// - Skill #13 (First Aid) or #17 (Treat Light Wounds): bandages adjacent Dying (4) -> Unconscious (5) (no roll, 0 HP)
+// - Skill #21 (Treat Stun/Paralysis): treats adjacent active Dizzy/Stunned allies (diff 2 check)
+// - NEVER cures Comatose (8), wakes Unconscious (5), cures Poisoned (7), or heals HP mid-combat!
+const COMBAT_AID_BANDAGE_SKILLS = [13, 17] as const;
+const COMBAT_AID_STUN_SKILL = 21;
 
 export function getAdjacentHealTargets(state: CombatState, actor: Combatant): Combatant[] {
-  const urgency = (c: Combatant): number => {
-    const s = c.character.status;
-    if (s === 'Dying') return 0;
-    if (s === 'Comatose') return 1;
-    if (s === 'Unconscious') return 2;
-    if (s === 'Poisoned') return 3;
-    if (hasEffect(c.character, EFFECT_STUNNED) || hasEffect(c.character, EFFECT_DIZZY)) return 3.5;
-    return 4 + c.character.hpCurrent / Math.max(1, c.character.hpMax);
-  };
+  const med = actor.character;
+  const canBandage = COMBAT_AID_BANDAGE_SKILLS.some((sid) => (med.skills[sid] ?? 0) > 0);
+  const canTreatStun = (med.skills[COMBAT_AID_STUN_SKILL] ?? 0) > 0;
+  if (!canBandage && !canTreatStun) return [];
+
+  const urgency = (c: Combatant): number => (c.character.status === 'Dying' ? 0 : 1);
 
   return state.combatants
     .filter((c) => {
       const ch = c.character;
-      if (c.hasFled) return false;
+      if (c.hasFled || c.isMonster) return false;
       if (ch.side !== actor.character.side) return false;
-      if (ch.status === 'Dead') return false;
       const chebyshev = Math.max(Math.abs(c.x - actor.x), Math.abs(c.y - actor.y));
       if (chebyshev > 1) return false;
-      return (
-        ch.status === 'Dying' ||
-        ch.status === 'Unconscious' ||
-        ch.status === 'Comatose' ||
-        ch.status === 'Poisoned' ||
-        hasEffect(ch, EFFECT_STUNNED) ||
-        hasEffect(ch, EFFECT_DIZZY) ||
-        ch.hpCurrent < ch.hpMax
-      );
+      const wantsBandage = canBandage && ch.status === 'Dying';
+      const wantsStun =
+        canTreatStun &&
+        isUnitActive(ch) &&
+        (hasEffect(ch, EFFECT_STUNNED) || hasEffect(ch, EFFECT_DIZZY));
+      return wantsBandage || wantsStun;
     })
     .sort((a, b) => urgency(a) - urgency(b));
 }
@@ -3397,8 +3517,10 @@ export function canPerformCombatMedic(rules: RulesData, actor: Combatant): boole
   if (actor.attacksRemaining <= 0) return false;
   const ch = actor.character;
   if (!isUnitActive(ch)) return false;
-  if (ch.careerId === 2) return true;
-  return COMBAT_MEDIC_SKILL_IDS.some((sid) => (ch.skills[sid] ?? 0) > 0);
+  return (
+    COMBAT_AID_BANDAGE_SKILLS.some((sid) => (ch.skills[sid] ?? 0) > 0) ||
+    (ch.skills[COMBAT_AID_STUN_SKILL] ?? 0) > 0
+  );
 }
 
 function clearStunAndDizzyEffects(ch: Character): boolean {
@@ -3411,137 +3533,94 @@ export function performCombatMedicAction(
   rules: RulesData,
   state: CombatState,
   medic: Combatant,
-  patient: Combatant
+  patient?: Combatant
 ): { success: boolean; healed: number; stabilized: boolean; soundCmd: number; log: string } {
   const med = medic.character;
-  const pat = patient.character;
 
   if (!canPerformCombatMedic(rules, medic)) {
-    const log = `${med.name} cannot perform medical treatment right now.`;
+    const log = `${med.name} has no First Aid, Treat Light Wounds, or Treat Stun/Paralysis skill ready.`;
     state.log.push({ text: log, tone: 'info' });
     return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
   }
-  if (pat.status === 'Dead') {
-    const log = `${med.name}: ${pat.name} is beyond medical aid.`;
-    state.log.push({ text: log, tone: 'hazard' });
+
+  // Exact OG TreatPatients (viewchar.pas:989-1015, combat_turn.cpp:399-429):
+  // Treats ALL qualifying adjacent patients in one Aid action.
+  const patients = getAdjacentHealTargets(state, medic);
+  const targetsToTreat = patient && patients.includes(patient) ? [patient] : patients;
+  if (patients.length === 0 && patient) {
+    const ch = patient.character;
+    if (ch.status === 'Comatose' || ch.status === 'Dead') {
+      const log = `${med.name}: ${ch.name} (${ch.status}) cannot be treated in the field — visit a Med-Clinic.`;
+      state.log.push({ text: log, tone: 'hazard' });
+      return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
+    }
+  }
+  if (patients.length === 0) {
+    const log = `${med.name}: No adjacent Dying or Stunned/Dizzy squadmates to Aid.`;
+    state.log.push({ text: log, tone: 'info' });
     return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
   }
 
   medic.attacksRemaining = 0;
   medic.hasActed = true;
 
-  // 1. Treat Poisoning (#20)
-  if (pat.status === 'Poisoned' && (med.careerId === 2 || (med.skills[20] ?? 0) > 0)) {
-    const total = Math.max(med.careerId === 2 ? 35 : 25, getSkillTotal(rules, med, 20));
-    const check = evaluateSkillCheck(total, 1);
-    if (check.success) {
-      pat.status = pat.hpCurrent > 0 ? 'Okay' : 'Unconscious';
-      clearStunAndDizzyEffects(pat);
-      const log = `${med.name} uses Treat Poisoning on ${pat.name} — toxin neutralized!`;
-      state.log.push({ text: log, tone: 'info' });
-      return { success: true, healed: 0, stabilized: true, soundCmd: 10, log };
-    }
-    const log = `${med.name}'s Treat Poisoning on ${pat.name} fails!`;
-    state.log.push({ text: log, tone: 'miss' });
-    return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
-  }
+  const canBandage = COMBAT_AID_BANDAGE_SKILLS.some((sid) => (med.skills[sid] ?? 0) > 0);
+  const canTreatStun = (med.skills[COMBAT_AID_STUN_SKILL] ?? 0) > 0;
+  const stunTotal = canTreatStun ? getSkillTotal(rules, med, COMBAT_AID_STUN_SKILL) : 0;
 
-  // 2. Stabilize Dying / Unconscious / Comatose (#19 Treat Critical or #13 First Aid)
-  if (pat.status === 'Dying' || pat.status === 'Unconscious' || pat.status === 'Comatose') {
-    const useCritical = med.careerId === 2 || (med.skills[19] ?? 0) > 0;
-    const skillId = useCritical ? 19 : 13;
-    const skillName = useCritical ? 'Treat Critical Wounds' : 'First Aid';
-    const total = Math.max(med.careerId === 2 ? 35 : 25, getSkillTotal(rules, med, skillId));
-    const check = evaluateSkillCheck(total, 1);
+  let anySuccess = false;
+  const logs: string[] = [];
 
-    if (check.success) {
-      const healRoll = useCritical ? rollDice(2, 8) + 2 : rollDice(1, 6);
+  for (const target of targetsToTreat) {
+    const pat = target.character;
+    if (pat.status === 'Dying' && canBandage) {
+      // Exact OG Aid: no skill roll — bandages Dying (4) -> Unconscious (5), clears dying counter, stays at 0 HP
+      pat.status = 'Unconscious';
       pat.negativeHp = 0;
-      const before = pat.hpCurrent;
-      pat.hpCurrent = Math.min(pat.hpMax, Math.max(1, pat.hpCurrent + healRoll));
-      const healed = Math.max(0, pat.hpCurrent - before);
-      pat.status = 'Okay';
-      clearStunAndDizzyEffects(pat);
-      const log = `${med.name} stabilizes ${pat.name} with ${skillName} (+${healed} HP)!`;
-      state.log.push({ text: log, tone: 'info' });
-      return { success: true, healed, stabilized: true, soundCmd: 10, log };
+      pat.hpCurrent = 0;
+      anySuccess = true;
+      const msg = `${pat.name} is bandaged by ${med.name} (stabilized — Unconscious).`;
+      state.log.push({ text: msg, tone: 'info' });
+      logs.push(msg);
+    } else if (
+      canTreatStun &&
+      isUnitActive(pat) &&
+      (hasEffect(pat, EFFECT_STUNNED) || hasEffect(pat, EFFECT_DIZZY))
+    ) {
+      // Exact OG Aid: SkillCheck(skill 21, diff 2) clears both Dizzy (0x1D) and Stunned (0x0E)
+      if (evaluateSkillCheck(stunTotal, 2).success) {
+        clearStunAndDizzyEffects(pat);
+        anySuccess = true;
+        const msg = `${med.name} treats ${pat.name} — Stun and Dizziness cleared!`;
+        state.log.push({ text: msg, tone: 'info' });
+        logs.push(msg);
+      } else {
+        const msg = `${med.name}'s Treat Stun/Paralysis on ${pat.name} fails!`;
+        state.log.push({ text: msg, tone: 'miss' });
+        logs.push(msg);
+      }
     }
-
-    const log = `${med.name}'s ${skillName} on ${pat.name} fails to stabilize!`;
-    state.log.push({ text: log, tone: 'miss' });
-    return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
   }
 
-  // 3. Cure Stun / Dizzy (#21 Treat Stun/Paralysis or Medic Aid, combat_turn.cpp:418-428)
-  const hasStunOrDizzy = hasEffect(pat, EFFECT_STUNNED) || hasEffect(pat, EFFECT_DIZZY);
-  const missing = Math.max(0, pat.hpMax - pat.hpCurrent);
-  if (hasStunOrDizzy && (missing <= 0 || med.careerId === 2 || (med.skills[21] ?? 0) > 0)) {
-    const skillId = med.careerId === 2 || (med.skills[21] ?? 0) > 0 ? 21 : 13;
-    const total = Math.max(med.careerId === 2 ? 35 : 25, getSkillTotal(rules, med, skillId));
-    const check = evaluateSkillCheck(total, 1);
-    if (check.success) {
-      clearStunAndDizzyEffects(pat);
-      const log = `${med.name} treats ${pat.name} — Stun and Dizziness cleared!`;
-      state.log.push({ text: log, tone: 'info' });
-      return { success: true, healed: 0, stabilized: true, soundCmd: 10, log };
-    }
-    const log = `${med.name}'s Treat Stun/Paralysis on ${pat.name} fails!`;
-    state.log.push({ text: log, tone: 'miss' });
-    return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
-  }
+  return {
+    success: anySuccess,
+    healed: 0,
+    stabilized: anySuccess,
+    soundCmd: anySuccess ? 10 : 9,
+    log: logs.join(' '),
+  };
+}
 
-  // 4. Heal active wounds (#18 Treat Serious / #17 Treat Light / #13 First Aid)
-  if (missing <= 0) {
-    const log = `${pat.name} is already at full health.`;
-    state.log.push({ text: log, tone: 'info' });
-    return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
-  }
-
-  let skillId: number;
-  let skillName: string;
-  let healRoll: number;
-  const hasSerious = med.careerId === 2 || (med.skills[18] ?? 0) > 0;
-  const hasLight = med.careerId === 2 || (med.skills[17] ?? 0) > 0;
-  const hasCritical = med.careerId === 2 || (med.skills[19] ?? 0) > 0;
-
-  if (hasCritical && pat.hpCurrent <= Math.floor(pat.hpMax / 4)) {
-    skillId = 19;
-    skillName = 'Treat Critical Wounds';
-    healRoll = rollDice(3, 8) + 3;
-  } else if (hasSerious && missing >= Math.floor(pat.hpMax / 3)) {
-    skillId = 18;
-    skillName = 'Treat Serious Wounds';
-    healRoll = rollDice(2, 8) + 1;
-  } else if (hasLight) {
-    skillId = 17;
-    skillName = 'Treat Light Wounds';
-    healRoll = rollDice(1, 8) + 2;
-  } else if (hasSerious) {
-    skillId = 18;
-    skillName = 'Treat Serious Wounds';
-    healRoll = rollDice(2, 8) + 1;
-  } else {
-    skillId = 13;
-    skillName = 'First Aid';
-    healRoll = rollDice(1, 6);
-  }
-
-  const total = Math.max(med.careerId === 2 ? 35 : 25, getSkillTotal(rules, med, skillId));
-  const diff = skillId === 19 && medic === patient ? 2 : 1;
-  const check = evaluateSkillCheck(total, diff);
-
-  if (check.success) {
-    const healed = Math.min(missing, healRoll);
-    pat.hpCurrent = Math.min(pat.hpMax, pat.hpCurrent + healed);
-    const clearedEffects = clearStunAndDizzyEffects(pat);
-    const log = `${med.name} uses ${skillName} on ${pat.name} (+${healed} HP${clearedEffects ? ', Stun/Dizzy cleared' : ''}).`;
-    state.log.push({ text: log, tone: 'info' });
-    return { success: true, healed, stabilized: clearedEffects, soundCmd: 10, log };
-  }
-
-  const log = `${med.name}'s ${skillName} on ${pat.name} fails!`;
-  state.log.push({ text: log, tone: 'miss' });
-  return { success: false, healed: 0, stabilized: false, soundCmd: 9, log };
+export function getAdjacentIntimidateTargets(state: CombatState, actor: Combatant): Combatant[] {
+  if (!isUnitActive(actor.character) || actor.attacksRemaining <= 0) return [];
+  const aCells = getCombatantFootprintCells(actor);
+  return state.combatants.filter((c) => {
+    if (c.hasFled || c.character.side === actor.character.side || !isUnitActive(c.character)) return false;
+    const tCells = getCombatantFootprintCells(c);
+    return aCells.some((ac) =>
+      tCells.some((tc) => Math.max(Math.abs(ac.x - tc.x), Math.abs(ac.y - tc.y)) <= 1)
+    );
+  });
 }
 
 // Intimidate combat action (combat_turn.cpp:432-455, skill 72 / 0x48):
@@ -3614,22 +3693,20 @@ export function performCombatIntimidate(
 export function classifyConsumable(
   item: ItemTemplate,
   def?: ItemTypeDef
-): 'medkit' | 'antidote' | 'stim' | null {
+): 'antidote' | null {
   // Exclude weapons and grenades
   if (def && (def.slot === 0 || def.weaponClassOrArmor === 8)) return null;
   const label = (item.displayName ?? item.name ?? '').toLowerCase();
-  if (/stim|adren|boost/.test(label)) return 'stim';
-  if (/med[- ]?kit|heal|med[- ]?pack|salve/.test(label)) return 'medkit';
+  // Exact 1990 OG consumable: itemType 31 is Poison Antidote (postcbt.pas:78 ANTIDOTE_TYPE = 31)
   if (/antidote|detox|anti-?toxin/.test(label) || item.itemType === 31) return 'antidote';
-  if (def?.isConsumable) return 'medkit';
   return null;
 }
 
 export function getUsableConsumables(
   items: ItemsData,
   actor: Character
-): Array<{ invIndex: number; item: ItemTemplate; kind: 'medkit' | 'antidote' | 'stim' }> {
-  const out: Array<{ invIndex: number; item: ItemTemplate; kind: 'medkit' | 'antidote' | 'stim' }> = [];
+): Array<{ invIndex: number; item: ItemTemplate; kind: 'antidote' }> {
+  const out: Array<{ invIndex: number; item: ItemTemplate; kind: 'antidote' }> = [];
   actor.inventory.forEach((item, invIndex) => {
     const def = items.itemTypes[item.itemType];
     const kind = classifyConsumable(item, def);
@@ -3638,6 +3715,22 @@ export function getUsableConsumables(
     }
   });
   return out;
+}
+
+export function getConsumableValidTargets(
+  state: CombatState,
+  actor: Combatant,
+  kind: 'antidote'
+): Combatant[] {
+  void kind;
+  if (!isUnitActive(actor.character) || actor.attacksRemaining <= 0) return [];
+  return state.combatants.filter((c) => {
+    const ch = c.character;
+    if (c.hasFled || c.isMonster || ch.side !== actor.character.side) return false;
+    if (ch.status !== 'Poisoned') return false;
+    const chebyshev = Math.max(Math.abs(c.x - actor.x), Math.abs(c.y - actor.y));
+    return chebyshev <= 1;
+  });
 }
 
 export function useCombatConsumable(
@@ -3659,67 +3752,36 @@ export function useCombatConsumable(
   }
 
   const item = inv[invIndex];
+  const kind = classifyConsumable(item);
+  if (!kind) {
+    const log = `${item.displayName ?? item.name} is not a usable combat consumable.`;
+    state.log.push({ text: log, tone: 'info' });
+    return { used: false, soundCmd: 9, log };
+  }
+
   const recipient = target ?? actor;
   const recCh = recipient.character;
-  if (recCh.status === 'Dead') {
-    const log = `${actor.character.name}: ${recCh.name} is beyond aid.`;
+  if (recCh.status === 'Dead' || recCh.status === 'Comatose') {
+    const log = `${actor.character.name}: ${recCh.name} (${recCh.status}) cannot be treated with field supplies — visit a Med-Clinic.`;
     state.log.push({ text: log, tone: 'hazard' });
     return { used: false, soundCmd: 9, log };
   }
 
-  const kind = classifyConsumable(item) ?? 'medkit';
   const itemName = item.displayName ?? item.name;
 
-  // Consume 1 quantity (remove item if quantity <= 1)
-  if (item.quantity <= 1) {
-    inv.splice(invIndex, 1);
-  } else {
-    item.quantity -= 1;
+  if (recCh.status !== 'Poisoned') {
+    const log = `${actor.character.name}: ${recCh.name} is not poisoned.`;
+    state.log.push({ text: log, tone: 'info' });
+    return { used: false, soundCmd: 9, log };
   }
-
-  // Consume actor's combat action before applying Stim bonus so self-Stim retains +1 attack
+  if (item.quantity <= 1) inv.splice(invIndex, 1);
+  else item.quantity -= 1;
   actor.attacksRemaining = 0;
   actor.hasActed = true;
-
-  if (kind === 'antidote') {
-    const wasPoisoned = recCh.status === 'Poisoned';
-    if (wasPoisoned) {
-      recCh.status = recCh.hpCurrent > 0 ? 'Okay' : 'Unconscious';
-    }
-    const log = wasPoisoned
-      ? `${actor.character.name} administers ${itemName} to ${recCh.name} — Poison cured!`
-      : `${actor.character.name} uses ${itemName} on ${recCh.name} (no active poison).`;
-    state.log.push({ text: log, tone: 'info' });
-    return { used: true, soundCmd: 10, log };
-  }
-
-  if (kind === 'stim') {
-    recipient.mpRemaining += 6;
-    recipient.attacksRemaining += 1;
-    const log =
-      recipient === actor
-        ? `${actor.character.name} injects ${itemName} (+6 MP, +1 Attack)!`
-        : `${actor.character.name} injects ${itemName} into ${recCh.name} (+6 MP, +1 Attack)!`;
-    state.log.push({ text: log, tone: 'info' });
-    return { used: true, soundCmd: 10, log };
-  }
-
-  // Med-Kit / Heal: 2d6 + 4 HP and stabilize Dying / Unconscious
-  const healRoll = rollDice(2, 6) + 4;
-  const wasDown =
-    recCh.status === 'Dying' || recCh.status === 'Unconscious' || recCh.status === 'Comatose';
-  if (wasDown) {
-    recCh.negativeHp = 0;
-    recCh.status = 'Okay';
-  }
-  const before = recCh.hpCurrent;
-  recCh.hpCurrent = Math.min(recCh.hpMax, recCh.hpCurrent + healRoll);
-  const actual = Math.max(0, recCh.hpCurrent - before);
-  const log = wasDown
-    ? `${actor.character.name} applies ${itemName} to ${recCh.name} — stabilized (+${actual} HP)!`
-    : recipient === actor
-      ? `${actor.character.name} uses ${itemName} (+${actual} HP).`
-      : `${actor.character.name} applies ${itemName} to ${recCh.name} (+${actual} HP).`;
+  // Exact OG postcbt.pas:616-618: Antidote transitions Poisoned (7) -> Unconscious (5) at 0 HP
+  recCh.status = 'Unconscious';
+  recCh.hpCurrent = 0;
+  const log = `${actor.character.name} administers ${itemName} to ${recCh.name} — Poison neutralized (Unconscious)!`;
   state.log.push({ text: log, tone: 'info' });
   return { used: true, soundCmd: 10, log };
 }
@@ -3741,50 +3803,22 @@ export function useOutOfCombatConsumable(
     return { used: false, log: `${item.name} is not a usable consumable.` };
   }
   const recipient = target ?? actor;
-  if (recipient.status === 'Dead') {
-    return { used: false, log: `${recipient.name} is beyond field medical aid — visit a Clinic.` };
-  }
-  if (kind === 'stim') {
-    return { used: false, log: `${item.name} is a combat booster (+6 MP, +1 Attack) — use during tactical combat!` };
+  if (recipient.status === 'Dead' || recipient.status === 'Comatose') {
+    return { used: false, log: `${recipient.name} (${recipient.status}) cannot be treated with field supplies — visit a Med-Clinic.` };
   }
 
   const itemName = item.displayName ?? item.name;
-  if (kind === 'antidote') {
-    if (recipient.status !== 'Poisoned') {
-      return { used: false, log: `${recipient.name} is not poisoned.` };
-    }
-    if (item.quantity <= 1) inv.splice(invIndex, 1);
-    else item.quantity -= 1;
-    recipient.status = recipient.hpCurrent > 0 ? 'Okay' : 'Unconscious';
-    return {
-      used: true,
-      log: `${actor.name} administered ${itemName} to ${recipient.name} — Poison cured!`,
-    };
-  }
-
-  // Med-kit / heal
-  const wasDown =
-    recipient.status === 'Dying' || recipient.status === 'Unconscious' || recipient.status === 'Comatose';
-  if (!wasDown && recipient.hpCurrent >= recipient.hpMax) {
-    return { used: false, log: `${recipient.name} is already at full HP (${recipient.hpCurrent}/${recipient.hpMax}).` };
+  if (recipient.status !== 'Poisoned') {
+    return { used: false, log: `${recipient.name} is not poisoned.` };
   }
   if (item.quantity <= 1) inv.splice(invIndex, 1);
   else item.quantity -= 1;
-  const healRoll = rollDice(2, 6) + 4;
-  if (wasDown) {
-    recipient.negativeHp = 0;
-    recipient.status = 'Okay';
-  }
-  const before = recipient.hpCurrent;
-  recipient.hpCurrent = Math.min(recipient.hpMax, recipient.hpCurrent + healRoll);
-  const actual = Math.max(0, recipient.hpCurrent - before);
+  // Exact OG postcbt.pas:616-618: Antidote cures Poisoned (7) -> Unconscious (5) at 0 HP
+  recipient.status = 'Unconscious';
+  recipient.hpCurrent = 0;
   return {
     used: true,
-    log: wasDown
-      ? `${actor.name} applied ${itemName} to ${recipient.name} — stabilized (+${actual} HP)!`
-      : recipient === actor
-        ? `${actor.name} used ${itemName} (+${actual} HP).`
-        : `${actor.name} applied ${itemName} to ${recipient.name} (+${actual} HP).`,
+    log: `${actor.name} administered ${itemName} to ${recipient.name} — Poison neutralized (Unconscious)!`,
   };
 }
 
@@ -4344,16 +4378,17 @@ export function runPostCombatMedicalPhase(
 
   // Step 2: Treat Poisoning (skill 20 / 0x14, Medics careerId === 2) + Antidote / Coma fallback (combat_after.cpp:307-337)
   for (const p of party) {
-    if (p.status !== 'Poisoned') continue;
+    if (p.side !== 0 || p.status !== 'Poisoned') continue;
     hadInjuries = true;
     let cured = false;
     for (const m of party) {
-      if (m.careerId !== 2 || m.status !== 'Okay' || m.hpCurrent <= 0) continue;
+      if (m.side !== 0 || m.careerId !== 2 || m.status !== 'Okay' || m.hpCurrent <= 0) continue;
       hadMedics = true;
       const total = getSkillTotal(rules, m, 20);
-      if (evaluateSkillCheck(total, 2).success) {
+      if (total > 0 && evaluateSkillCheck(total, 2).success) {
+        // Exact OG postcbt.pas:602-604 / combat_after.cpp:299-301: cured -> Unconscious at 0 HP
         p.status = 'Unconscious';
-        p.hpCurrent = Math.max(0, p.hpCurrent);
+        p.hpCurrent = 0;
         entries.push({
           medicName: m.name,
           patientUid: p.uid,
@@ -4370,10 +4405,9 @@ export function runPostCombatMedicalPhase(
       let antidoteHolder: Character | null = null;
       let antidoteIdx = -1;
       for (const h of party) {
-        if (h.status === 'Dead') continue;
+        if (h.side !== 0 || h.status === 'Dead') continue;
         const idx = h.inventory.findIndex((it) => {
           const lbl = (it.displayName ?? it.name ?? '').toLowerCase();
-          if (/med[- ]?kit|stim|heal|salve/.test(lbl)) return false;
           return /antidote|detox|anti-?toxin/.test(lbl) || it.itemType === 31;
         });
         if (idx >= 0) {
@@ -4384,14 +4418,14 @@ export function runPostCombatMedicalPhase(
       }
       if (antidoteHolder && antidoteIdx >= 0) {
         const item = antidoteHolder.inventory[antidoteIdx];
-        const itemName = item.displayName ?? item.name ?? 'Antidote';
+        const itemName = item.displayName ?? item.name ?? 'Poison Antidote';
         if (item.quantity <= 1) {
           antidoteHolder.inventory.splice(antidoteIdx, 1);
         } else {
           item.quantity -= 1;
         }
         p.status = 'Unconscious';
-        p.hpCurrent = Math.max(0, p.hpCurrent);
+        p.hpCurrent = 0;
         entries.push({
           medicName: antidoteHolder.name,
           patientUid: p.uid,
@@ -4401,8 +4435,8 @@ export function runPostCombatMedicalPhase(
           curedPoison: true,
         });
       } else {
+        // Exact OG combat_after.cpp:334-335: uncured Poisoned slips into Comatose (clinic only)
         p.status = 'Comatose';
-        p.hpCurrent = 0;
         comatoseUids.push(p.uid);
       }
     }
@@ -4442,7 +4476,10 @@ export function runPostCombatMedicalPhase(
   ];
 
   for (const p of party) {
+    // Exact OG combat_after.cpp:344 / postcbt.pas:633-634:
+    // Only team-side (side === 0) Okay/Unconscious/Dying members are treated (NEVER Comatose or hostile!)
     const eligible =
+      p.side === 0 &&
       (p.status === 'Okay' || p.status === 'Unconscious' || p.status === 'Dying') &&
       p.hpCurrent < p.hpMax;
     if (!eligible) continue;
@@ -4453,7 +4490,7 @@ export function runPostCombatMedicalPhase(
       if (done) break;
       for (const m of party) {
         if (done) break;
-        if (m.status !== 'Okay' || m.hpCurrent <= 0) continue;
+        if (m.side !== 0 || m.status !== 'Okay' || m.hpCurrent <= 0) continue;
         // Exact OG combat_after.cpp:365-383: requires actual skill_total > 0 (respecting prerequisites, NO free 35% floor!)
         const total = getSkillTotal(rules, m, t.skillId);
         if (total <= 0) continue;
@@ -4486,7 +4523,7 @@ export function runPostCombatMedicalPhase(
 
   // Step 4: Post-combat EFFECT_ALLY_COVER (0x03) companion auto-heal up to min(45, hpMax) (combat_after.cpp:398-408)
   for (const p of party) {
-    if (!p.isCompanion || p.status === 'Dead') continue;
+    if (p.side !== 0 || !p.isCompanion || p.status === 'Dead' || p.status === 'Comatose') continue;
     if (!hasEffect(p, EFFECT_ALLY_COVER)) continue;
     const capHp = Math.min(45, p.hpMax);
     if (p.hpCurrent < capHp) {

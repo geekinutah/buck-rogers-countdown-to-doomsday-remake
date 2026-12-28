@@ -112,9 +112,10 @@ export function formatFullGameTimestamp(clock: GameClockState): string {
 /**
  * Implements authentic OG `travel.cpp:151-163` `rest(n)` interplanetary transit healing
  * (`rest(3)` per solar-map leg):
- * - Stabilizes/revives Unconscious, Comatose, and Dying operatives back to `Okay`.
- * - Heals injured living operatives at `1 HP/day` (up to `hpMax`).
- * - Clears transient combat/transit statuses and ticks timed effects by `days * 1440` minutes.
+ * - Wakes `Unconscious` (status 5) operatives back to `Okay` (status 1).
+ * - NEVER cures `Comatose` (8), `Dying` (4), `Poisoned` (7), or `Dead` (3) — clinics required.
+ * - Heals `Okay` operatives at `1 HP/day` (up to `hpMax`).
+ * - Clears transient combat stances and ticks timed effects by `days * 1440` minutes.
  */
 export function applyTransitRestHealing(
   party: Character[],
@@ -130,21 +131,24 @@ export function applyTransitRestHealing(
   let revivedCount = 0;
 
   for (const ch of party) {
-    if (ch.status === 'Dead') continue;
+    if (
+      ch.status === 'Dead' ||
+      ch.status === 'Comatose' ||
+      ch.status === 'Dying' ||
+      ch.status === 'Poisoned'
+    ) {
+      continue;
+    }
 
-    if (ch.status === 'Unconscious' || ch.status === 'Comatose' || ch.status === 'Dying') {
+    if (ch.status === 'Unconscious') {
       ch.status = 'Okay';
       ch.negativeHp = 0;
-      if (ch.hpCurrent < 1) {
-        ch.hpCurrent = 1;
-      }
       revivedCount += 1;
     } else if (
       ch.status === 'Dodging' ||
       ch.status === 'Sprinting' ||
       ch.status === 'FailedZeroG' ||
-      ch.status === 'UsingJetpack' ||
-      (ch.status === 'Poisoned' && safeDays >= 3)
+      ch.status === 'UsingJetpack'
     ) {
       ch.status = 'Okay';
     }

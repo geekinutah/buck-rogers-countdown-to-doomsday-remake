@@ -110,39 +110,39 @@ export const SKILL_DESCRIPTIONS: Record<number, SkillInfo> = {
   },
   16: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: revives Comatose/critical allies from stasis.',
+    shortHint: 'Medic-only: cryo/stasis life-support training (Comatose still requires a Med-Clinic).',
     description:
-      'Medic-exclusive life-support technique used to stabilize Comatose operatives (-10 HP or worse) and operate cryo/stasis pods.',
+      'Medic-exclusive life-support specialty from the 1990 ruleset. Comatose operatives (-10 HP or worse, or untreated poison) cannot be revived in the field and must be treated at a Med-Clinic.',
   },
   17: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: reliably heals light battle wounds.',
+    shortHint: 'Medic-only: bandages Dying in combat; heals light wounds post-combat.',
     description:
-      'Medic-exclusive field treatment that restores HP during tactical combat and the post-combat medical phase.',
+      'Medic-exclusive field medicine: bandages Dying allies to Unconscious during combat (no roll) and restores (1d8 × 2) HP during the post-combat medical phase.',
   },
   18: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: heals moderate-to-heavy combat injuries.',
+    shortHint: 'Medic-only: heals moderate-to-heavy wounds post-combat.',
     description:
-      'Medic-exclusive surgical care that restores larger amounts of HP after tough firefights (requires Treat Light Wounds).',
+      'Medic-exclusive surgical care that restores (2d8 + 1) × 2 HP during the post-combat medical phase (requires Treat Light Wounds).',
   },
   19: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: heals severe life-threatening trauma.',
+    shortHint: 'Medic-only: heals severe trauma post-combat.',
     description:
-      'Medic-exclusive trauma surgery capable of pulling critically wounded operatives back from near-death (requires Treat Serious Wounds).',
+      'Medic-exclusive trauma surgery that restores (3d8 + 3) × 2 HP during the post-combat medical phase (requires Treat Serious Wounds; harder when self-treating).',
   },
   20: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: neutralizes toxins & venomous attacks.',
+    shortHint: 'Medic-only: neutralizes toxins after combat without Antidotes.',
     description:
-      'Medic-exclusive toxicology skill that cures Poisoned allies after combat or in the field without burning Antidotes.',
+      'Medic-exclusive toxicology skill that cures Poisoned allies during the post-combat medical phase without burning Poison Antidotes.',
   },
   21: {
     tag: 'MEDICAL',
-    shortHint: 'Medic-only: clears Stunned, Dizzy & paralyzed states.',
+    shortHint: 'Medic-only: clears Stunned & Dizzy states mid-combat.',
     description:
-      'Medic-exclusive emergency stimulant treatment that clears Stunned and Dizzy conditions on adjacent allies mid-combat.',
+      'Medic-exclusive emergency treatment that clears Stunned and Dizzy conditions on adjacent active allies during combat (difficulty 2 check).',
   },
   22: {
     tag: 'MEDICAL',

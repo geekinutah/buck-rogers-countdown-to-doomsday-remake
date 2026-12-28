@@ -34,9 +34,17 @@ CAST_PATH = ROOT / "data" / "parsed" / "voice_cast.json"
 OUT_PATH = ROOT / "data" / "parsed" / "dialogue_segments.json"
 
 # Lines spoken directly on-camera in Google Flow lip-synced video scenes (excluded from TTS batch).
-# Option A: 1 flagship lip-synced spoken intro/briefing Flow cutscene per major speaking NPC (9 total).
-# Narrator framing, repeat/branching dialogues, SCOT.DOS comms, and voiceovers over loops remain "voiceover_tts".
+# Option A: 1 flagship lip-synced spoken intro/briefing Flow cutscene per major speaking NPC (10 total).
+# Narrator framing, repeat/branching dialogues, subsequent SCOT.DOS comms, and voiceovers over loops remain "voiceover_tts".
 FLOW_LIP_SYNC_RULES: List[Dict[str, Any]] = [
+    {
+        "cutscene_id": "CS_NPC_SCOT_DOS_INTRO",
+        "ecl": "ECL2_B33",
+        "picture_key": "PIC7.DAX#64",
+        "speaker": "SCOT.DOS",
+        "line_ids": ["ECL2_B33_9A34"],
+        "reason": "Flagship on-camera lip-synced SCOT.DOS hologram introduction generated in Google Flow",
+    },
     {
         "cutscene_id": "CS_ECL1_B16_OFFICER_BRIEFING",
         "ecl": "ECL1_B16",
@@ -372,6 +380,9 @@ def apply_tts_pronunciation_fixes(text: str, style: str = "") -> Tuple[str, str]
         out = re.sub(r"\bUrsadder\b", "Ur-sadder", out)
         out = re.sub(r"\bursadder\b", "ur-sadder", out)
         hints.append("Pronounce ur-sadder as ur-SAD-der.")
+    if re.search(r"\bConchitez\b", out, flags=re.I):
+        out = re.sub(r"\bConchitez\b", "Concheetez", out, flags=re.I)
+        hints.append("Pronounce Concheetez smoothly as three syllables: KAHN-CHEE-tez (first syllable like conch, hard ch as in cheese, long ee vowel, ending in tez).")
 
     # 4. DOS UI / shorthand expansions so TTS never reads gibberish
     out = re.sub(r"\bLifesup\b", "Life support", out, flags=re.I)

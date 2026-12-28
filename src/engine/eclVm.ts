@@ -189,6 +189,7 @@ export interface EclVmSnapshot {
   eclFile: number;
   blockId: number;
   geoId: number;
+  wallDefId?: number;
   x: number;
   y: number;
   facing: number; // OG 0, 2, 4, 6 (N, E, S, W)
@@ -231,7 +232,7 @@ type PendingResume =
 
 type RunPhase =
   | { kind: 'idle' }
-  | { kind: 'enter_block'; stage: 'init' | 'pre' | 'look' }
+  | { kind: 'enter_block'; stage: 'init' | 'pre' | 'look'; skipArrivalLook?: boolean }
   | { kind: 'player_step'; stage: 'pre' | 'look'; forward: boolean; prevX: number; prevY: number }
   | { kind: 'look_only'; savedSearch: number }
   | { kind: 'single_entry' };
@@ -324,6 +325,7 @@ export class EclVm {
   public blockId = 16;
   public eclKey = 'ECL1_B16';
   public geoId = 16;
+  public wallDefId = 0;
   public activeGeo: GeoMap | null = null;
   public entries: [number, number, number, number, number] = [0, 0, 0, 0, 0];
 
@@ -496,6 +498,7 @@ export class EclVm {
       eclFile: this.eclFile,
       blockId: this.blockId,
       geoId: this.geoId,
+      wallDefId: this.wallDefId,
       x: this.x,
       y: this.y,
       facing: this.facing,
@@ -532,6 +535,7 @@ export class EclVm {
     this.vars2.set(base64ToBytes(snap.vars2Base64).subarray(0, this.vars2.length));
     this.eclFile = snap.eclFile;
     this.blockId = snap.blockId;
+    this.wallDefId = typeof snap.wallDefId === 'number' ? snap.wallDefId : 0;
     this.x = snap.x;
     this.y = snap.y;
     this.facing = snap.facing;
@@ -573,6 +577,12 @@ export class EclVm {
       this.lootItemTypes = [];
       this.sprite = { active: false, spriteId: 0, spritePic: 255, maxDist: 0, currentDist: 0, approachMask: 0 };
     }
+    this.clearTransientBuffers();
+  }
+
+  public clearTransientBuffers(): void {
+    this.printBuffer = [];
+    this.sideEffects = [];
   }
 
   private resolveBlock(blockId: number): EclBytecodeBlock | null {
@@ -754,6 +764,8 @@ export class EclVm {
    *   edge_test -> entries[0] preInput -> passable step -> entries[1] lookOrStep.
    */
   public playerStep(forward = true): EclVmYield {
+    // Exact OG AdventureInput (adventure.cpp:200): clear no-move flag before every new player step
+    this.v1Set(0x7ec9, 0);
     if (!forward) {
       this.facing = (this.facing + 4) % 8;
     }
@@ -865,6 +877,19 @@ export class EclVm {
     this.v1Set(0x7f72, 0);
     this.v1Set(0x7ee3, 0);
     this.v1Set(0x7ee6, 0);
+    // Exact OG combat_after.cpp:245-251: if preservesHostiles (0x4BAA) == 0,
+    // remove any party member still marked hostile (side === 1) after combat cleanup.
+    if (outcome === 'victory' && this.v0Get(0x4baa) === 0) {
+      for (let i = this.party.length - 1; i >= 0; i--) {
+        if (this.party[i].side === 1) {
+          this.party.splice(i, 1);
+        }
+      }
+      if (this.curCharIdx >= this.party.length) {
+        this.curCharIdx = Math.max(0, this.party.length - 1);
+      }
+      this.noChar = this.party.length === 0;
+    }
     this.pendingMonsters = [];
     this.lootCredits = 0;
     this.lootItemTypes = [];
@@ -930,7 +955,16 @@ export class EclVm {
         this.refreshMapByte();
         this.v1Set(0x7ed5, 0);
         this.savedCurCharIdx = this.curCharIdx;
-        this.phase = { kind: 'enter_block', stage: 'init' };
+        // Skip arrival `look` on LOAD_ECL handoffs where the landing tile itself is a return-prompt
+        // or elevator/airshaft exit event that should NOT immediately re-fire before the player steps!
+        const ev = this.mapByte & 63;
+        const skipArrivalLook =
+          (this.eclKey === 'ECL2_B33' && this.v0Get(0x4c4f) === 1 && ev === 5) ||
+          (this.eclKey === 'ECL2_B32' && this.v0Get(0x4c4f) === 1 && ev === 7) ||
+          (this.eclKey === 'ECL5_B83' && this.x === 0 && this.y === 0 && ev === 7) ||
+          (this.eclKey === 'ECL6_B98' && this.v0Get(0x4c10) === 1 && ev === 7) ||
+          (this.eclKey === 'ECL6_B97' && this.v0Get(0x4c10) === 1);
+        this.phase = { kind: 'enter_block', stage: 'init', skipArrivalLook };
         this.pc = this.entries[4];
         continue;
       }
@@ -938,11 +972,11 @@ export class EclVm {
       if (this.phase.kind === 'enter_block') {
         if (this.phase.stage === 'init') {
           this.v0Set(0x4bf2, this.blockId);
-          this.phase = { kind: 'enter_block', stage: 'pre' };
+          this.phase = { kind: 'enter_block', stage: 'pre', skipArrivalLook: this.phase.skipArrivalLook };
           this.pc = this.entries[0];
           continue;
         }
-        if (this.phase.stage === 'pre') {
+        if (this.phase.stage === 'pre' && !this.phase.skipArrivalLook) {
           this.phase = { kind: 'enter_block', stage: 'look' };
           this.pc = this.entries[1];
           continue;
@@ -1247,7 +1281,10 @@ export class EclVm {
         if (k >= 0x10 && k <= 0x16) ch.abilities[k - 0x10] = Math.max(3, Math.min(25, value & 0xff));
         else if (k === 0x2b) ch.credits = Math.max(0, value | 0);
         else if (k === 0x2f) ch.xp = Math.max(0, value | 0);
-        else if (k === 0x100) ch.status = this.ogCodeToStatus(value);
+        else if (k === 0x100) {
+          ch.status = this.ogCodeToStatus(value);
+          if (ch.status === 'Okay') ch.negativeHp = 0;
+        }
         else if (k === 0x10c) ch.side = (value & 1) as 0 | 1;
         else if (k === 0x119) ch.hpCurrent = Math.min(ch.hpMax, value & 0xffff);
       }
@@ -1333,7 +1370,8 @@ export class EclVm {
   }
 
   private applyDamageToChar(ch: Character, dmg: number): void {
-    if (dmg <= 0 || ch.status === 'Dead') return;
+    // Exact OG eclmenu.pas:1035 / game.cpp:517: ECL damage only affects active ('Okay') characters
+    if (dmg <= 0 || ch.status !== 'Okay') return;
     if (ch.hpCurrent > dmg) {
       ch.hpCurrent -= dmg;
       return;
@@ -1872,8 +1910,14 @@ export class EclVm {
         return null;
       }
 
-      case 0x37: { // LOAD_WALLS
-        this.decode(3);
+      case 0x37: { // LOAD_WALLS slot0, slot1, slot2
+        const a = this.decode(3);
+        const w0 = this.valueOf(a[0]) & 0xff;
+        const w1 = this.valueOf(a[1]) & 0xff;
+        const w2 = this.valueOf(a[2]) & 0xff;
+        if (w0 > 0 && w0 < 255) this.wallDefId = w0;
+        else if (w1 > 0 && w1 < 255) this.wallDefId = w1;
+        else if (w2 > 0 && w2 < 255) this.wallDefId = w2;
         return null;
       }
 

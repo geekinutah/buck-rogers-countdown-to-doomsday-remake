@@ -101,6 +101,8 @@ export class BuckRogersAudioEngine {
 
   // Voice playback & Web Audio FX chain state (Safari-safe AudioBufferSourceNode)
   private voiceBufferCache = new Map<string, AudioBuffer>();
+  private voiceBufferInFlight = new Map<string, Promise<AudioBuffer>>();
+  private dynamicNumbersPreloaded = false;
   private voiceRunId = 0;
   private activeVoiceCleanup: (() => void) | null = null;
   private activeVoiceTimer: number | null = null;
@@ -835,12 +837,97 @@ export class BuckRogersAudioEngine {
     const resolvedUrl = hdAssetUrl(url);
     const cached = this.voiceBufferCache.get(resolvedUrl);
     if (cached) return cached;
-    const res = await fetch(resolvedUrl);
-    if (!res.ok) throw new Error(`Voice clip HTTP ${res.status}: ${resolvedUrl}`);
-    const arr = await res.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(arr);
-    this.voiceBufferCache.set(resolvedUrl, decoded);
-    return decoded;
+    const existing = this.voiceBufferInFlight.get(resolvedUrl);
+    if (existing) return existing;
+    const p = (async () => {
+      const res = await fetch(resolvedUrl);
+      if (!res.ok) throw new Error(`Voice clip HTTP ${res.status}: ${resolvedUrl}`);
+      const arr = await res.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arr);
+      this.voiceBufferCache.set(resolvedUrl, decoded);
+      return decoded;
+    })();
+    this.voiceBufferInFlight.set(resolvedUrl, p);
+    try {
+      return await p;
+    } finally {
+      this.voiceBufferInFlight.delete(resolvedUrl);
+    }
+  }
+
+  /** Preload a batch of voice clips into memory so playback and dynamic stitching have zero fetch/decode stalls. */
+  public preloadVoiceClips(urls: string[]): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    for (const url of urls) {
+      void this.loadVoiceBuffer(ctx, url).catch(() => {
+        // Ignore optional preload failures silently
+      });
+    }
+  }
+
+  /** Preload all Narrator number clips (0..20, 30..90, 100, 1000) and ALL act 1-6 dynamic deck/level/status prefixes into memory. */
+  public preloadDynamicNumberClips(): void {
+    if (this.dynamicNumbersPreloaded) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.dynamicNumbersPreloaded = true;
+    const nums = [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      30, 40, 50, 60, 70, 80, 90, 100, 1000,
+    ];
+    const dynamicPrefixAndSuffixIds = [
+      // Act 2: Derelict decks, airshaft, ship status
+      'ECL2_B32_A325_s0', 'ECL2_B32_8F71_s0', 'ECL2_B33_A316_s0',
+      'ECL2_B34_90F9_s0', 'ECL2_B34_9118_s0', 'ECL2_B34_9139_s0',
+      'ECL2_B34_915B_s0', 'ECL2_B34_917C_s0', 'ECL2_B34_919F_s0',
+      // Act 3: Docking bay, labs, pirate vessel levels & timer
+      'ECL3_B48_891A_s0', 'ECL3_B49_978C_s0', 'ECL3_B49_97D1_s0',
+      'ECL3_B50_8935_s0', 'ECL3_B50_922F_s0',
+      // Act 4: Desert counts, Mars base levels, passcards, patrols & sensors
+      'ECL4_B65_920A_s0', 'ECL4_B65_9218_s0', 'ECL4_B65_9C99_s0', 'ECL4_B65_9F72_s0',
+      'ECL4_B66_86A6_s0', 'ECL4_B66_86A6_s1', 'ECL4_B66_8B33_s0', 'ECL4_B66_8B46_s0',
+      'ECL4_B66_8B56_s0', 'ECL4_B66_8B64_s0', 'ECL4_B66_938E_s0', 'ECL4_B66_9D60_s0',
+      'ECL4_B66_A076_s0', 'ECL4_B66_A203_s0', 'ECL4_B66_A2C7_s0', 'ECL4_B66_A2F5_s0',
+      // Act 6: Citadel/Core countdowns, spaceport accounts & ship status
+      'ECL6_B97_A048_s0', 'ECL6_B98_82FD_s0', 'ECL6_B98_845B_s0',
+      'ECL6_B99_82A5_s0', 'ECL6_B99_8310_s0', 'ECL6_B99_835E_s0', 'ECL6_B99_8397_s0',
+      'ECL6_B99_83AE_s0', 'ECL6_B99_8673_s0', 'ECL6_B99_879C_s0', 'ECL6_B99_87AD_s0',
+      'ECL6_B99_87BE_s0', 'ECL6_B99_87CF_s0', 'ECL6_B99_87E0_s0', 'ECL6_B99_87F1_s0',
+      'ECL6_B99_8B1A_s0', 'ECL6_B99_8B46_s0', 'ECL6_B99_8C1F_s0', 'ECL6_B99_8C36_s0',
+      'ECL6_B99_8C4C_s0', 'ECL6_B99_8D1A_s0', 'ECL6_B99_8D31_s0',
+    ];
+    const urls = [
+      ...nums.map((n) => `/hd_assets/voice/NUM_${n}.mp3`),
+      ...dynamicPrefixAndSuffixIds.map((id) => `/hd_assets/voice/${id}.mp3`),
+    ];
+    this.preloadVoiceClips(urls);
+  }
+
+  /** Finds non-silent [startSec, durSec] within an AudioBuffer so stitched speech flows with zero awkward dead air. */
+  private getTrimmedVoiceBounds(
+    buffer: AudioBuffer,
+    trimStart: boolean,
+    trimEnd: boolean
+  ): { offset: number; duration: number } {
+    const sr = buffer.sampleRate;
+    const len = buffer.length;
+    if (len === 0) return { offset: 0, duration: 0 };
+    const ch = buffer.getChannelData(0);
+    const thresh = 0.012;
+    let first = 0;
+    let last = len - 1;
+    if (trimStart) {
+      while (first < len && Math.abs(ch[first]) < thresh) first++;
+      first = Math.max(0, first - Math.floor(sr * 0.015));
+    }
+    if (trimEnd) {
+      while (last > first && Math.abs(ch[last]) < thresh) last--;
+      last = Math.min(len - 1, last + Math.floor(sr * 0.02));
+    }
+    if (first >= last) return { offset: 0, duration: buffer.duration };
+    return { offset: first / sr, duration: (last - first + 1) / sr };
   }
 
   private routeVoiceWithFx(
@@ -1180,48 +1267,108 @@ export class BuckRogersAudioEngine {
       }
     }
 
-    const playIndex = async (idx: number) => {
-      if (runId !== this.voiceRunId) return;
-      if (idx >= clips.length) {
-        this.activeVoiceCleanup = null;
-        onEnded?.();
-        return;
-      }
-      const clip = clips[idx];
-      try {
-        const buffer = await this.loadVoiceBuffer(ctx, clip.url);
-        if (runId !== this.voiceRunId) return;
+    // Preload ALL clips in this sequence in parallel before starting so stitched playback never stalls
+    const buffers = await Promise.all(
+      clips.map((c) => this.loadVoiceBuffer(ctx, c.url).catch(() => null))
+    );
+    if (runId !== this.voiceRunId) return;
+
+    const playable: Array<{ clip: VoiceClipRef; buffer: AudioBuffer }> = [];
+    for (let i = 0; i < clips.length; i++) {
+      const buf = buffers[i];
+      if (buf) playable.push({ clip: clips[i], buffer: buf });
+    }
+    if (playable.length === 0) {
+      onEnded?.();
+      return;
+    }
+
+    // Seamless zero-pause Web Audio timeline scheduling when stitching dynamic clips (e.g. "You are on deck" + "3")
+    if (playable.length > 1 && pauseMs <= 25) {
+      const gapSec = Math.max(0, pauseMs / 1000);
+      const cleanups: Array<() => void> = [];
+      let cursor = ctx.currentTime + 0.015;
+      let lastSrc: AudioBufferSourceNode | null = null;
+
+      for (let i = 0; i < playable.length; i++) {
+        const { clip, buffer } = playable[i];
+        const isFirst = i === 0;
+        const { offset, duration } = this.getTrimmedVoiceBounds(buffer, !isFirst, true);
+        if (duration <= 0.01) continue;
         const src = ctx.createBufferSource();
         src.buffer = buffer;
-        // Connect straight to masterGain (bypassing vacuumFilter so dialogue stays crystal clear)
         const cleanup = this.routeVoiceWithFx(
           ctx,
           src,
           this.masterGain!,
           clip.engine_filter,
-          buffer.duration
+          duration
         );
-        this.activeVoiceCleanup = cleanup;
-        src.onended = () => {
-          if (runId !== this.voiceRunId) return;
-          cleanup();
-          this.activeVoiceCleanup = null;
-          if (idx + 1 < clips.length) {
-            this.activeVoiceTimer = window.setTimeout(() => {
-              this.activeVoiceTimer = null;
-              void playIndex(idx + 1);
-            }, pauseMs);
-          } else {
-            onEnded?.();
-          }
-        };
-        src.start(0);
-      } catch {
-        if (runId !== this.voiceRunId) return;
-        void playIndex(idx + 1);
+        cleanups.push(cleanup);
+        src.start(cursor, offset, duration);
+        cursor += duration + gapSec;
+        lastSrc = src;
       }
+
+      if (!lastSrc) {
+        onEnded?.();
+        return;
+      }
+
+      const stopAll = () => {
+        for (const fn of cleanups) {
+          try {
+            fn();
+          } catch {
+            // ignore
+          }
+        }
+      };
+      this.activeVoiceCleanup = stopAll;
+      lastSrc.onended = () => {
+        if (runId !== this.voiceRunId) return;
+        stopAll();
+        this.activeVoiceCleanup = null;
+        onEnded?.();
+      };
+      return;
+    }
+
+    const playIndex = (idx: number) => {
+      if (runId !== this.voiceRunId) return;
+      if (idx >= playable.length) {
+        this.activeVoiceCleanup = null;
+        onEnded?.();
+        return;
+      }
+      const { clip, buffer } = playable[idx];
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      // Connect straight to masterGain (bypassing vacuumFilter so dialogue stays crystal clear)
+      const cleanup = this.routeVoiceWithFx(
+        ctx,
+        src,
+        this.masterGain!,
+        clip.engine_filter,
+        buffer.duration
+      );
+      this.activeVoiceCleanup = cleanup;
+      src.onended = () => {
+        if (runId !== this.voiceRunId) return;
+        cleanup();
+        this.activeVoiceCleanup = null;
+        if (idx + 1 < playable.length) {
+          this.activeVoiceTimer = window.setTimeout(() => {
+            this.activeVoiceTimer = null;
+            playIndex(idx + 1);
+          }, pauseMs);
+        } else {
+          onEnded?.();
+        }
+      };
+      src.start(0);
     };
 
-    void playIndex(0);
+    playIndex(0);
   }
 }
