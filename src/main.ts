@@ -238,7 +238,7 @@ import {
   openLogbookDialog,
   openPasscodeDialog,
 } from './ui/logbookAndPasscodeModals';
-import { openCampScreenDialog, openCharacterSheetDialog } from './ui/campScreen';
+import { openCharacterSheetDialog } from './ui/campScreen';
 import {
   dismissActiveChoiceDialog,
   openExplorationChoiceDialog,
@@ -577,11 +577,6 @@ class BuckRogersRemakeApp {
         if (e.key === 'Tab') {
           e.preventDefault();
           this.toggleFullscreenMap();
-          return;
-        }
-        if (e.key.toLowerCase() === 'r') {
-          e.preventDefault();
-          this.handleCampRest();
           return;
         }
         if (e.key.toLowerCase() === 'x') {
@@ -1486,8 +1481,7 @@ class BuckRogersRemakeApp {
         <div class="flex flex-wrap items-center gap-3">
           <span class="font-black italic text-amber-300 tracking-wider">BUCK ROGERS XXV</span>
           <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-            <button id="btn-nav-gear" type="button" title="Open Full Character Stat Sheet, Skills & Equipment [I]" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-200 cursor-pointer">SHEET / GEAR [I]</button>
-            <button id="btn-nav-camp" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-emerald-400/50 text-emerald-200 cursor-pointer">CAMP [R]</button>
+            <button id="btn-nav-gear" type="button" title="Open Character Sheet, Gear &amp; Marching Order [I]" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-200 cursor-pointer">SHEET / GEAR [I]</button>
             <button id="btn-nav-logbook" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-cyan-400/50 text-cyan-200 cursor-pointer">📖 LOGBOOK</button>
             <button id="btn-nav-saveload" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 cursor-pointer">SAVE / LOAD</button>
             <button id="btn-nav-settings" type="button" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">⚙ SETTINGS</button>
@@ -2032,7 +2026,6 @@ class BuckRogersRemakeApp {
 
   private bindWorkspaceNav(): void {
     this.root.querySelector('#btn-nav-gear')?.addEventListener('click', () => this.openGearModal());
-    this.root.querySelector('#btn-nav-camp')?.addEventListener('click', () => this.handleCampRest());
     this.root.querySelector('#btn-nav-logbook')?.addEventListener('click', () => {
       this.openLogbookAndClearAlert();
     });
@@ -2571,7 +2564,6 @@ class BuckRogersRemakeApp {
           this.showToast(res.log);
           this.refreshHud();
         },
-        onOpenCamp: () => this.handleCampRest(),
         onLiftOff: () => {
           placeShipAtBody(this.solarNav, planet);
           this.openHub('solar_map');
@@ -2841,9 +2833,17 @@ class BuckRogersRemakeApp {
             this.corridorRenderer?.clearCorridorSprite();
           } else {
             const bigKey = `BIGPIC${vm.eclFile}.DAX#${pid}`;
-            const picKey = `PIC${vm.eclFile}.DAX#${pid}`;
-            this.eclVmActivePictureKey =
-              pid >= 110 || PICTURE_KEY_VIDEO_MAP[bigKey] ? bigKey : picKey;
+            if (pid >= 112 || PICTURE_KEY_VIDEO_MAP[bigKey]) {
+              this.eclVmActivePictureKey = bigKey;
+            } else if (pid === 64 || pid === 105) {
+              this.eclVmActivePictureKey = `PIC7.DAX#${pid}`;
+            } else if (pid === 72 || pid === 74 || pid === 92) {
+              this.eclVmActivePictureKey = `PIC8.DAX#${pid}`;
+            } else if (pid === 62) {
+              this.eclVmActivePictureKey = `PIC9.DAX#${pid}`;
+            } else {
+              this.eclVmActivePictureKey = `PIC${vm.eclFile}.DAX#${pid}`;
+            }
             explicitPictureSet = true;
           }
           break;
@@ -3484,7 +3484,6 @@ class BuckRogersRemakeApp {
         );
       } else if (y.kind === 'team_menu') {
         this.activeEclDialogState = null;
-        if (y.menuMode === 9) this.handleCampRest();
         this.handleLiveEclVmYield(vm.resumeModal());
       } else if (y.kind === 'party_lost') {
         this.activeEclDialogState = null;
@@ -3519,8 +3518,16 @@ class BuckRogersRemakeApp {
 
       if (lines.length > 0 && !suppressRedundantOverlay) {
         const picKey = effectivePicKey;
-        const loopVideoUrl = picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
-        const matchedCs = loopVideoUrl
+        const firstCleanLineId = lines[0].id.replace(/__merged$/, '');
+        const isScotDosIntroBeat =
+          lines.length === 1 && firstCleanLineId === 'ECL2_B33_9A34';
+        const spokenVideoUrl = isScotDosIntroBeat
+          ? '/hd_assets/cutscenes/CS_NPC_SCOT_DOS_INTRO.mp4'
+          : undefined;
+        const loopVideoUrl = !spokenVideoUrl && picKey ? PICTURE_KEY_VIDEO_MAP[picKey] : undefined;
+        const matchedCs = spokenVideoUrl
+          ? this.bundle.cutscenes.cutscenes.find((c) => c.id === 'CS_NPC_SCOT_DOS_INTRO') ?? null
+          : loopVideoUrl
           ? this.bundle.cutscenes.cutscenes.find((c) => c.output_file && loopVideoUrl.includes(c.output_file.split('/').pop() ?? '__')) ?? null
           : null;
         const yieldAddr = 'addrHex' in y ? y.addrHex : '0x0000';
@@ -3534,9 +3541,13 @@ class BuckRogersRemakeApp {
               ? 'bigpic'
               : 'pic'
             : 'none',
+          spokenVideoUrl,
           loopVideoUrl,
-          dockBottom: corridorSpriteShowing || undefined,
-          titleOverride: `${this.exploration.sector.label}`,
+          autoContinue: spokenVideoUrl ? true : undefined,
+          dockBottom: !spokenVideoUrl && corridorSpriteShowing ? true : undefined,
+          titleOverride: isScotDosIntroBeat
+            ? 'SCOT.DOS // DIGITAL PERSONALITY'
+            : `${this.exploration.sector.label}`,
           lines,
           matchedCutscene: matchedCs,
         };
@@ -4342,7 +4353,7 @@ class BuckRogersRemakeApp {
         'DECK 3 // ARGON GAS RELEASED!',
         ['ECL2_B32_99ED', 'ECL2_B32_9A43', 'ECL2_B32_9AA3'],
         {
-          pictureKey: 'PIC2.DAX#64',
+          pictureKey: 'PIC7.DAX#64',
           onDone: () => {
             this.appendLog('OBJECTIVE UPDATED: Head down to Deck 1 Engineering (5, 7) to override the airflow!', 'victory');
             this.showToast('HEAD TO DECK 1 ENGINEERING (5, 7) TO OVERRIDE AIRFLOW!');
@@ -4404,7 +4415,7 @@ class BuckRogersRemakeApp {
                   'ARGON OVERRIDE COMPLETE // SELF-DESTRUCT ARMED!',
                   ['ECL2_B32_9FF6', 'ECL2_B32_A04C', 'ECL2_B32_A0E1', 'ECL2_B32_A221', 'ECL2_B32_A259'],
                   {
-                    pictureKey: 'PIC2.DAX#64',
+                    pictureKey: 'PIC7.DAX#64',
                     onDone: () => {
                       this.appendLog('SELF-DESTRUCT ARMED (30 STEPS)! Race up to Deck 10 Command Room (9, 6)!', 'hazard');
                       this.showToast('SELF-DESTRUCT ARMED (30 STEPS) — GET TO DECK 10 (9, 6)!');
@@ -4650,11 +4661,29 @@ class BuckRogersRemakeApp {
     if (eventId === 32) {
       // Deck 9 (1, 8): Meet SCOT.DOS!
       ds.metScot = true;
-      this.showDerelictLines(
-        'ECL2_EV32_SCOT',
-        'DECK 9 // SCOT.DOS HOLOGRAM',
-        ['ECL2_B33_9A34', 'ECL2_B33_9AE6', 'ECL2_B33_9B0C'],
-        { pictureKey: 'PIC2.DAX#64' }
+      const scotIntroBeat: ActiveDialogueBeat = {
+        id: 'ECL2_EV32_SCOT_INTRO',
+        ecl: 'ECL2_B33',
+        addr: '0x9A34',
+        pictureKey: 'PIC7.DAX#64',
+        pictureKind: 'portrait',
+        spokenVideoUrl: '/hd_assets/cutscenes/CS_NPC_SCOT_DOS_INTRO.mp4',
+        titleOverride: 'DECK 9 // SCOT.DOS — DIGITAL PERSONALITY',
+        autoContinue: true,
+        lines: [],
+        matchedCutscene: null,
+      };
+      this.dialogueOverlay.showBeat(
+        scotIntroBeat,
+        (cs) => this.cutscenePlayer.playCutscene(cs, this.party, this.bundle.rules),
+        () => {
+          this.showDerelictLines(
+            'ECL2_EV32_SCOT',
+            'DECK 9 // SCOT.DOS HOLOGRAM',
+            ['ECL2_B33_9AE6', 'ECL2_B33_9B0C'],
+            { pictureKey: 'PIC7.DAX#64' }
+          );
+        }
       );
       return true;
     }
@@ -4678,7 +4707,7 @@ class BuckRogersRemakeApp {
             'ECL2_B33_9E0D',
           ],
           {
-            pictureKey: 'PIC2.DAX#64',
+            pictureKey: 'PIC7.DAX#64',
             onDone: () => {
               this.appendLog(
                 'SCOT.DOS LINKED (+300 XP): Locate Argon Tanks in Deck 0 Utility Shaft (6, 11) and hook them into Deck 3 Air Sampling (3, 0)!',
@@ -4731,7 +4760,7 @@ class BuckRogersRemakeApp {
                     'DERELICT VESSEL SECURED!',
                     [ans.id === 'shoot' ? 'ECL2_B33_A0D7' : 'ECL2_B33_A25A', 'ECL2_B33_A170', 'ECL2_B33_A1E5'],
                     {
-                      pictureKey: 'PIC2.DAX#64',
+                      pictureKey: 'PIC7.DAX#64',
                       onDone: () => {
                         this.appendLog(
                           'DERELICT VESSEL SECURED (+1000 XP, +500 CR)! Returning to Salvation Station — Solar System unlocked!',
@@ -5282,41 +5311,6 @@ class BuckRogersRemakeApp {
     } else if (manualTrigger) {
       this.appendLog(res.log, 'info');
     }
-  }
-
-  private handleCampRest(): void {
-    if (this.mode !== 'explore_3d') {
-      this.showToast('Cannot open Camp during active tactical or space combat!');
-      return;
-    }
-    const isSafeZone =
-      this.hubLocation !== 'explore_3d' ||
-      this.campaignFlags.clearedObjectives.includes(this.exploration.sector.eclKey);
-    openCampScreenDialog(
-      this.bundle,
-      this.party,
-      {
-        locationLabel: this.getCurrentLocationLabel(),
-        isSafeZone,
-        isZeroG: this.hubLocation === 'explore_3d' && this.exploration.sector.isZeroG,
-      },
-      {
-        onUpdated: () => {
-          advanceGameClock(this.gameClock, 60);
-          this.refreshHud();
-          if (this.hubLocation !== 'explore_3d') this.renderActiveHub();
-        },
-        onOpenSaveLoad: () => this.openSaveLoadModal(),
-        onTriggerAmbush: () => {
-          this.playNarratorCallout('sys_camp_ambush');
-          this.appendLog('CAMP AMBUSH! A hostile patrol discovered your camp!', 'hazard');
-          // Multi-direction ambush flanking (approachMask bits N+S or E+W)
-          this.startCombatWithMonsters(undefined, { approachMask: 0b0101, startDistance: 1 });
-        },
-        onLog: (msg, tone) => this.appendLog(msg, tone),
-        onToast: (msg) => this.showToast(msg),
-      }
-    );
   }
 
   private openGearModal(initialCharIdx = 0): void {

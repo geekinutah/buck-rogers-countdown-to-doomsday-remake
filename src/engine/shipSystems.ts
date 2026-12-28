@@ -28,11 +28,15 @@ export interface PersistentShipState {
   mountReloads?: Record<string, number>;
   mountStatusDamage?: Record<string, number>;
   mountAmmoMax?: Record<string, ShipMountAmmoCapacity>;
+  /** Exact OG 0x4C63 (19555): Ship onboard Med-Bay medical supply charges (0..10). */
+  medSupplies?: number;
 }
 
 export const REFUEL_COST_PER_UNIT = 2;
 export const REPAIR_COST_PER_POINT = 15;
 export const AMMO_RESTOCK_COST_PER_ROUND = 10;
+export const SHIP_MAX_MED_SUPPLIES = 10;
+export const SHIP_MED_SUPPLY_COST = 2000; // Exact OG ECL6_B99 [470..474]: 2,000 CR per charge at Spaceport
 
 export const REPAIRABLE_SHIP_SUBSYSTEMS: ReadonlyArray<ShipSubsystem> = [
   'Hull',
@@ -287,6 +291,98 @@ export function createInitialShipState(): PersistentShipState {
     mountAmmo: {},
     mountReloads: {},
     mountStatusDamage: {},
+    medSupplies: SHIP_MAX_MED_SUPPLIES,
+  };
+}
+
+/** Exact OG 0x4C63: returns current ship onboard Med-Bay supply count (0..10; defaults to 10 on older saves). */
+export function getShipMedSupplies(shipState: PersistentShipState): number {
+  if (typeof shipState.medSupplies !== 'number' || Number.isNaN(shipState.medSupplies)) {
+    shipState.medSupplies = SHIP_MAX_MED_SUPPLIES;
+  }
+  return Math.max(0, Math.min(SHIP_MAX_MED_SUPPLIES, Math.floor(shipState.medSupplies)));
+}
+
+/**
+ * Exact OG ECL2_B34 [37..55, 705..716] Ship Onboard Med-Bay treatment:
+ * - Consumes 1 ship medical supply (0x4C63 -= 1)
+ * - Restores any living party member (including Comatose, Unconscious, Dying, Poisoned) to Okay + full HP
+ * - Skips Dead (3) and already-healthy operatives
+ */
+export function useShipMedBay(
+  shipState: PersistentShipState,
+  target: Character
+): { treated: boolean; remaining: number; log: string } {
+  const cur = getShipMedSupplies(shipState);
+  if (cur <= 0) {
+    return {
+      treated: false,
+      remaining: 0,
+      log: 'Ship Med-Bay out of medical supplies (0/10) — restock at Salvation Port or Spaceport!',
+    };
+  }
+  if (target.status === 'Dead') {
+    return {
+      treated: false,
+      remaining: cur,
+      log: `${target.name} is Dead — beyond onboard Med-Bay aid.`,
+    };
+  }
+  if (target.status === 'Okay' && target.hpCurrent >= target.hpMax && target.effects.length === 0) {
+    return {
+      treated: false,
+      remaining: cur,
+      log: `${target.name} is already at full health (${target.hpCurrent}/${target.hpMax}).`,
+    };
+  }
+  const next = cur - 1;
+  shipState.medSupplies = next;
+  const prevStatus = target.status;
+  target.status = 'Okay';
+  target.hpCurrent = target.hpMax;
+  target.negativeHp = 0;
+  target.effects = [];
+  return {
+    treated: true,
+    remaining: next,
+    log: `Ship Med-Bay treated ${target.name}${prevStatus !== 'Okay' ? ` (${prevStatus} → Okay)` : ''} to ${target.hpMax}/${target.hpMax} HP (${next}/${SHIP_MAX_MED_SUPPLIES} med supplies left).`,
+  };
+}
+
+/** Exact OG ECL1_B17 [455]: Salvation Station Port refills ship Med-Bay supplies to 10/10 for free. */
+export function restockShipMedSuppliesFree(shipState: PersistentShipState): number {
+  const cur = getShipMedSupplies(shipState);
+  const added = Math.max(0, SHIP_MAX_MED_SUPPLIES - cur);
+  shipState.medSupplies = SHIP_MAX_MED_SUPPLIES;
+  return added;
+}
+
+/** Exact OG ECL6_B99 [465..474]: Spaceport Drydock sells +1 ship Med-Bay charge for 2,000 CR (up to 10/10). */
+export function buyShipMedSupplyUnit(
+  shipState: PersistentShipState,
+  party: Character[]
+): { bought: boolean; remaining: number; log: string } {
+  const cur = getShipMedSupplies(shipState);
+  if (cur >= SHIP_MAX_MED_SUPPLIES) {
+    return {
+      bought: false,
+      remaining: cur,
+      log: `Ship Med-Bay supplies already full (${cur}/${SHIP_MAX_MED_SUPPLIES}).`,
+    };
+  }
+  if (!deductSquadCredits(party, SHIP_MED_SUPPLY_COST)) {
+    return {
+      bought: false,
+      remaining: cur,
+      log: `Need ${SHIP_MED_SUPPLY_COST.toLocaleString()} CR to purchase 1 ship medical supply.`,
+    };
+  }
+  const next = cur + 1;
+  shipState.medSupplies = next;
+  return {
+    bought: true,
+    remaining: next,
+    log: `Loaded +1 Ship Med-Bay supply (${next}/${SHIP_MAX_MED_SUPPLIES}, -${SHIP_MED_SUPPLY_COST.toLocaleString()} CR).`,
   };
 }
 

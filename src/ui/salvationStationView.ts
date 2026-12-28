@@ -15,14 +15,16 @@ import {
 } from '../engine/logbookAndWorld';
 import { divvyCredits, giveItemSafe, toggleReadyItem } from '../engine/rulesEngine';
 import {
+  SHIP_MAX_MED_SUPPLIES,
   deductSquadCredits,
-  getArmorySupplies,
   getShipAmmoRestockSummary,
+  getShipMedSupplies,
   getSquadTotalCredits,
   getTotalShipSubsystemDamage,
   type PersistentShipState,
   repairShipSubsystems,
   restockShipAmmo,
+  restockShipMedSuppliesFree,
   sellCharacterItem,
 } from '../engine/shipSystems';
 import { AUXILIARY_MISSIONS } from '../engine/specialEclSystems';
@@ -119,7 +121,6 @@ export function renderInteractiveSalvationStation(
 
   // Authentic 1990 ECL1_B17 (0x8E73: SHOP 1) Salvation Station Supply Depot stock — exact 16 items + prices
   const activeCatalog = getLocationShopCatalog(bundle, 1);
-  const supplies = getArmorySupplies();
 
   const render = (resetScroll = false) => {
     const prevOuterScroll = !resetScroll
@@ -135,6 +136,8 @@ export function renderInteractiveSalvationStation(
     const fuelCost = Math.ceil(missingFuel * 0.5);
     const repairCost = shipDmg * 2;
     const ammoSummary = getShipAmmoRestockSummary(shipState);
+    const medSupplies = getShipMedSupplies(shipState);
+    const missingMedSupplies = Math.max(0, SHIP_MAX_MED_SUPPLIES - medSupplies);
 
     const hotspots: Array<{
       id: SalvationDistrict;
@@ -535,9 +538,17 @@ export function renderInteractiveSalvationStation(
                       : 'Ordnance bays full'
                   }</div>
                 </button>
-                <button id="port-medsup" type="button" class="text-left p-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-400/60 text-emerald-200 transition cursor-pointer">
-                  <div class="text-xs font-black">🧪 POISON ANTIDOTE</div>
-                  <div class="text-[10px] opacity-80">Buy Poison Antidote (400 CR)</div>
+                <button id="port-medsup" type="button" ${missingMedSupplies <= 0 ? 'disabled' : ''} class="text-left p-3 rounded-lg border transition cursor-pointer ${
+                  missingMedSupplies > 0
+                    ? 'bg-slate-900 hover:bg-slate-800 border-emerald-400/60 text-emerald-200'
+                    : 'bg-slate-900/50 border-slate-800 text-slate-500 cursor-not-allowed'
+                }">
+                  <div class="text-xs font-black">✚ SHIP MED SUPPLIES</div>
+                  <div class="text-[10px] opacity-80">${
+                    missingMedSupplies > 0
+                      ? `Refill Med-Bay ${medSupplies}/${SHIP_MAX_MED_SUPPLIES} → 10/10 (FREE)`
+                      : `Ship Med-Bay full (${medSupplies}/${SHIP_MAX_MED_SUPPLIES})`
+                  }</div>
                 </button>
               </div>
               <button id="port-full-drydock" type="button" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/50 text-sky-200 text-xs font-bold cursor-pointer">
@@ -1005,22 +1016,14 @@ export function renderInteractiveSalvationStation(
       render();
     });
     mount.querySelector('#port-medsup')?.addEventListener('click', () => {
-      const antidote = supplies.find((s) => s.id === 'supply_antidote_vial');
-      if (!antidote) return;
-      const target = party.find((c) => c.inventory.length < 16) ?? buyer;
-      if (!deductSquadCredits(party, antidote.price)) {
-        cb.onToast(`Need ${antidote.price} CR for a Poison Antidote.`);
-        return;
-      }
-      const clone = { ...antidote.item, nameIds: [...antidote.item.nameIds], special: [...antidote.item.special] };
-      if (!giveItemSafe(target, clone, 16)) {
-        divvyCredits(party, antidote.price);
-        cb.onToast('All squad packs are full (16/16)!');
+      const added = restockShipMedSuppliesFree(shipState);
+      if (added <= 0) {
+        cb.onToast(`Ship Med-Bay supplies are already full (${SHIP_MAX_MED_SUPPLIES}/${SHIP_MAX_MED_SUPPLIES}).`);
         return;
       }
       cb.onPlayVoiceLineId?.('ECL1_B17_9585');
-      cb.onLog(`Salvation Port: Loaded Poison Antidote into ${target.name}'s pack (-${antidote.price} CR).`, 'info');
-      cb.onToast(`Loaded Poison Antidote onto ${target.name}!`);
+      cb.onLog(`Salvation Port: Restocked +${added} Ship Med-Bay supplies to ${SHIP_MAX_MED_SUPPLIES}/${SHIP_MAX_MED_SUPPLIES} (NEO requisition — FREE).`, 'victory');
+      cb.onToast(`Restocked Ship Med-Bay to ${SHIP_MAX_MED_SUPPLIES}/${SHIP_MAX_MED_SUPPLIES}!`);
       cb.onRefreshHud();
       render();
     });

@@ -5,9 +5,13 @@ import {
   REFUEL_COST_PER_UNIT,
   REPAIRABLE_SHIP_SUBSYSTEMS,
   REPAIR_COST_PER_POINT,
+  SHIP_MAX_MED_SUPPLIES,
+  SHIP_MED_SUPPLY_COST,
   SHIP_UPGRADES,
+  buyShipMedSupplyUnit,
   deductSquadCredits,
   getShipAmmoRestockSummary,
+  getShipMedSupplies,
   getShipSubsystemDamage,
   getSquadTotalCredits,
   getTotalShipSubsystemDamage,
@@ -92,6 +96,8 @@ export function openShipDrydockDialog(
         : 0;
 
     const ammoSummary = getShipAmmoRestockSummary(shipState);
+    const curMedSupplies = getShipMedSupplies(shipState);
+    const missingMedSupplies = Math.max(0, SHIP_MAX_MED_SUPPLIES - curMedSupplies);
     const damagedSubCount = REPAIRABLE_SHIP_SUBSYSTEMS.filter((sub) => (subDamage[sub] ?? 0) > 0).length;
 
     const fuelBarColor =
@@ -288,6 +294,32 @@ export function openShipDrydockDialog(
           </div>
         </div>
 
+        <!-- Ship Med-Bay Supplies Resupply (Exact OG ECL6_B99 [457..475]: 2,000 CR / charge, max 10) -->
+        <div class="rounded-xl bg-slate-900/95 border border-emerald-400/40 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-bold tracking-wider text-emerald-300 uppercase">ONBOARD MED-BAY SUPPLIES (OG 0x4C63)</div>
+            <div class="text-[11px] text-slate-300 mt-0.5">
+              Stock: <span class="font-black ${missingMedSupplies > 0 ? 'text-amber-300' : 'text-emerald-300'}">${curMedSupplies}/${SHIP_MAX_MED_SUPPLIES}</span> charges
+              • Treats any living injured or Comatose operative aboard ship (Free refill at Salvation Port; ${SHIP_MED_SUPPLY_COST.toLocaleString()} CR/ea at Spaceport).
+            </div>
+          </div>
+          <button id="drydock-buy-med" type="button" ${
+            missingMedSupplies <= 0 || totalCredits < SHIP_MED_SUPPLY_COST ? 'disabled' : ''
+          } class="px-3.5 py-2 rounded-lg text-xs font-black tracking-wider uppercase cursor-pointer transition shrink-0 ${
+            missingMedSupplies <= 0
+              ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 cursor-default'
+              : totalCredits >= SHIP_MED_SUPPLY_COST
+              ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-md shadow-emerald-500/20'
+              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+          }">
+            ${
+              missingMedSupplies <= 0
+                ? '✓ MED-BAY FULL (10/10)'
+                : `✚ BUY +1 MED SUPPLY (${SHIP_MED_SUPPLY_COST.toLocaleString()} CR)`
+            }
+          </button>
+        </div>
+
         <!-- Ship Upgrades Grid -->
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -344,6 +376,17 @@ export function openShipDrydockDialog(
     `;
 
     dlg.querySelector('#drydock-close')?.addEventListener('click', cleanup);
+
+    dlg.querySelector('#drydock-buy-med')?.addEventListener('click', () => {
+      const res = buyShipMedSupplyUnit(shipState, party);
+      statusLine = res.log;
+      cb.onToast(res.log);
+      if (res.bought) {
+        cb.onLog(`Drydock: ${res.log}`, 'victory');
+        cb.onUpdated();
+      }
+      render();
+    });
 
     dlg.querySelector('#drydock-refuel')?.addEventListener('click', () => {
       if (missingFuel <= 0 || !deductSquadCredits(party, fullRefuelCost)) return;

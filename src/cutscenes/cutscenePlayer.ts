@@ -270,8 +270,8 @@ export class CutscenePlayer {
                         .join('')
                     : `<div class="text-amber-200/85">• ${
                         summary.medicalReport.hadMedics
-                          ? 'Field treatment rolls missed — use CAMP [R] or Salvation Med-Bay to finish patching wounds.'
-                          : 'No active Medic available — use CAMP [R] or Salvation Med-Bay to stabilize wounds.'
+                          ? 'Field treatment rolls missed — visit a Med-Clinic or recover during orbital transit.'
+                          : 'No active Medic available — visit a Med-Clinic or recover during orbital transit.'
                       }</div>`
                 }
               </div>`

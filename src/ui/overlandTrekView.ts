@@ -22,7 +22,6 @@ export interface OverlandTrekCallbacks {
   onWildernessCombat: (planet: 'mars' | 'venus') => void;
   onOverlandCache: (planet: 'mars' | 'venus') => void;
   onOverlandHazard: (planet: 'mars' | 'venus') => void;
-  onOpenCamp: () => void;
   onLiftOff: () => void;
   onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
   onToast: (msg: string) => void;
@@ -433,9 +432,6 @@ export function renderOverlandTrekHub(
               <span class="text-slate-500">|</span>
               <span class="text-sky-300">GRID (${state.x}, ${state.y})</span>
             </div>
-            <button id="ov-camp" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 text-xs font-bold cursor-pointer transition">
-              ⛺ CAMP ON SURFACE [R]
-            </button>
             <button id="ov-liftoff" type="button" class="px-3 py-1.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400 text-sky-200 text-xs font-bold cursor-pointer transition">
               ↑ LIFT OFF TO SOLAR MAP
             </button>
@@ -552,7 +548,6 @@ export function renderOverlandTrekHub(
     `;
 
     // Wire header actions
-    mount.querySelector('#ov-camp')?.addEventListener('click', () => cb.onOpenCamp());
     mount.querySelector('#ov-liftoff')?.addEventListener('click', () => {
       keyController.abort();
       cb.onLiftOff();
@@ -654,7 +649,7 @@ export function renderOverlandTrekHub(
 
   render();
 
-  // Keyboard shortcuts (WASD / Arrow keys for trekking, R for surface camp), auto-cleaned on unmount
+  // Keyboard shortcuts (WASD / Arrow keys for trekking), auto-cleaned on unmount
   window.addEventListener(
     'keydown',
     (e: KeyboardEvent) => {
@@ -685,9 +680,6 @@ export function renderOverlandTrekHub(
       } else if (key === 'ArrowRight' || key === 'd' || key === 'D') {
         e.preventDefault();
         handleStep(1, 0);
-      } else if (key === 'r' || key === 'R') {
-        e.preventDefault();
-        cb.onOpenCamp();
       }
     },
     { signal: keyController.signal }

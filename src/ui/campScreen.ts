@@ -1,7 +1,6 @@
 import type { Character, GameDataBundle, ItemTemplate, SkillDef } from '../engine/types';
 import {
   abilityLookup,
-  advanceGameTimeEffects,
   checkSkillPrerequisites,
   computeCarriedWeight,
   computeEffectiveMove,
@@ -18,11 +17,9 @@ import {
   computeAttackBonus,
   computeDerivedAC,
   getReadiedWeapon,
-  runPostCombatMedicalPhase,
   useOutOfCombatConsumable,
 } from '../engine/combatEngine';
 import {
-  campRestSquad,
   canCharacterLevelUp,
   xpNeededForNextLevel,
 } from '../engine/campaignState';
@@ -31,28 +28,19 @@ import { renderCharacterPortraitSvg } from './portraitCanvas';
 
 export interface CampScreenContext {
   locationLabel: string;
-  isSafeZone: boolean;
   isZeroG: boolean;
   initialTab?: CampTab;
   initialCharIdx?: number;
-  dossierOnly?: boolean;
   readOnlyInventory?: boolean;
 }
 
 export interface CampScreenCallbacks {
   onUpdated: () => void;
-  onOpenSaveLoad: () => void;
-  onTriggerAmbush: () => void;
   onLog: (msg: string, tone: 'info' | 'hit' | 'miss' | 'hazard' | 'victory') => void;
   onToast: (msg: string) => void;
 }
 
-type CampTab = 'rest' | 'view' | 'order';
-
-interface CampActivityEntry {
-  text: string;
-  tone: 'info' | 'heal' | 'warn';
-}
+type CampTab = 'view' | 'order';
 
 const ABILITY_LABELS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA', 'TCH'] as const;
 const SAVE_LABELS = ['STUN', 'POISON', 'BLAST', 'SHOCK', 'RAD', 'VACUUM', 'HEAT', 'COLD'] as const;
@@ -65,8 +53,6 @@ const CAREER_SKILL_CAP = 95;
 const GENERAL_SKILL_CAP = 80;
 const MAX_WEAPON_SPEC_PER_TYPE = 3;
 const EQUIP_SLOT_SET = new Set([0, 1, 2, 3, 4, 6, 7]);
-const SHORT_REST_AMBUSH_CHANCE = 0.05;
-const LONG_REST_AMBUSH_CHANCE = 0.18;
 
 function isStackableCampItem(it: ItemTemplate): boolean {
   return !it.ammoClip && (it.flags & 0x20) === 0;
@@ -278,7 +264,7 @@ function getWeaponTypeName(bundle: GameDataBundle, itemType: number): string {
   return match?.name ?? `Weapon Type #${itemType}`;
 }
 
-export function openCampScreenDialog(
+function openSquadDossierDialog(
   bundle: GameDataBundle,
   party: Character[],
   ctx: CampScreenContext,
@@ -292,22 +278,14 @@ export function openCampScreenDialog(
   dlg.className = 'ova-dialog';
   dlg.setAttribute('aria-labelledby', 'camp-screen-title');
 
-  let activeTab: CampTab = ctx.dossierOnly ? 'view' : (ctx.initialTab ?? 'rest');
-  let selectedCharIdx = Math.max(0, Math.min(party.length - 1, ctx.initialCharIdx ?? 0));
   const isReadOnlyInv = Boolean(ctx.readOnlyInventory);
+  let activeTab: CampTab = isReadOnlyInv ? 'view' : (ctx.initialTab ?? 'view');
+  let selectedCharIdx = Math.max(0, Math.min(party.length - 1, ctx.initialCharIdx ?? 0));
   let showUntrainedSkills = false;
   let pendingDropIdx: number | null = null;
   let tradeTargetsByItem: Record<number, number> = {};
   let creditTransferTargetIdx: number | null = null;
   let creditTransferAmount = '';
-  let activityLog: CampActivityEntry[] = [
-    {
-      text: ctx.isSafeZone
-        ? 'Perimeter secured. Squad can conduct medical triage, gear transfers, and full rest safely.'
-        : 'Field bivouac established in hostile territory. Short rest carries ~5% patrol risk; long rest carries ~18% patrol risk.',
-      tone: ctx.isSafeZone ? 'info' : 'warn',
-    },
-  ];
 
   const closeDialog = () => {
     if (dlg.open) dlg.close();
@@ -317,155 +295,6 @@ export function openCampScreenDialog(
   dlg.addEventListener('close', () => {
     dlg.remove();
   });
-
-  const renderRestTab = (): string => {
-    const anyInjured = party.some(
-      (c) => c.status !== 'Dead' && (c.hpCurrent < c.hpMax || c.status !== 'Okay')
-    );
-    const aliveCount = party.filter((c) => c.status !== 'Dead').length;
-    const totalCredits = party.reduce((sum, c) => sum + (c.credits || 0), 0);
-
-    return `
-      <div class="space-y-4">
-        <!-- Location & Perimeter Status Banner -->
-        <div class="rounded-xl border ${
-          ctx.isSafeZone
-            ? 'border-emerald-400/50 bg-emerald-950/30'
-            : 'border-amber-400/60 bg-amber-950/25'
-        } p-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="px-2 py-0.5 rounded text-[10px] font-black tracking-wider uppercase ${
-                ctx.isSafeZone
-                  ? 'bg-emerald-400 text-slate-950'
-                  : 'bg-amber-400 text-slate-950'
-              }">${
-                ctx.isSafeZone
-                  ? 'SAFE ZONE'
-                  : 'HOSTILE TERRITORY — ~18% PATROL RISK ON LONG REST'
-              }</span>
-              ${
-                ctx.isZeroG
-                  ? '<span class="px-2 py-0.5 rounded bg-sky-500/25 border border-sky-400/60 text-sky-200 text-[10px] font-bold uppercase">ZERO-G</span>'
-                  : ''
-              }
-            </div>
-            <div class="text-sm font-bold text-amber-200">${escapeHtml(ctx.locationLabel)}</div>
-          </div>
-          <div class="text-right text-[11px] space-y-0.5">
-            <div class="text-sky-300 font-bold">ACTIVE SQUAD: ${aliveCount}/${party.length}</div>
-            <div class="text-amber-300">SQUAD CREDITS: ${totalCredits} CR</div>
-          </div>
-        </div>
-
-        <!-- Primary Camp Commands (FIX / REST 1H / REST 8H) -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <button id="camp-medic-fix" type="button" class="rounded-xl p-3.5 text-left border transition cursor-pointer ${
-            anyInjured
-              ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400 shadow-lg shadow-emerald-500/15'
-              : 'bg-slate-900 hover:bg-slate-800 border-slate-700'
-          }">
-            <div class="text-xs font-black text-emerald-300 tracking-wide">✚ MEDIC FIX</div>
-            <div class="text-[11px] text-slate-300 mt-1 leading-snug">
-              Run Gold Box field triage (Cure Poison &amp; 4-tier Wound Treatment rolls). Zero time risk.
-            </div>
-          </button>
-
-          <button id="camp-rest-short" type="button" class="rounded-xl p-3.5 text-left border border-sky-400/60 bg-sky-500/15 hover:bg-sky-500/30 transition cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-black text-sky-200 tracking-wide">REST 1 DAY</span>
-              <span class="text-[10px] font-bold ${
-                ctx.isSafeZone ? 'text-emerald-300' : 'text-amber-300'
-              }">${ctx.isSafeZone ? '0% RISK' : '~5% RISK'}</span>
-            </div>
-            <div class="text-[11px] text-slate-300 mt-1 leading-snug">
-              1990s rest(1): wakes Unconscious operatives &amp; heals +1 HP. Never cures Comatose/Dying/Dead.
-            </div>
-          </button>
-
-          <button id="camp-rest-full" type="button" class="rounded-xl p-3.5 text-left border border-amber-400/70 bg-amber-500/15 hover:bg-amber-500/30 transition cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-black text-amber-200 tracking-wide">REST 7 DAYS</span>
-              <span class="text-[10px] font-bold ${
-                ctx.isSafeZone ? 'text-emerald-300' : 'text-rose-300'
-              }">${ctx.isSafeZone ? '0% RISK' : '~18% RISK'}</span>
-            </div>
-            <div class="text-[11px] text-slate-300 mt-1 leading-snug">
-              1990s rest(7): wakes Unconscious operatives &amp; heals +7 HP (+1 HP/day). Visit a Clinic for Comatose.
-            </div>
-          </button>
-        </div>
-
-        <!-- Squad HP & Status Grid -->
-        <div class="space-y-2">
-          <div class="flex items-center justify-between text-[11px] text-sky-300 uppercase tracking-wider">
-            <span>SQUAD STATUS SUMMARY (CLICK OPERATIVE TO VIEW SHEET)</span>
-            <span class="text-slate-400">ORDER: FRONT #1–3 • REAR #4–6</span>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            ${party
-              .map((ch, idx) => {
-                const hpPct = ch.hpMax > 0 ? Math.max(0, Math.min(100, Math.round((ch.hpCurrent / ch.hpMax) * 100))) : 0;
-                const hpBarColor =
-                  hpPct >= 70 ? 'bg-emerald-400' : hpPct >= 35 ? 'bg-amber-400' : 'bg-rose-500';
-                const canLvl = canCharacterLevelUp(ch, bundle.rules);
-                return `
-                  <button data-jump-view="${idx}" type="button" class="text-left rounded-xl bg-slate-900/95 hover:bg-slate-800/90 border border-slate-800 hover:border-amber-400/60 p-2.5 flex items-center gap-2.5 transition cursor-pointer">
-                    <div class="relative w-12 h-12 rounded-lg overflow-hidden border border-amber-400/50 shrink-0">
-                      ${renderCharacterPortraitSvg(ch)}
-                      <span class="absolute bottom-0 right-0 px-1 bg-slate-950/90 text-[9px] font-bold text-amber-300">#${idx + 1}</span>
-                    </div>
-                    <div class="min-w-0 flex-1 space-y-1">
-                      <div class="flex items-center justify-between gap-1">
-                        <span class="text-xs font-bold text-amber-200 truncate">${escapeHtml(ch.name)}</span>
-                        <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0 ${getStatusBadgeClass(
-                          ch.status
-                        )}">${ch.status.toUpperCase()}</span>
-                      </div>
-                      <div class="text-[10px] text-slate-400 truncate">
-                        ${escapeHtml(getRaceName(bundle, ch.raceId))} ${escapeHtml(
-                  getCareerName(bundle, ch.careerId)
-                )} • Lv ${ch.level}${canLvl ? ' <span class="text-emerald-300 font-bold">★ TRAIN</span>' : ''}
-                      </div>
-                      <div class="space-y-0.5">
-                        <div class="flex justify-between text-[10px]">
-                          <span class="text-slate-400">HP</span>
-                          <span class="font-bold ${
-                            hpPct < 50 ? 'text-amber-300' : 'text-emerald-300'
-                          }">${ch.hpCurrent}/${ch.hpMax}</span>
-                        </div>
-                        <div class="h-1.5 rounded-full bg-slate-950 overflow-hidden border border-slate-800">
-                          <div class="h-full ${hpBarColor}" style="width:${hpPct}%"></div>
-                        </div>
-                      </div>
-                    </div>
-                  </button>
-                `;
-              })
-              .join('')}
-          </div>
-        </div>
-
-        <!-- Camp Activity & Medical Roll Log -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-1.5">
-          <div class="text-[10px] font-bold tracking-widest text-sky-300 uppercase">CAMP &amp; MEDICAL LOG</div>
-          <div data-scroll-key="rest-log" class="max-h-36 overflow-y-auto dialogue-scrollbox space-y-1 pr-1 text-[11px]">
-            ${activityLog
-              .map((entry) => {
-                const cls =
-                  entry.tone === 'heal'
-                    ? 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30'
-                    : entry.tone === 'warn'
-                    ? 'text-amber-200 border-amber-500/35 bg-amber-950/30'
-                    : 'text-slate-200 border-slate-800 bg-slate-950/60';
-                return `<div class="px-2.5 py-1.5 rounded border ${cls}">${escapeHtml(entry.text)}</div>`;
-              })
-              .join('')}
-          </div>
-        </div>
-      </div>
-    `;
-  };
 
   const renderViewTab = (): string => {
     selectedCharIdx = Math.max(0, Math.min(party.length - 1, selectedCharIdx));
@@ -1021,41 +850,23 @@ export function openCampScreenDialog(
         <!-- Header -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 shrink-0">
           <div>
-            <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">${
-              ctx.dossierOnly
-                ? 'OPERATIVE DOSSIER // STATS • SKILLS • INVENTORY & EQUIPMENT'
-                : 'GOLD BOX BIVOUAC // REST • FIX • VIEW • ORDER'
-            }</div>
-            <h1 id="camp-screen-title" class="text-xl sm:text-2xl font-black italic text-amber-300">${
-              ctx.dossierOnly ? 'CHARACTER SHEET &amp; GEAR' : 'CAMP SCREEN'
-            }</h1>
+            <div class="text-[10px] tracking-[0.28em] text-sky-300 uppercase">OPERATIVE DOSSIER // STATS • SKILLS • GEAR • ORDER</div>
+            <h1 id="camp-screen-title" class="text-xl sm:text-2xl font-black italic text-amber-300">CHARACTER SHEET &amp; GEAR</h1>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            ${
-              ctx.dossierOnly
-                ? ''
-                : `<button id="camp-save-load" type="button" class="px-3.5 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-200 text-xs font-bold cursor-pointer">
-              SAVE / LOAD
-            </button>`
-            }
             <button id="camp-exit" type="button" ${
               isFirstRender ? 'autofocus' : ''
             } class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-amber-400 hover:text-slate-950 border border-slate-600 text-slate-100 text-xs font-bold cursor-pointer">
-              ${ctx.dossierOnly ? 'CLOSE [ESC]' : 'EXIT CAMP [ESC]'}
+              CLOSE [ESC]
             </button>
           </div>
         </div>
 
         ${
-          ctx.dossierOnly
+          isReadOnlyInv
             ? ''
-            : `<!-- Tab Navigation -->
+            : `<!-- Tab Navigation (OG View & Change -> Order) -->
         <div class="flex flex-wrap items-center gap-2 shrink-0">
-          <button data-camp-tab="rest" type="button" class="px-3.5 py-2 rounded-lg text-xs font-bold border transition cursor-pointer ${
-            activeTab === 'rest'
-              ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-md shadow-amber-500/20'
-              : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-amber-400/50'
-          }">CAMP &amp; REST</button>
           <button data-camp-tab="view" type="button" class="px-3.5 py-2 rounded-lg text-xs font-bold border transition cursor-pointer ${
             activeTab === 'view'
               ? 'bg-sky-400 text-slate-950 border-sky-300 shadow-md shadow-sky-500/20'
@@ -1071,13 +882,7 @@ export function openCampScreenDialog(
 
         <!-- Scrollable Tab Body -->
         <div data-scroll-key="tab-body" class="flex-1 min-h-0 overflow-y-auto dialogue-scrollbox pr-1">
-          ${
-            activeTab === 'rest'
-              ? renderRestTab()
-              : activeTab === 'view'
-              ? renderViewTab()
-              : renderOrderTab()
-          }
+          ${activeTab === 'order' && !isReadOnlyInv ? renderOrderTab() : renderViewTab()}
         </div>
       </div>
     `;
@@ -1092,9 +897,6 @@ export function openCampScreenDialog(
     }
 
     // Header actions
-    dlg.querySelector('#camp-save-load')?.addEventListener('click', () => {
-      cb.onOpenSaveLoad();
-    });
     dlg.querySelector('#camp-exit')?.addEventListener('click', () => {
       closeDialog();
     });
@@ -1108,106 +910,7 @@ export function openCampScreenDialog(
       });
     });
 
-    // Jump from Rest squad card to View sheet
-    dlg.querySelectorAll<HTMLButtonElement>('[data-jump-view]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedCharIdx = Number(btn.dataset.jumpView);
-        activeTab = 'view';
-        pendingDropIdx = null;
-        tradeTargetsByItem = {};
-        render();
-      });
-    });
-
-    // Tab A: MEDIC FIX
-    dlg.querySelector('#camp-medic-fix')?.addEventListener('click', () => {
-      const report = runPostCombatMedicalPhase(bundle.rules, party);
-      const newLines: CampActivityEntry[] = [];
-
-      if (report.entries.length > 0) {
-        for (const entry of report.entries) {
-          let detail = `${entry.medicName} used ${entry.skillName} on ${entry.patientName}`;
-          if (entry.curedPoison) detail += ' — neutralized poison!';
-          else if (entry.hpHealed > 0) {
-            detail += ` — restored +${entry.hpHealed} HP${entry.revived ? ' (Revived!)' : ''}.`;
-          }
-          newLines.push({ text: detail, tone: 'heal' });
-          cb.onLog(`MEDIC FIX: ${detail}`, 'victory');
-        }
-        const totalHealed = Object.values(report.healedByUid).reduce((s, n) => s + n, 0);
-        cb.onToast(
-          totalHealed > 0
-            ? `MEDIC FIX: Restored +${totalHealed} total HP across the squad.`
-            : 'MEDIC FIX: Field treatment completed.'
-        );
-      } else if (!report.hadInjuries) {
-        const msg = 'MEDIC FIX: All active squad members are already at full HP.';
-        newLines.push({ text: msg, tone: 'info' });
-        cb.onToast(msg);
-      } else if (!report.hadMedics) {
-        const msg = 'MEDIC FIX: No healthy operative with medical skills available.';
-        newLines.push({ text: msg, tone: 'warn' });
-        cb.onLog(msg, 'miss');
-        cb.onToast(msg);
-      } else {
-        const msg = 'MEDIC FIX: Field triage skill checks missed. Try resting or re-attempting triage.';
-        newLines.push({ text: msg, tone: 'warn' });
-        cb.onLog(msg, 'miss');
-        cb.onToast(msg);
-      }
-
-      activityLog = [...newLines, ...activityLog].slice(0, 12);
-      cb.onUpdated();
-      render();
-    });
-
-    // Tab A: REST 1 HOUR
-    dlg.querySelector('#camp-rest-short')?.addEventListener('click', () => {
-      if (!ctx.isSafeZone && Math.random() < SHORT_REST_AMBUSH_CHANCE) {
-        cb.onLog('CAMP AMBUSH! A hostile patrol discovered the squad during short rest!', 'hazard');
-        cb.onToast('AMBUSH! Hostile patrol interrupted 1-hour rest!');
-        closeDialog();
-        cb.onTriggerAmbush();
-        return;
-      }
-
-      // Exact OG rest(n) parity (travel.cpp:150-161): 1-day rest wakes Unconscious -> Okay & heals +1 HP/day.
-      // Never heals Dying/Comatose/Dead and NEVER refills ammo for free!
-      advanceGameTimeEffects(party, 24, 'hours');
-      const restRes = campRestSquad(party, 1);
-      const summary = `Rest (1 Day): Restored +${restRes.healedTotal} HP${
-        restRes.revivedCount > 0 ? `, revived ${restRes.revivedCount} unconscious operative(s)` : ''
-      }. (Visit a Med-Clinic for critical trauma; buy ammo at a Supply Depot.)`;
-      activityLog = [{ text: summary, tone: 'heal' as const }, ...activityLog].slice(0, 12);
-      cb.onLog(summary, 'info');
-      cb.onToast(`REST 1 DAY: +${restRes.healedTotal} HP recovered.`);
-      cb.onUpdated();
-      render();
-    });
-
-    // Tab A: REST 7 DAYS (OG 1 HP/day pacing, never free ammo or full-revive cheat!)
-    dlg.querySelector('#camp-rest-full')?.addEventListener('click', () => {
-      if (!ctx.isSafeZone && Math.random() < LONG_REST_AMBUSH_CHANCE) {
-        cb.onLog('PATROL AMBUSH! Hostile forces struck the camp during extended rest!', 'hazard');
-        cb.onToast('AMBUSH! Hostile patrol discovered the camp!');
-        closeDialog();
-        cb.onTriggerAmbush();
-        return;
-      }
-
-      advanceGameTimeEffects(party, 168, 'hours');
-      const baseRest = campRestSquad(party, 7);
-      const summary = `Extended Rest (7 Days): Restored +${baseRest.healedTotal} HP (+1 HP/day)${
-        baseRest.revivedCount > 0 ? `, woke ${baseRest.revivedCount} unconscious operative(s)` : ''
-      }.`;
-      activityLog = [{ text: summary, tone: 'heal' as const }, ...activityLog].slice(0, 12);
-      cb.onLog(summary, 'victory');
-      cb.onToast(`REST 7 DAYS: +${baseRest.healedTotal} HP (+1 HP/day).`);
-      cb.onUpdated();
-      render();
-    });
-
-    // Tab B: Operative selection & skill toggle
+    // Tab A: Operative selection & skill toggle
     dlg.querySelector('#camp-toggle-untrained')?.addEventListener('click', () => {
       showUntrainedSkills = !showUntrainedSkills;
       render();
@@ -1462,22 +1165,18 @@ export function openCharacterSheetDialog(
     onToast: (msg: string) => void;
   }
 ): void {
-  openCampScreenDialog(
+  openSquadDossierDialog(
     bundle,
     party,
     {
       locationLabel: opts.locationLabel,
-      isSafeZone: true,
       isZeroG: Boolean(opts.isZeroG),
       initialTab: 'view',
       initialCharIdx,
-      dossierOnly: true,
       readOnlyInventory: opts.readOnlyInventory,
     },
     {
       onUpdated: cb.onUpdated,
-      onOpenSaveLoad: () => {},
-      onTriggerAmbush: () => {},
       onLog: cb.onLog,
       onToast: cb.onToast,
     }

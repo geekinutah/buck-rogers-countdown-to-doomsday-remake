@@ -661,38 +661,6 @@ export function healSquadFull(party: Character[]): void {
   }
 }
 
-export function campRestSquad(party: Character[], days = 1): { healedTotal: number; revivedCount: number } {
-  // Exact OG travel.cpp:150-161 rest(n): wakes Unconscious (5) -> Okay (1), heals 1 HP/day for Okay.
-  // Does NOT revive Dying/Comatose/Poisoned/Dead and NEVER refills ammo for free!
-  const restDays = Math.max(1, Math.floor(days));
-  let healedTotal = 0;
-  let revivedCount = 0;
-  for (const ch of party) {
-    if (
-      ch.status === 'Dead' ||
-      ch.status === 'Comatose' ||
-      ch.status === 'Dying' ||
-      ch.status === 'Poisoned'
-    ) {
-      continue;
-    }
-    if (ch.status === 'Unconscious') {
-      ch.status = 'Okay';
-      ch.negativeHp = 0;
-      revivedCount++;
-    }
-    if (ch.status === 'Okay') {
-      const missing = Math.max(0, ch.hpMax - ch.hpCurrent);
-      if (missing > 0) {
-        const gain = Math.min(missing, restDays);
-        ch.hpCurrent += gain;
-        healedTotal += gain;
-      }
-    }
-  }
-  return { healedTotal, revivedCount };
-}
-
 const SAVE_PREFIX = 'brctd_remake_save_slot_';
 
 export function saveCampaignSlot(slot: number, payload: SavedCampaignPayload): void {

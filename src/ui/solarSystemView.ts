@@ -18,7 +18,12 @@ import {
   type SolarNavState,
   stepSolarShip,
 } from '../engine/solarNavigation';
-import type { PersistentShipState } from '../engine/shipSystems';
+import {
+  SHIP_MAX_MED_SUPPLIES,
+  type PersistentShipState,
+  getShipMedSupplies,
+  useShipMedBay,
+} from '../engine/shipSystems';
 import { evaluateSkillCheck, getSkillTotal } from '../engine/rulesEngine';
 
 export interface SolarSystemViewCallbacks {
@@ -377,9 +382,13 @@ export function renderLiveSolarSystemView(
             <span class="text-amber-300 font-bold">${escapeHtml(shipState.shipName.toUpperCase())}</span>
             <span id="sol-fuel-val" class="${shipState.fuel < 25 ? 'text-rose-400 font-bold' : 'text-sky-300'}">FUEL ${shipState.fuel}/${shipState.maxFuel}</span>
             <span class="${hullPct < 60 ? 'text-rose-400 font-bold' : 'text-emerald-300'}">HULL ${hullPct}%</span>
+            <span id="sol-med-val" class="${getShipMedSupplies(shipState) <= 2 ? 'text-amber-300 font-bold' : 'text-emerald-300'}">MED ${getShipMedSupplies(shipState)}/${SHIP_MAX_MED_SUPPLIES}</span>
           </div>
           <button id="sol-hunt-warship" type="button" class="dev-only-control hidden px-2.5 py-1 rounded bg-rose-600/25 hover:bg-rose-600/45 border border-rose-400/70 text-rose-200 font-bold cursor-pointer">
             🎯 HUNT WARSHIP (DEV)
+          </button>
+          <button id="sol-medbay" type="button" title="Onboard Ship Med-Bay (OG ECL2_B34): treat any living operative including Comatose using ship medical supplies" class="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-200 font-bold cursor-pointer">
+            ✚ SHIP MED-BAY
           </button>
           <button id="sol-drydock" type="button" class="px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-200 font-bold cursor-pointer">
             🔧 DRYDOCK
@@ -487,7 +496,122 @@ export function renderLiveSolarSystemView(
   const orbitPanel = mount.querySelector<HTMLElement>('#sol-orbit-panel')!;
   const coordsBadge = mount.querySelector<HTMLElement>('#sol-coords-badge')!;
   const fuelValEl = mount.querySelector<HTMLElement>('#sol-fuel-val')!;
+  const medValEl = mount.querySelector<HTMLElement>('#sol-med-val')!;
   const stopAutoBtn = mount.querySelector<HTMLButtonElement>('#sol-stop-auto')!;
+
+  const refreshMedTelemetry = () => {
+    const curMed = getShipMedSupplies(shipState);
+    medValEl.textContent = `MED ${curMed}/${SHIP_MAX_MED_SUPPLIES}`;
+    medValEl.className = curMed <= 2 ? 'text-amber-300 font-bold' : 'text-emerald-300';
+  };
+
+  const openShipMedBayModal = () => {
+    document.querySelector('#ship-medbay-dialog')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'ship-medbay-dialog';
+    dlg.className = 'ova-dialog';
+    let notice = 'Select any living injured or Comatose operative to treat (1 ship medical supply per operative).';
+
+    const renderMed = () => {
+      const sup = getShipMedSupplies(shipState);
+      dlg.innerHTML = `
+        <div class="bg-slate-950 border-2 border-emerald-400/90 rounded-2xl p-5 w-[min(94vw,640px)] max-h-[86vh] flex flex-col gap-4 text-slate-100 font-mono shadow-2xl shadow-emerald-500/20 overflow-y-auto">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <div class="text-[10px] tracking-[0.26em] text-emerald-300 uppercase">ECL2_B34 // ONBOARD MEDICAL BAY</div>
+              <h2 class="text-xl font-black italic text-amber-300">${escapeHtml(shipState.shipName.toUpperCase())} — SICKBAY</h2>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="px-3 py-1 rounded-lg border text-xs font-black ${
+                sup > 0
+                  ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                  : 'bg-rose-500/20 border-rose-400/70 text-rose-200'
+              }">MED SUPPLIES: ${sup}/${SHIP_MAX_MED_SUPPLIES}</span>
+              <button id="medbay-close" type="button" autofocus class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 cursor-pointer">CLOSE [ESC]</button>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            ${party
+              .map((ch, idx) => {
+                const isDead = ch.status === 'Dead';
+                const needsCare = !isDead && (ch.status !== 'Okay' || ch.hpCurrent < ch.hpMax || ch.effects.length > 0);
+                const canTreat = needsCare && sup > 0;
+                return `
+                  <div class="rounded-xl p-3 border flex flex-wrap items-center justify-between gap-3 ${
+                    isDead
+                      ? 'bg-slate-900/60 border-rose-500/40'
+                      : needsCare
+                      ? 'bg-slate-900 border-amber-400/60'
+                      : 'bg-slate-900/70 border-slate-800'
+                  }">
+                    <div class="min-w-0">
+                      <div class="text-xs font-black text-amber-200">${escapeHtml(ch.name)}</div>
+                      <div class="text-[11px] text-slate-300">
+                        HP <span class="font-bold ${ch.hpCurrent < ch.hpMax ? 'text-amber-300' : 'text-emerald-300'}">${ch.hpCurrent}/${ch.hpMax}</span>
+                        • Status: <span class="font-bold ${
+                          ch.status === 'Okay'
+                            ? 'text-emerald-300'
+                            : ch.status === 'Dead'
+                            ? 'text-rose-400'
+                            : 'text-amber-300'
+                        }">${ch.status}</span>
+                      </div>
+                    </div>
+                    <button data-medbay-treat="${idx}" type="button" ${canTreat ? '' : 'disabled'} class="px-3 py-1.5 rounded-lg text-[11px] font-black uppercase border transition cursor-pointer ${
+                      canTreat
+                        ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-500 cursor-not-allowed'
+                    }">
+                      ${
+                        isDead
+                          ? 'DEAD'
+                          : !needsCare
+                          ? '✓ FULL HP'
+                          : sup <= 0
+                          ? 'NO SUPPLIES'
+                          : '✚ TREAT (-1 SUPPLY)'
+                      }
+                    </button>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+
+          <div class="text-[11px] text-sky-300/90 border-t border-slate-800 pt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span>${escapeHtml(notice)}</span>
+            <span class="text-slate-400">Free refill at Salvation Port • 2,000 CR/ea at Spaceport Drydock</span>
+          </div>
+        </div>
+      `;
+
+      dlg.querySelector('#medbay-close')?.addEventListener('click', () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      });
+      dlg.querySelectorAll<HTMLButtonElement>('[data-medbay-treat]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const ch = party[Number(btn.dataset.medbayTreat)];
+          if (!ch) return;
+          const res = useShipMedBay(shipState, ch);
+          notice = res.log;
+          cb.onToast(res.log);
+          if (res.treated) {
+            cb.onLog(res.log, 'victory');
+            refreshMedTelemetry();
+            cb.onRefreshHud();
+          }
+          renderMed();
+        });
+      });
+    };
+
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.appendChild(dlg);
+    renderMed();
+    dlg.showModal();
+  };
 
   let hoveredCell: { gx: number; gy: number } | null = null;
   let hoveredBodyId: string | null = null;
@@ -1116,6 +1240,10 @@ export function renderLiveSolarSystemView(
   window.addEventListener('keydown', onKeyDown);
 
   // Wire buttons
+  mount.querySelector('#sol-medbay')?.addEventListener('click', () => {
+    stopAutopilot();
+    openShipMedBayModal();
+  });
   mount.querySelector('#sol-drydock')?.addEventListener('click', () => {
     stopAutopilot();
     cb.onOpenDrydock();
