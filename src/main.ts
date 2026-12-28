@@ -1892,6 +1892,27 @@ class BuckRogersRemakeApp {
     'ECL5_B82_8B7F',
   ]);
 
+  private static readonly CUSTOM_SCENE_STILL_MAP: Record<string, string> = {
+    ECL2_B33_8F80: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_8FF1: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_907F: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9095: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9140: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9176: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9223: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_926F: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9273: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_92EF: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_931C: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9392: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_93CD: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9401: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9445: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_947E: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_9482: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+    ECL2_B33_94B0: '/hd_assets/stills/SCENE_ECL2_SICKBAY.jpg',
+  };
+
   private handleDialogueLineShakeCue(lineId: string): void {
     const baseId = lineId.replace(/__merged$/, '');
     if (baseId === 'ECL1_B17_9283' || baseId === 'ECL1_B17_9291') {
@@ -2765,7 +2786,7 @@ class BuckRogersRemakeApp {
       if (vm.eclKey === 'ECL6_B98') {
         const c = vm.getVar0(0x4ccc);
         if (c > 0) this.coreReactorCountdown = c;
-      } else if (vm.eclKey === 'ECL2_B32') {
+      } else if (vm.eclKey === 'ECL2_B32' || vm.eclKey === 'ECL2_B33') {
         this.derelictState.deck = inferDerelictDeckFromCoords(
           this.exploration.x,
           this.exploration.y,
@@ -3159,7 +3180,15 @@ class BuckRogersRemakeApp {
       }
 
       const corridorSpriteShowing = Boolean(vm.sprite.active || fxSummary.spriteSteps.length > 0);
-      const effectivePicKey = corridorSpriteShowing && !fxSummary.explicitPictureSet ? null : this.eclVmActivePictureKey;
+      const customSceneStill = !corridorSpriteShowing
+        ? lines
+            .map((l) => BuckRogersRemakeApp.CUSTOM_SCENE_STILL_MAP[l.id.replace(/__merged$/, '')])
+            .find((u): u is string => Boolean(u)) ?? null
+        : null;
+      const effectivePicKey =
+        corridorSpriteShowing && !fxSummary.explicitPictureSet
+          ? null
+          : this.eclVmActivePictureKey ?? customSceneStill;
 
       // For YES/NO and MENU prompts where the only line is the question itself, pass straight into the choice modal
       const suppressRedundantOverlay =
@@ -3179,7 +3208,11 @@ class BuckRogersRemakeApp {
           ecl: vm.eclKey,
           addr: lines[0].addr,
           pictureKey: picKey,
-          pictureKind: picKey ? (picKey.startsWith('BIGPIC') ? 'bigpic' : 'pic') : 'none',
+          pictureKind: picKey
+            ? picKey.startsWith('BIGPIC') || picKey.startsWith('/')
+              ? 'bigpic'
+              : 'pic'
+            : 'none',
           loopVideoUrl,
           dockBottom: corridorSpriteShowing || undefined,
           titleOverride: `${this.exploration.sector.label}`,

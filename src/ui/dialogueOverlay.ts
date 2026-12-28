@@ -35,6 +35,7 @@ export interface ActiveDialogueBeat {
 
 export function getDaxStillUrl(pictureKey: string | null | undefined): string | null {
   if (!pictureKey) return null;
+  if (pictureKey.startsWith('/')) return hdAssetUrl(pictureKey);
   const safe = pictureKey.replace('.DAX#', '_').replace(/[^A-Za-z0-9_]/g, '');
   if (!safe) return null;
   return hdAssetUrl(`/hd_assets/stills/${safe}.png`);

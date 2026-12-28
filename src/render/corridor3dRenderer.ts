@@ -234,8 +234,8 @@ export class Corridor3DRenderer {
       ev === 1
     ) {
       return 'lift';
-    } else if (eclKey === 'ECL2_B32') {
-      if (ev === 2) return 'console';
+    } else if (eclKey === 'ECL2_B32' || eclKey === 'ECL2_B33') {
+      if (eclKey === 'ECL2_B32' && ev === 2) return 'console';
       if (ev === 5 || ev === 6) return 'airshaft';
       if (ev === 4 || ev === 7 || ev === 8 || ev === 9 || ev === 10) return 'ladder';
     }
